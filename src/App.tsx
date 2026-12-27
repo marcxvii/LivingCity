@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { gameController } from './game/GameController';
 import { useGameStore } from './game/useGameStore';
+import { BlueprintLibraryModal } from './ui/BlueprintLibraryModal';
 import { BuildToolbar } from './ui/BuildToolbar';
 import { FirstPersonHud } from './ui/FirstPersonHud';
 import { HouseEditorModal } from './ui/HouseEditorModal';
@@ -74,6 +75,7 @@ export default function App() {
           <BuildToolbar />
           <SettingsModal />
           <SavesModal />
+          <BlueprintLibraryModal />
         </>
       )}
 
@@ -86,8 +88,8 @@ export default function App() {
           viewMode === 'house_editor'
             ? 'bottom-4 left-1/2 -translate-x-1/2 items-center'
             : activeCategory
-              ? 'bottom-[260px] left-3.5'
-              : 'bottom-[104px] left-3.5'
+              ? 'bottom-[296px] left-3.5'
+              : 'bottom-[152px] left-3.5'
         }`}
       >
         {toasts.map((t) => (

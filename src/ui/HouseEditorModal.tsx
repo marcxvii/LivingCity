@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Armchair,
+  BookMarked,
   Box,
   Check,
   CheckCircle2,
@@ -72,6 +73,8 @@ export function HouseEditorModal() {
   const [drawWallStart, setDrawWallStart] = useState<{ x: number; z: number } | null>(null);
   const [history, setHistory] = useState<HouseDesign[]>([]);
   const [future, setFuture] = useState<HouseDesign[]>([]);
+  const [saveBpOpen, setSaveBpOpen] = useState(false);
+  const [bpNameInput, setBpNameInput] = useState('');
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStateRef = useRef<
@@ -350,6 +353,19 @@ export function HouseEditorModal() {
           <span className="mx-1 h-4 w-px bg-[var(--lc-border)]" />
           <button
             type="button"
+            disabled={!evaluation.valid}
+            title={evaluation.valid ? '将当前户型与装修存为个人蓝图（跨存档复用）' : '请先解决冲突后再保存蓝图'}
+            onClick={() => {
+              setBpNameInput(`${evaluation.bedroomCount}室${evaluation.bedCapacity}床住宅方案`);
+              setSaveBpOpen((v) => !v);
+            }}
+            className="lc-btn flex items-center gap-1 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] px-3 py-1.5 text-[13px] font-semibold text-[var(--lc-ink)] hover:border-[var(--lc-accent)] hover:text-[var(--lc-accent)] disabled:opacity-40"
+          >
+            <BookMarked size={14} />
+            存为蓝图
+          </button>
+          <button
+            type="button"
             onClick={() => gameController.closeHouseEditor()}
             className="lc-btn flex items-center gap-1 rounded-xl bg-[var(--lc-surface-soft)] px-3 py-1.5 text-[13px] font-semibold hover:bg-black/10"
           >
@@ -368,6 +384,61 @@ export function HouseEditorModal() {
           </button>
         </div>
       </div>
+
+      {/* Optional Save Blueprint Inline Bar */}
+      {saveBpOpen && (
+        <div className="pointer-events-auto mt-2 flex items-center justify-end">
+          <div className="lc-panel flex items-center gap-2 rounded-2xl px-3.5 py-2 text-[13px]">
+            <BookMarked size={15} className="text-[var(--lc-accent)]" />
+            <span className="font-semibold">蓝图名称：</span>
+            <input
+              type="text"
+              autoFocus
+              maxLength={28}
+              value={bpNameInput}
+              onChange={(e) => setBpNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && bpNameInput.trim()) {
+                  gameController.saveBlueprintFromDesign({
+                    name: bpNameInput,
+                    baseDefId: buildingDefId === 'house_detached' ? 'house_detached' : 'house_custom',
+                    design,
+                    defaultYawDeg: yawDeg,
+                  });
+                  setSaveBpOpen(false);
+                } else if (e.key === 'Escape') {
+                  setSaveBpOpen(false);
+                }
+              }}
+              className="w-[210px] rounded-lg border border-[var(--lc-border)] bg-white px-2.5 py-1 outline-none focus:border-[var(--lc-accent)]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (bpNameInput.trim()) {
+                  gameController.saveBlueprintFromDesign({
+                    name: bpNameInput,
+                    baseDefId: buildingDefId === 'house_detached' ? 'house_detached' : 'house_custom',
+                    design,
+                    defaultYawDeg: yawDeg,
+                  });
+                }
+                setSaveBpOpen(false);
+              }}
+              className="lc-btn rounded-lg bg-[var(--lc-accent)] px-3 py-1 font-bold text-white"
+            >
+              保存蓝图
+            </button>
+            <button
+              type="button"
+              onClick={() => setSaveBpOpen(false)}
+              className="lc-btn rounded-lg p-1 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Sides: Left Tool Panel + Right Interactive 2D Floorplan */}
       <div className="mt-3 flex flex-1 items-start justify-between gap-3 overflow-hidden">

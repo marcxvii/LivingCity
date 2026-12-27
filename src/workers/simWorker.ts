@@ -105,6 +105,9 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       const result = sim.placeBuilding(msg.defId, msg.gx, msg.gz, msg.rotation, {
         autoRoad: msg.autoRoad,
         yawDeg: msg.yawDeg,
+        customDesign: msg.customDesign,
+        sourceBlueprintId: msg.sourceBlueprintId,
+        sourceBlueprintName: msg.sourceBlueprintName,
       });
       sendGeometryIfChanged();
       sendHud();

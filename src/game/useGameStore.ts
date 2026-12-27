@@ -1,13 +1,28 @@
 import { create } from 'zustand';
 import type { BuildingCategory, BuildingDefId } from '../content/buildings';
 import type { CathedralInteractionState } from '../features/cathedral/CathedralInteriorScene';
+import type { HouseBlueprint } from '../house/blueprintTypes';
+import { applyStylePreset } from '../house/housePresets';
+import { mirrorHouseDesign } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
 import type { HudSnapshot } from '../simulation/types';
 
 export type ActiveTool =
   | { kind: 'select' }
-  | { kind: 'build'; defId: BuildingDefId; rotation: number; yawDeg?: number }
+  | {
+      kind: 'build';
+      defId: BuildingDefId;
+      rotation: number;
+      yawDeg?: number;
+      blueprintId?: string;
+      blueprintName?: string;
+      blueprintBaseDesign?: HouseDesign;
+      blueprintDesign?: HouseDesign;
+      blueprintCost?: number;
+      mirroredX?: boolean;
+      styleVariantId?: string;
+    }
   | { kind: 'move'; buildingId: number; rotation: number; yawDeg?: number }
   | { kind: 'lock_road' }
   | { kind: 'demolish' };
@@ -58,6 +73,8 @@ interface GameUiState {
   showDiagnostics: boolean;
   showPolicies: boolean;
   showDirectory: boolean;
+  showBlueprints: boolean;
+  blueprints: HouseBlueprint[];
   showSettings: boolean;
   showSaves: boolean;
   showPerfHud: boolean;
@@ -75,6 +92,8 @@ interface GameUiState {
   setAutoRoadEnabled: (v: boolean) => void;
   setEditingHouse: (h: { buildingId: number; design: HouseDesign; yawDeg: number } | null) => void;
   rotateBuildTool: (stepDeg?: number) => void;
+  mirrorBuildToolX: () => void;
+  setBuildStyleVariant: (presetId: string | undefined) => void;
   setHud: (hud: HudSnapshot) => void;
   setFollowResidentId: (id: number | null) => void;
   setCathedralState: (st: CathedralInteractionState | null) => void;
@@ -85,6 +104,8 @@ interface GameUiState {
   setShowDiagnostics: (v: boolean) => void;
   setShowPolicies: (v: boolean) => void;
   setShowDirectory: (v: boolean) => void;
+  setShowBlueprints: (v: boolean) => void;
+  setBlueprints: (list: HouseBlueprint[]) => void;
   setShowSettings: (v: boolean) => void;
   setShowSaves: (v: boolean) => void;
   setShowPerfHud: (v: boolean) => void;
@@ -118,6 +139,8 @@ export const useGameStore = create<GameUiState>((set) => ({
   showDiagnostics: false,
   showPolicies: false,
   showDirectory: false,
+  showBlueprints: false,
+  blueprints: [],
   showSettings: false,
   showSaves: false,
   showPerfHud: true,
@@ -158,6 +181,25 @@ export const useGameStore = create<GameUiState>((set) => ({
       }
       return s;
     }),
+  mirrorBuildToolX: () =>
+    set((s) => {
+      if (s.tool.kind !== 'build' || !s.tool.blueprintBaseDesign) return s;
+      const nextMirrored = !s.tool.mirroredX;
+      const base = s.tool.styleVariantId
+        ? applyStylePreset(s.tool.blueprintBaseDesign, s.tool.styleVariantId)
+        : s.tool.blueprintBaseDesign;
+      const nextDesign = nextMirrored ? mirrorHouseDesign(base, 'x') : structuredClone(base);
+      return { tool: { ...s.tool, mirroredX: nextMirrored, blueprintDesign: nextDesign } };
+    }),
+  setBuildStyleVariant: (presetId) =>
+    set((s) => {
+      if (s.tool.kind !== 'build' || !s.tool.blueprintBaseDesign) return s;
+      const base = presetId
+        ? applyStylePreset(s.tool.blueprintBaseDesign, presetId)
+        : s.tool.blueprintBaseDesign;
+      const nextDesign = s.tool.mirroredX ? mirrorHouseDesign(base, 'x') : structuredClone(base);
+      return { tool: { ...s.tool, styleVariantId: presetId, blueprintDesign: nextDesign } };
+    }),
   setHud: (hud) => set({ hud }),
   setFollowResidentId: (followResidentId) => set({ followResidentId }),
   setCathedralState: (cathedralState) => set({ cathedralState }),
@@ -168,6 +210,8 @@ export const useGameStore = create<GameUiState>((set) => ({
   setShowDiagnostics: (showDiagnostics) => set({ showDiagnostics }),
   setShowPolicies: (showPolicies) => set({ showPolicies }),
   setShowDirectory: (showDirectory) => set({ showDirectory }),
+  setShowBlueprints: (showBlueprints) => set({ showBlueprints }),
+  setBlueprints: (blueprints) => set({ blueprints }),
   setShowSettings: (showSettings) => set({ showSettings }),
   setShowSaves: (showSaves) => set({ showSaves }),
   setShowPerfHud: (showPerfHud) => set({ showPerfHud }),

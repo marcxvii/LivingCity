@@ -2,6 +2,25 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-03：个人蓝图库
+
+**可见变化**
+- 新增 `src/house/blueprintTypes.ts`、`src/house/houseTransforms.ts` 与 `src/persistence/blueprintStore.ts`：独立于城市存档的本地 IndexedDB 蓝图库（`living_city_blueprints`，含 `localStorage` 回退），只保存版本化户型与装修设计数据，不复制住户、现金、产权或历史。自动生成确定性 SVG 平面缩略图、装修档次、卧室床位与诚实材料造价（精简蓝图以基础造价 50% 托底，杜绝负数/免费刷钱）。
+- 新增 `mirrorHouseDesign`（支持 X 左右 / Z 前后镜像并保持入户门洞与校验通过）、`computeBlueprintPlacementCost` 与配色变体预览。城市 `BuildingInstance` 记录 `sourceBlueprintId` / `sourceBlueprintName` 来源标记，独立克隆 `customDesign`；单栋改造不影响原图与邻居；修复了撤销蓝图摆放时原先按基础造价而非 `action.refund` 退款的问题。
+- 新增 `src/ui/BlueprintLibraryModal.tsx`（快捷键 `K`、顶栏角标入口、住宅面板卡片入口），并在 `HouseEditorModal` 与 `InspectorDrawer` 新增「存为蓝图」入口；支持重命名、另存副本、带确认删除、镜像与批量连续摆放（选择蓝图后自动收起建筑卡片面板以便开阔布景，并提供原色/暖阳北欧/法式乡村/现代暖木一键配色切换与实时 3D 幽灵预览）。
+
+**实际验证**
+- `npm test`：7 个套件共 35 项单测通过（含新增 `tests/blueprint.test.ts` 5 项：元数据与缩略图无实例字段泄漏、X/Z 双向镜像与双镜像还原、精简蓝图成本托底、跨新存档复用两栋 + 撤销精准退款 + 单栋编辑隔离 + 删图重载无损、非法堵门蓝图拒绝放置）。
+- `npm run build`：`tsc --noEmit && vite build` 通过。
+- 后台外部 Chrome WebGPU 三套 E2E 全通过，零控制台错误、零页面异常、零失败请求：
+  - `node tests/e2e_blueprints.mjs`：在旧城装修保存「晴岚法式双卧宅」（`v1`，`mansard`，`$395`），开新存档验证蓝图跨存档可见、通过弹窗进入批量摆放、并排建造原版与镜像两栋（按 `$395×2` 精确扣费）、单独改造 #1 为红砖平顶 `11.25m` 不影响 #2 与蓝图原件、通过弹窗移除蓝图后重载旧城存档两栋建筑与来源标记均完整无损；复审并修复了工具栏与 Toast 重叠问题，重新核对 `bp_01`～`bp_05` 截图。
+  - `node tests/e2e_house_editor.mjs`：自建住宅编辑、任意朝向与存读档回归通过（161 FPS）。
+  - `node tests/e2e_full_plan.mjs`：第 42 天解锁全部六级，142 人、127 人就业、30 栋建筑、幸福度 89%、健康度 95%、6 对伴侣；街道漫游、教堂退出重入与 v2 存读档一致；`2560×1440` NVIDIA WebGPU 单次采样 106 FPS。
+
+**剩余限制**
+- 本次未做连续 20～30 分钟真人手玩测试与持续帧率曲线采样。
+- 自住/出租/出售与家庭选房属于下一步 `02-04`；跨平台导入导出与创意工坊按计划留待后续。
+
 ## 2026-12-27　第二阶段 02-02：可编辑住宅与室内装修
 
 **可见变化**

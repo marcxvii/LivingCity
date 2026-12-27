@@ -42,6 +42,7 @@ import {
 } from '../world/roadNetwork';
 import { nextRandom, pickOne, randInt, randRange } from './rng';
 import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../house/housePresets';
+import { computeBlueprintPlacementCost } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import type {
@@ -94,7 +95,7 @@ function jobLevelWageMult(level: 1 | 2 | 3): number {
   return level === 3 ? 1.55 : level === 2 ? 1.25 : 1.0;
 }
 
-export function isEditableResidentialDef(defId: BuildingDefId): boolean {
+export function isEditableResidentialDef(defId: BuildingDefId): defId is 'house_custom' | 'house_detached' {
   return defId === 'house_custom' || defId === 'house_detached';
 }
 
@@ -493,6 +494,13 @@ export class CitySimulation {
     return this.state.unlockedMilestones.includes(def.unlockMilestone);
   }
 
+  private computePlacementCost(defId: BuildingDefId, customDesign?: HouseDesign): number {
+    if (customDesign && isEditableResidentialDef(defId)) {
+      return computeBlueprintPlacementCost(defId, customDesign);
+    }
+    return BUILDING_DEFS[defId].cost;
+  }
+
   validatePlacement(
     defId: BuildingDefId,
     gx: number,
@@ -501,38 +509,50 @@ export class CitySimulation {
     options?: PlaceBuildingOptions,
   ): PlacementValidation {
     const def = BUILDING_DEFS[defId];
+    const cost = this.computePlacementCost(defId, options?.customDesign);
     if (!this.isBuildingUnlocked(defId)) {
       const m = MILESTONES.find((ms) => ms.id === def.unlockMilestone);
       return {
         valid: false,
         reason: `需先达成里程碑「${m?.name ?? def.unlockMilestone}」后解锁`,
-        cost: def.cost,
+        cost,
         roadConnected: false,
       };
+    }
+
+    if (options?.customDesign) {
+      if (!isEditableResidentialDef(defId)) {
+        return { valid: false, reason: '此类建筑不支持蓝图户型', cost, roadConnected: false };
+      }
+      const ev = validateHouseDesign(options.customDesign);
+      if (!ev.valid) {
+        const firstErr = ev.issues.find((i) => i.severity === 'error')?.message ?? '蓝图布局存在阻挡或重叠';
+        return { valid: false, reason: firstErr, cost, roadConnected: false };
+      }
     }
 
     const cells = getFootprintCells(gx, gz, def.width, def.depth, rotation);
     for (const c of cells) {
       if (!isInsideGrid(c.x, c.z)) {
-        return { valid: false, reason: '超出可建设地图范围', cost: def.cost, roadConnected: false };
+        return { valid: false, reason: '超出可建设地图范围', cost, roadConnected: false };
       }
       if (isWaterCell(c.x, c.z)) {
-        return { valid: false, reason: '无法建在晴岚河水面或河岸斜坡上', cost: def.cost, roadConnected: false };
+        return { valid: false, reason: '无法建在晴岚河水面或河岸斜坡上', cost, roadConnected: false };
       }
       const k = cellKey(c.x, c.z);
       if (this.roadSet.has(k)) {
-        return { valid: false, reason: '此处已有街道，不能重叠建造', cost: def.cost, roadConnected: false };
+        return { valid: false, reason: '此处已有街道，不能重叠建造', cost, roadConnected: false };
       }
       if (this.cellToBuildingId.has(k)) {
-        return { valid: false, reason: '此处已有建筑，不能重叠建造', cost: def.cost, roadConnected: false };
+        return { valid: false, reason: '此处已有建筑，不能重叠建造', cost, roadConnected: false };
       }
     }
 
-    if (this.state.treasury < def.cost) {
+    if (this.state.treasury < cost) {
       return {
         valid: false,
-        reason: `财政资金不足（需 $${def.cost}，当前 $${Math.floor(this.state.treasury)}）`,
-        cost: def.cost,
+        reason: `财政资金不足（需 $${cost}，当前 $${Math.floor(this.state.treasury)}）`,
+        cost,
         roadConnected: false,
       };
     }
@@ -547,7 +567,7 @@ export class CitySimulation {
         target: { gx, gz, width: def.width, depth: def.depth, rotation, requiresRoad: def.requiresRoad },
       });
       const warning = autoRoad.connected ? undefined : (autoRoad.blockerReason ?? '未能自动接路');
-      return { valid: true, warning, cost: def.cost, roadConnected: autoRoad.connected, autoRoad };
+      return { valid: true, warning, cost, roadConnected: autoRoad.connected, autoRoad };
     }
 
     const { w, d } = getFootprintSize(def.width, def.depth, rotation);
@@ -563,7 +583,7 @@ export class CitySimulation {
           : '未连接街道 — 建成后居民无法入住或营业，请铺设街道相连';
     }
 
-    return { valid: true, warning, cost: def.cost, roadConnected };
+    return { valid: true, warning, cost, roadConnected };
   }
 
   previewAutoRoadForMove(
@@ -617,9 +637,10 @@ export class CitySimulation {
     }
 
     const def = BUILDING_DEFS[defId];
-    this.state.treasury = round2(this.state.treasury - def.cost);
-    this.state.totals.construction = round2(this.state.totals.construction + def.cost);
-    this.state.today.construction = round2(this.state.today.construction + def.cost);
+    const cost = check.cost;
+    this.state.treasury = round2(this.state.treasury - cost);
+    this.state.totals.construction = round2(this.state.totals.construction + cost);
+    this.state.today.construction = round2(this.state.today.construction + cost);
     if (def.seedBusinessFund > 0) {
       this.state.totals.startupCapital = round2(this.state.totals.startupCapital + def.seedBusinessFund);
     }
@@ -641,6 +662,12 @@ export class CitySimulation {
         ? ((options.yawDeg % 360) + 360) % 360
         : undefined;
 
+    const clonedDesign = options?.customDesign
+      ? structuredClone(options.customDesign)
+      : defId === 'house_custom'
+        ? createDefaultCustomHouseDesign()
+        : undefined;
+
     const building: BuildingInstance = {
       id: this.state.nextBuildingId++,
       defId,
@@ -648,7 +675,9 @@ export class CitySimulation {
       gz,
       rotation: ((rotation % 4) + 4) % 4,
       ...(normalizedYaw !== undefined ? { yawDeg: normalizedYaw } : {}),
-      ...(defId === 'house_custom' ? { customDesign: createDefaultCustomHouseDesign() } : {}),
+      ...(clonedDesign ? { customDesign: clonedDesign } : {}),
+      ...(options?.sourceBlueprintId ? { sourceBlueprintId: options.sourceBlueprintId } : {}),
+      ...(options?.sourceBlueprintName ? { sourceBlueprintName: options.sourceBlueprintName } : {}),
       level: 1,
       upgradeProgress: 0,
       roadConnected: check.roadConnected,
@@ -679,16 +708,17 @@ export class CitySimulation {
     this.undoStack.push({
       kind: 'remove_building',
       buildingId: building.id,
-      refund: def.cost,
+      refund: cost,
       addedAutoRoads,
     });
     if (this.undoStack.length > 25) this.undoStack.shift();
 
+    const displayName = options?.sourceBlueprintName ? `${def.name}（${options.sourceBlueprintName}）` : def.name;
     const roadHint = addedAutoRoads.length > 0 ? `（免费自动接路 ${addedAutoRoads.length} 段）` : '';
     this.pushCityEvent(
       check.warning
-        ? `建造了「${def.name}」（提示：${check.warning}）`
-        : `建造了「${def.name}」${roadHint}（-$${def.cost}）`,
+        ? `建造了「${displayName}」（提示：${check.warning}）`
+        : `建造了「${displayName}」${roadHint}（-$${cost}）`,
       check.warning ? 'warn' : 'info',
     );
     this.evaluateMilestones();
@@ -697,9 +727,9 @@ export class CitySimulation {
       ok: true,
       code: 'placed',
       message: addedAutoRoads.length > 0
-        ? `已建造「${def.name}」，免费自动接路 ${addedAutoRoads.length} 段`
-        : `已建造「${def.name}」`,
-      cost: def.cost,
+        ? `已建造「${displayName}」，免费自动接路 ${addedAutoRoads.length} 段`
+        : `已建造「${displayName}」`,
+      cost,
       placedIds: [building.id],
       warning: check.warning,
       autoRoad: check.autoRoad,
@@ -1180,7 +1210,7 @@ export class CitySimulation {
         this.refreshConnectivity();
         this.geometryVersion++;
       }
-      const extraRefund = round2(def.cost * 0.5);
+      const extraRefund = round2(action.refund - round2(def.cost * 0.5));
       this.state.treasury = round2(this.state.treasury + extraRefund);
       this.state.totals.construction = round2(this.state.totals.construction - extraRefund);
       return { ok: true, code: 'undone', message: `已撤销建造「${def.name}」` };

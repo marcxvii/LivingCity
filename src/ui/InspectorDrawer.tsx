@@ -1,4 +1,5 @@
-import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Move, PencilRuler, Sparkles, X } from 'lucide-react';
+import { useState } from 'react';
+import { BookMarked, Briefcase, Check, Eye, Heart, HeartHandshake, Home, Landmark, Move, PencilRuler, Sparkles, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
@@ -45,6 +46,8 @@ function NeedBar({ label, value }: { label: string; value: number }) {
 export function InspectorDrawer() {
   const hud = useGameStore((s) => s.hud);
   const followId = useGameStore((s) => s.followResidentId);
+  const [bpOpen, setBpOpen] = useState(false);
+  const [bpName, setBpName] = useState('');
 
   if (!hud) return null;
   const b = hud.selectedBuilding;
@@ -75,6 +78,13 @@ export function InspectorDrawer() {
               </button>
             </div>
 
+            {b.sourceBlueprintName && (
+              <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]">
+                <BookMarked size={12} />
+                来自蓝图「{b.sourceBlueprintName}」（独立实例）
+              </div>
+            )}
+
             <p className="mt-2 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">{def.shortDesc}</p>
 
             <button
@@ -87,14 +97,67 @@ export function InspectorDrawer() {
             </button>
 
             {isEditableResidentialDef(b.defId) && (
-              <button
-                type="button"
-                onClick={() => gameController.openHouseEditor(b.id)}
-                className="lc-btn mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lc-accent)] py-2 text-[14px] font-bold text-white hover:bg-[var(--lc-accent-hover)]"
-              >
-                <PencilRuler size={15} />
-                编辑户型与装修 · E
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => gameController.openHouseEditor(b.id)}
+                  className="lc-btn mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lc-accent)] py-2 text-[14px] font-bold text-white hover:bg-[var(--lc-accent-hover)]"
+                >
+                  <PencilRuler size={15} />
+                  编辑户型与装修 · E
+                </button>
+                {!bpOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBpName(b.sourceBlueprintName ? `${b.sourceBlueprintName} 变体` : `${def.name} ${effCap}床方案`);
+                      setBpOpen(true);
+                    }}
+                    className="lc-btn mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] py-1.5 text-[13px] font-semibold text-[var(--lc-ink)] hover:border-[var(--lc-accent)] hover:text-[var(--lc-accent)]"
+                  >
+                    <BookMarked size={14} />
+                    存为个人蓝图
+                  </button>
+                ) : (
+                  <div className="mt-1.5 flex items-center gap-1.5 rounded-xl border border-[var(--lc-accent)] bg-[var(--lc-surface-strong)] p-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      maxLength={28}
+                      placeholder="输入蓝图名称"
+                      value={bpName}
+                      onChange={(e) => setBpName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && bpName.trim()) {
+                          gameController.saveBlueprintFromBuilding(b.id, bpName);
+                          setBpOpen(false);
+                        } else if (e.key === 'Escape') {
+                          setBpOpen(false);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-lg bg-white px-2 py-1 text-[13px] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (bpName.trim()) gameController.saveBlueprintFromBuilding(b.id, bpName);
+                        setBpOpen(false);
+                      }}
+                      className="lc-btn rounded-lg bg-[var(--lc-accent)] p-1.5 text-white"
+                      title="确认保存蓝图"
+                    >
+                      <Check size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBpOpen(false)}
+                      className="lc-btn rounded-lg p-1.5 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+              </>
             )}
 
             {b.defId === 'landmark_cathedral' && (

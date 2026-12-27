@@ -35,6 +35,9 @@ export interface BuildingInstance {
   yawDeg?: number;
   /** Optional player-editable exterior shell, roof, rooms & interior furniture. */
   customDesign?: HouseDesign;
+  /** Pure provenance metadata when placed from the personal blueprint library. */
+  sourceBlueprintId?: string;
+  sourceBlueprintName?: string;
   level: 1 | 2 | 3; // autonomous residential upgrade tier!
   upgradeProgress: number; // 0..100
   roadConnected: boolean;
@@ -294,6 +297,9 @@ export interface CommandResult {
 export interface PlaceBuildingOptions {
   autoRoad?: boolean;
   yawDeg?: number;
+  customDesign?: HouseDesign;
+  sourceBlueprintId?: string;
+  sourceBlueprintName?: string;
 }
 
 export interface PlacementValidation {

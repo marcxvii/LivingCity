@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Award,
+  BookMarked,
   FastForward,
   FolderOpen,
   Footprints,
@@ -36,11 +37,14 @@ export function TopHud() {
   const showDiagnostics = useGameStore((s) => s.showDiagnostics);
   const showPolicies = useGameStore((s) => s.showPolicies);
   const showDirectory = useGameStore((s) => s.showDirectory);
+  const showBlueprints = useGameStore((s) => s.showBlueprints);
+  const blueprintCount = useGameStore((s) => s.blueprints.length);
   const setShowGuide = useGameStore((s) => s.setShowGuide);
   const setShowMilestones = useGameStore((s) => s.setShowMilestones);
   const setShowDiagnostics = useGameStore((s) => s.setShowDiagnostics);
   const setShowPolicies = useGameStore((s) => s.setShowPolicies);
   const setShowDirectory = useGameStore((s) => s.setShowDirectory);
+  const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
   const setShowSettings = useGameStore((s) => s.setShowSettings);
   const setShowSaves = useGameStore((s) => s.setShowSaves);
 
@@ -224,6 +228,23 @@ export function TopHud() {
             </button>
             <button type="button" onClick={() => gameController.undo()} title="撤销 (Ctrl+Z)" className="lc-btn flex h-8 w-8 items-center justify-center rounded-xl text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]">
               <RotateCcw size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBlueprints(!showBlueprints)}
+              title="个人蓝图库 (K)"
+              className={`lc-btn relative flex h-8 w-8 items-center justify-center rounded-xl ${
+                showBlueprints
+                  ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                  : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+              }`}
+            >
+              <BookMarked size={15} />
+              {blueprintCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--lc-accent)] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {blueprintCount}
+                </span>
+              )}
             </button>
             <button type="button" onClick={() => setShowSaves(true)} title="存档与读档" className="lc-btn flex h-8 w-8 items-center justify-center rounded-xl text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]">
               <FolderOpen size={15} />

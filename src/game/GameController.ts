@@ -2,6 +2,12 @@ import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import type { PolicyId } from '../content/policies';
 import { GameAudio } from '../audio/GameAudio';
 import {
+  deleteBlueprint,
+  getBlueprint,
+  listBlueprints,
+  saveBlueprint,
+} from '../persistence/blueprintStore';
+import {
   deleteSaveSlot,
   listSaveSlots,
   loadGameSlot,
@@ -10,8 +16,19 @@ import {
 } from '../persistence/saveStore';
 import { CityRenderer, type HouseEditorCameraMode, type LightingMode } from '../renderer/CityRenderer';
 import type { RoofDisplayMode } from '../renderer/HouseMeshBuilder';
-import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../house/housePresets';
+import type { BlueprintBaseDefId, HouseBlueprint } from '../house/blueprintTypes';
+import {
+  applyStylePreset,
+  createCompactHouseDesign,
+  createDefaultCustomHouseDesign,
+} from '../house/housePresets';
+import {
+  computeBlueprintPlacementCost,
+  createBlueprintFromDesign,
+  mirrorHouseDesign,
+} from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
+import { validateHouseDesign } from '../house/houseValidation';
 import { isEditableResidentialDef } from '../simulation/cityEngine';
 import type { SimSpeed } from '../simulation/types';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
@@ -61,6 +78,9 @@ class GameController {
     const auto = await loadGameSlot('slot_auto');
     if (token !== this.mountToken) return;
     store.setHasAutoSave(Boolean(auto));
+    const bps = await listBlueprints();
+    if (token !== this.mountToken) return;
+    store.setBlueprints(bps);
 
     const worker = new Worker(new URL('../workers/simWorker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
@@ -75,7 +95,8 @@ class GameController {
         onCellHover: (gx, gz, cost, warning, autoMeta) => {
           if (token === this.mountToken) this.emitHover({ gx, gz, cost, warning, ...autoMeta });
         },
-        onPlaceBuilding: (defId, gx, gz, rotation, yawDeg) => this.placeBuilding(defId, gx, gz, rotation, undefined, yawDeg),
+        onPlaceBuilding: (defId, gx, gz, rotation, yawDeg, meta) =>
+          this.placeBuilding(defId, gx, gz, rotation, undefined, yawDeg, meta),
         onMoveBuilding: (buildingId, gx, gz, rotation, yawDeg) => this.moveBuilding(buildingId, gx, gz, rotation, undefined, yawDeg),
         onToggleRoadLock: (gx, gz) => this.toggleRoadLock(gx, gz),
         onCancelTool: () => {
@@ -127,8 +148,21 @@ class GameController {
         this.renderer?.setCameraPose(p),
       startNewGame: (name?: string) => this.startNewGame(name),
       placeRoadLine: (x0: number, z0: number, x1: number, z1: number) => this.placeRoadLine(x0, z0, x1, z1),
-      placeBuilding: (defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean, yawDeg?: number) =>
-        this.placeBuilding(defId, gx, gz, rotation, autoRoad, yawDeg),
+      placeBuilding: (
+        defId: BuildingDefId,
+        gx: number,
+        gz: number,
+        rotation = 0,
+        autoRoad?: boolean,
+        yawDeg?: number,
+        meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+      ) => this.placeBuilding(defId, gx, gz, rotation, autoRoad, yawDeg, meta),
+      listBlueprints: () => listBlueprints(),
+      saveBlueprintFromBuilding: (buildingId: number, name: string) => this.saveBlueprintFromBuilding(buildingId, name),
+      duplicateBlueprint: (id: string, newName?: string) => this.duplicateBlueprint(id, newName),
+      deleteBlueprint: (id: string) => this.deleteBlueprintById(id),
+      startPlaceBlueprint: (id: string, opts?: { mirrorX?: boolean; styleVariantId?: string }) =>
+        this.startPlaceBlueprint(id, opts),
       moveBuilding: (buildingId: number, gx: number, gz: number, rotation?: number, autoRoad?: boolean, yawDeg?: number) =>
         this.moveBuilding(buildingId, gx, gz, rotation, autoRoad, yawDeg),
       openHouseEditor: (buildingId: number) => this.openHouseEditor(buildingId),
@@ -217,6 +251,7 @@ class GameController {
       store.setShowDiagnostics(false);
       store.setShowPolicies(false);
       store.setShowDirectory(false);
+      store.setShowBlueprints(false);
       store.setShowSettings(false);
       store.setShowSaves(false);
       this.selectBuilding(null);
@@ -249,6 +284,16 @@ class GameController {
     }
     if (e.code === 'KeyM' && store.hud?.selectedBuilding) {
       this.startMoveBuilding(store.hud.selectedBuilding.id);
+      return;
+    }
+    if (e.code === 'KeyF' && store.tool.kind === 'build' && store.tool.blueprintBaseDesign) {
+      store.mirrorBuildToolX();
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyK') {
+      store.setShowBlueprints(!store.showBlueprints);
+      this.audio.playClick();
       return;
     }
     if (e.code === 'KeyL') {
@@ -356,6 +401,7 @@ class GameController {
     this.unlockedCountPrev = 0;
     this.selectedBuildingId = null;
     this.selectedResidentId = null;
+    this.renderer?.setSelection(null, null);
     store.setFollowResidentId(null);
     store.setViewMode('city');
     store.setStarted(true);
@@ -444,7 +490,15 @@ class GameController {
     this.post({ type: 'SET_CITY_NAME', name });
   }
 
-  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean, yawDeg?: number): void {
+  placeBuilding(
+    defId: BuildingDefId,
+    gx: number,
+    gz: number,
+    rotation = 0,
+    autoRoad?: boolean,
+    yawDeg?: number,
+    meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+  ): void {
     if (!BUILDING_DEFS[defId]) return;
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'place' });
@@ -457,7 +511,152 @@ class GameController {
       rotation,
       yawDeg,
       autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
+      customDesign: meta?.customDesign,
+      sourceBlueprintId: meta?.sourceBlueprintId,
+      sourceBlueprintName: meta?.sourceBlueprintName,
     });
+  }
+
+  async refreshBlueprints(): Promise<HouseBlueprint[]> {
+    const list = await listBlueprints();
+    useGameStore.getState().setBlueprints(list);
+    return list;
+  }
+
+  async saveBlueprintFromDesign(params: {
+    name: string;
+    baseDefId: BlueprintBaseDefId;
+    design: HouseDesign;
+    defaultYawDeg?: number;
+    existingId?: string;
+  }): Promise<HouseBlueprint | null> {
+    const ev = validateHouseDesign(params.design);
+    if (!ev.valid) {
+      useGameStore.getState().pushToast('当前户型存在阻挡或重叠冲突，修复后再存为蓝图', 'error');
+      return null;
+    }
+    const existing = params.existingId ? await getBlueprint(params.existingId) : null;
+    const bp = createBlueprintFromDesign({
+      id: existing?.id,
+      name: params.name,
+      baseDefId: params.baseDefId,
+      design: params.design,
+      defaultYawDeg: params.defaultYawDeg ?? 0,
+      version: existing ? existing.version + 1 : 1,
+      createdAt: existing?.createdAt,
+    });
+    const ok = await saveBlueprint(bp);
+    if (!ok) {
+      useGameStore.getState().pushToast('保存蓝图失败（本地存储不可用）', 'error');
+      return null;
+    }
+    await this.refreshBlueprints();
+    this.audio.playMilestone();
+    useGameStore.getState().pushToast(
+      `已保存蓝图「${bp.name}」（v${bp.version} · ${bp.bedroomCount}室${bp.bedCapacity}床 · $${bp.materialCost}）`,
+      'good',
+    );
+    return bp;
+  }
+
+  async saveBlueprintFromBuilding(buildingId: number, name: string): Promise<HouseBlueprint | null> {
+    const geo = this.renderer?.getGeometrySnapshot();
+    const b = geo?.buildings.find((item) => item.id === buildingId);
+    if (!b || !isEditableResidentialDef(b.defId)) {
+      useGameStore.getState().pushToast('此类建筑暂不支持存为住宅蓝图', 'error');
+      return null;
+    }
+    const design = structuredClone(
+      b.customDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : createCompactHouseDesign()),
+    );
+    return this.saveBlueprintFromDesign({
+      name,
+      baseDefId: b.defId,
+      design,
+      defaultYawDeg: b.yawDeg ?? b.rotation * 90,
+    });
+  }
+
+  async duplicateBlueprint(id: string, newName?: string): Promise<HouseBlueprint | null> {
+    const src = await getBlueprint(id);
+    if (!src) return null;
+    const copy = createBlueprintFromDesign({
+      name: newName?.trim() || `${src.name} 副本`,
+      baseDefId: src.baseDefId,
+      design: src.design,
+      defaultYawDeg: src.defaultYawDeg,
+      version: 1,
+    });
+    const ok = await saveBlueprint(copy);
+    if (ok) {
+      await this.refreshBlueprints();
+      useGameStore.getState().pushToast(`已另存蓝图「${copy.name}」`, 'good');
+    }
+    return ok ? copy : null;
+  }
+
+  async renameBlueprint(id: string, newName: string): Promise<boolean> {
+    const clean = newName.trim();
+    if (!clean) return false;
+    const src = await getBlueprint(id);
+    if (!src) return false;
+    const updated: HouseBlueprint = { ...src, name: clean, updatedAt: Date.now() };
+    const ok = await saveBlueprint(updated);
+    if (ok) {
+      await this.refreshBlueprints();
+      useGameStore.getState().pushToast(`蓝图已重命名为「${clean}」`, 'info');
+    }
+    return ok;
+  }
+
+  async deleteBlueprintById(id: string): Promise<boolean> {
+    const ok = await deleteBlueprint(id);
+    if (ok) {
+      const store = useGameStore.getState();
+      if (store.tool.kind === 'build' && store.tool.blueprintId === id) {
+        store.setTool({ kind: 'select' });
+      }
+      await this.refreshBlueprints();
+      store.pushToast('已从个人蓝图库移除（已建房屋不受影响）', 'info');
+    }
+    return ok;
+  }
+
+  async startPlaceBlueprint(
+    id: string,
+    opts?: { mirrorX?: boolean; styleVariantId?: string },
+  ): Promise<boolean> {
+    const bp = await getBlueprint(id);
+    if (!bp) {
+      useGameStore.getState().pushToast('未找到指定蓝图', 'error');
+      return false;
+    }
+    const baseDesign = structuredClone(bp.design);
+    const styled = opts?.styleVariantId ? applyStylePreset(baseDesign, opts.styleVariantId) : baseDesign;
+    const activeDesign = opts?.mirrorX ? mirrorHouseDesign(styled, 'x') : structuredClone(styled);
+    const cost = computeBlueprintPlacementCost(bp.baseDefId, activeDesign);
+    const yawDeg = bp.defaultYawDeg ?? 0;
+    const rotation = Math.round(yawDeg / 90) % 4;
+    const store = useGameStore.getState();
+    store.setShowBlueprints(false);
+    // Keep the viewport clear while batch-stamping blueprint copies across the city.
+    store.setActiveCategory(null);
+    store.setTool({
+      kind: 'build',
+      defId: bp.baseDefId,
+      rotation,
+      yawDeg,
+      blueprintId: bp.id,
+      blueprintName: bp.name,
+      blueprintBaseDesign: baseDesign,
+      blueprintDesign: activeDesign,
+      blueprintCost: cost,
+      mirroredX: Boolean(opts?.mirrorX),
+      styleVariantId: opts?.styleVariantId,
+    });
+    this.audio.playClick();
+    store.pushToast(`已选择蓝图「${bp.name}」：可连续点击批量摆放，F 镜像，Esc 结束`, 'info');
+    return true;
   }
 
   startMoveBuilding(buildingId: number): void {

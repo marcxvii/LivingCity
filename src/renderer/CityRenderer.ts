@@ -56,7 +56,14 @@ export interface RendererCallbacks {
     warning?: string,
     autoMeta?: { autoAdded?: number; autoRemoved?: number; autoKept?: number; autoBlocked?: boolean },
   ) => void;
-  onPlaceBuilding?: (defId: BuildingDefId, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
+  onPlaceBuilding?: (
+    defId: BuildingDefId,
+    gx: number,
+    gz: number,
+    rotation: number,
+    yawDeg?: number,
+    meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+  ) => void;
   onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
   onToggleRoadLock?: (gx: number, gz: number) => void;
   onCancelTool?: () => void;
@@ -244,6 +251,8 @@ export class CityRenderer {
   private editorOrbitPitch = 0.62;
   private editorOrbitDist = 15.5;
   private editorCustomPreviewTemplate: THREE.Group | null = null;
+  private bpPreviewKey = '';
+  private bpPreviewHandle: BuiltHouseHandle | null = null;
 
   // Interaction state
   private raycaster = new THREE.Raycaster();
@@ -1563,7 +1572,9 @@ export class CityRenderer {
     }
 
     const def = BUILDING_DEFS[this.activeTool.defId];
-    const rot = this.activeTool.rotation;
+    const buildTool = this.activeTool;
+    const rot = buildTool.rotation;
+    const cost = buildTool.blueprintCost ?? def.cost;
     const { w, d } = getFootprintSize(def.width, def.depth, rot);
     const [x0, z0] = gridToWorldCenter(gx, gz);
     const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
@@ -1575,7 +1586,7 @@ export class CityRenderer {
       const sz = getFootprintSize(bd.width, bd.depth, b.rotation);
       for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
     }
-    let blocked = (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < def.cost;
+    let blocked = (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < cost;
     for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
       const k = cellKey(gx + ix, gz + iz);
       if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
@@ -1605,12 +1616,23 @@ export class CityRenderer {
     this.previewGroup.add(pad);
 
     const modelKey = def.id === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
-    let tmpl = this.templates.get(modelKey);
-    if (!tmpl && def.id === 'house_custom') {
-      if (!this.editorCustomPreviewTemplate) {
-        this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
+    let tmpl: THREE.Object3D | undefined;
+    if (buildTool.blueprintDesign) {
+      const nextKey = `${buildTool.blueprintId ?? 'bp'}_${buildTool.mirroredX ? 'mx' : 'n'}_${buildTool.styleVariantId ?? 'orig'}_${buildTool.blueprintDesign.widthM}_${buildTool.blueprintDesign.depthM}_${buildTool.blueprintDesign.roofStyle}`;
+      if (this.bpPreviewKey !== nextKey || !this.bpPreviewHandle) {
+        this.bpPreviewHandle?.dispose();
+        this.bpPreviewHandle = buildHouseMesh(buildTool.blueprintDesign, { roofMode: 'show', showYardBase: false });
+        this.bpPreviewKey = nextKey;
       }
-      tmpl = this.editorCustomPreviewTemplate;
+      tmpl = this.bpPreviewHandle.group;
+    } else {
+      tmpl = this.templates.get(modelKey);
+      if (!tmpl && def.id === 'house_custom') {
+        if (!this.editorCustomPreviewTemplate) {
+          this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
+        }
+        tmpl = this.editorCustomPreviewTemplate;
+      }
     }
     if (tmpl) {
       const ghost = tmpl.clone(true);
@@ -1620,8 +1642,8 @@ export class CityRenderer {
         if (m.isMesh) { m.material = gm; m.castShadow = false; }
       });
       ghost.position.set(cx, 0.08, cz);
-      const gYaw = this.activeTool.kind === 'build' && this.activeTool.yawDeg !== undefined
-        ? (this.activeTool.yawDeg * Math.PI) / 180
+      const gYaw = buildTool.yawDeg !== undefined
+        ? (buildTool.yawDeg * Math.PI) / 180
         : rot * (Math.PI * 0.5);
       ghost.rotation.y = gYaw;
       this.previewGroup.add(ghost);
@@ -1629,7 +1651,7 @@ export class CityRenderer {
     this.callbacks.onCellHover?.(
       gx,
       gz,
-      def.cost,
+      cost,
       !blocked && !adjConnected ? (autoPlan?.blockerReason ?? '未连通街道') : undefined,
       autoPlan
         ? {
@@ -1841,7 +1863,21 @@ export class CityRenderer {
         return;
       }
       if (this.activeTool.kind === 'build' && this.activeTool.defId !== 'road' && this.hoverCell) {
-        this.callbacks.onPlaceBuilding?.(this.activeTool.defId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation, this.activeTool.yawDeg);
+        const meta = this.activeTool.blueprintDesign
+          ? {
+              customDesign: structuredClone(this.activeTool.blueprintDesign),
+              sourceBlueprintId: this.activeTool.blueprintId,
+              sourceBlueprintName: this.activeTool.blueprintName,
+            }
+          : undefined;
+        this.callbacks.onPlaceBuilding?.(
+          this.activeTool.defId,
+          this.hoverCell.x,
+          this.hoverCell.z,
+          this.activeTool.rotation,
+          this.activeTool.yawDeg,
+          meta,
+        );
         return;
       }
 
@@ -2269,6 +2305,10 @@ export class CityRenderer {
     this.disposed = true;
     this.eventAbort.abort();
     this.leaveCathedralIfMounted();
+    if (this.bpPreviewHandle) {
+      this.bpPreviewHandle.dispose();
+      this.bpPreviewHandle = null;
+    }
     if (this.editorHandle) {
       this.editorHandle.dispose();
       this.editorHandle = null;

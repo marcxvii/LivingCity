@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
+  BookMarked,
   Briefcase,
+  FlipHorizontal2,
   Home,
   Landmark,
   Lock,
@@ -16,6 +18,7 @@ import {
   CATEGORY_META,
   type BuildingCategory,
 } from '../content/buildings';
+import { DECOR_STYLE_PRESETS } from '../house/housePresets';
 import { gameController, type HoverHint } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 
@@ -33,11 +36,15 @@ export function BuildToolbar() {
   const activeCategory = useGameStore((s) => s.activeCategory);
   const tool = useGameStore((s) => s.tool);
   const autoRoadEnabled = useGameStore((s) => s.autoRoadEnabled);
+  const blueprintCount = useGameStore((s) => s.blueprints.length);
   const hud = useGameStore((s) => s.hud);
   const setActiveCategory = useGameStore((s) => s.setActiveCategory);
   const setTool = useGameStore((s) => s.setTool);
   const setAutoRoadEnabled = useGameStore((s) => s.setAutoRoadEnabled);
+  const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
   const rotateBuildTool = useGameStore((s) => s.rotateBuildTool);
+  const mirrorBuildToolX = useGameStore((s) => s.mirrorBuildToolX);
+  const setBuildStyleVariant = useGameStore((s) => s.setBuildStyleVariant);
   const [hover, setHover] = useState<HoverHint>({ gx: null, gz: null });
 
   useEffect(() => gameController.onHoverChange(setHover), []);
@@ -116,6 +123,15 @@ export function BuildToolbar() {
             </>
           ) : (
             <>
+              {tool.blueprintName && (
+                <span className="flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-bold text-[var(--lc-accent)]">
+                  <BookMarked size={12} />
+                  蓝图：{tool.blueprintName}
+                  {tool.blueprintCost !== undefined && (
+                    <span className="ml-1 tabular-nums">${tool.blueprintCost}</span>
+                  )}
+                </span>
+              )}
               <span className="font-semibold text-[var(--lc-ink)]">
                 朝向 {Math.round(tool.yawDeg ?? tool.rotation * 90)}° (R/Q/E)
               </span>
@@ -133,13 +149,58 @@ export function BuildToolbar() {
               >
                 +15°
               </button>
+              {tool.blueprintBaseDesign && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => mirrorBuildToolX()}
+                    className={`lc-btn flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
+                      tool.mirroredX
+                        ? 'bg-[#8a5210] text-white'
+                        : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink)]'
+                    }`}
+                  >
+                    <FlipHorizontal2 size={12} />
+                    镜像{tool.mirroredX ? '开' : ''} (F)
+                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setBuildStyleVariant(undefined)}
+                      className={`lc-btn rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        !tool.styleVariantId
+                          ? 'bg-[var(--lc-accent)] text-white'
+                          : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+                      }`}
+                    >
+                      原色
+                    </button>
+                    {DECOR_STYLE_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setBuildStyleVariant(p.id)}
+                        className={`lc-btn rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          tool.styleVariantId === p.id
+                            ? 'bg-[var(--lc-accent)] text-white'
+                            : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+                        }`}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
               {autoRoadEnabled && hover.autoAdded !== undefined && hover.autoAdded > 0 && (
                 <span className="tabular-nums font-semibold text-[var(--lc-accent)]">免费接路 +{hover.autoAdded} 段</span>
               )}
               {hover.warning ? (
                 <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
               ) : (
-                <span className="text-[var(--lc-ink-muted)]">单击放置，拖左键转镜头，右键/Esc 取消</span>
+                <span className="text-[var(--lc-ink-muted)]">
+                  {tool.blueprintName ? '连续点击批量摆放，右键/Esc 结束' : '单击放置，拖左键转镜头，右键/Esc 取消'}
+                </span>
               )}
               <button
                 type="button"
@@ -167,18 +228,18 @@ export function BuildToolbar() {
 
       {/* Expandable Building Palette above Category Dock */}
       {itemsInCategory.length > 0 && (
-        <div className="lc-panel lc-scroll pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[1140px] max-h-[260px] overflow-y-auto">
+        <div className="lc-panel lc-scroll pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[1320px] max-h-[260px] overflow-y-auto">
           {itemsInCategory.map((def) => {
             const isLocked = def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
             const canAfford = treasury >= def.cost;
-            const selected = tool.kind === 'build' && tool.defId === def.id;
+            const selected = tool.kind === 'build' && !tool.blueprintId && tool.defId === def.id;
             return (
               <button
                 key={def.id}
                 type="button"
                 disabled={isLocked}
                 onClick={() => setTool({ kind: 'build', defId: def.id, rotation: 0 })}
-                className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                className={`lc-btn flex w-[166px] flex-col items-start rounded-xl border p-2.5 text-left ${
                   selected
                     ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)]'
                     : isLocked
@@ -220,6 +281,26 @@ export function BuildToolbar() {
               </button>
             );
           })}
+          {activeCategory === 'residential' && (
+            <button
+              type="button"
+              onClick={() => setShowBlueprints(true)}
+              className="lc-btn flex w-[166px] flex-col items-start rounded-xl border border-dashed border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] p-2.5 text-left hover:bg-[#dceee5]"
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookMarked size={15} className="text-[var(--lc-accent)]" />
+                  <span className="text-[14px] font-bold text-[var(--lc-accent)]">个人蓝图库</span>
+                </div>
+                <span className="text-[12px] font-bold text-[var(--lc-accent)] tabular-nums">
+                  {blueprintCount} 份 · K
+                </span>
+              </div>
+              <div className="mt-1 text-[13px] leading-snug text-[var(--lc-ink-muted)]">
+                跨存档复用住宅设计，支持镜像、配色变体与批量摆放
+              </div>
+            </button>
+          )}
           {activeCategory === 'road' && (
             <button
               type="button"
