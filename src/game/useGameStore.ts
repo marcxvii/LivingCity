@@ -1,13 +1,14 @@
 import { create } from 'zustand';
 import type { BuildingCategory, BuildingDefId } from '../content/buildings';
 import type { CathedralInteractionState } from '../features/cathedral/CathedralInteriorScene';
+import type { HouseDesign } from '../house/houseTypes';
 import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
 import type { HudSnapshot } from '../simulation/types';
 
 export type ActiveTool =
   | { kind: 'select' }
-  | { kind: 'build'; defId: BuildingDefId; rotation: number }
-  | { kind: 'move'; buildingId: number; rotation: number }
+  | { kind: 'build'; defId: BuildingDefId; rotation: number; yawDeg?: number }
+  | { kind: 'move'; buildingId: number; rotation: number; yawDeg?: number }
   | { kind: 'lock_road' }
   | { kind: 'demolish' };
 
@@ -42,6 +43,11 @@ interface GameUiState {
   activeCategory: BuildingCategory | 'demolish' | null;
   tool: ActiveTool;
   autoRoadEnabled: boolean;
+  editingHouse: {
+    buildingId: number;
+    design: HouseDesign;
+    yawDeg: number;
+  } | null;
   hud: HudSnapshot | null;
   followResidentId: number | null;
   cathedralState: CathedralInteractionState | null;
@@ -67,7 +73,8 @@ interface GameUiState {
   setActiveCategory: (cat: BuildingCategory | 'demolish' | null) => void;
   setTool: (tool: ActiveTool) => void;
   setAutoRoadEnabled: (v: boolean) => void;
-  rotateBuildTool: () => void;
+  setEditingHouse: (h: { buildingId: number; design: HouseDesign; yawDeg: number } | null) => void;
+  rotateBuildTool: (stepDeg?: number) => void;
   setHud: (hud: HudSnapshot) => void;
   setFollowResidentId: (id: number | null) => void;
   setCathedralState: (st: CathedralInteractionState | null) => void;
@@ -100,6 +107,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   activeCategory: null,
   tool: { kind: 'select' },
   autoRoadEnabled: true,
+  editingHouse: null,
   hud: null,
   followResidentId: null,
   cathedralState: null,
@@ -125,10 +133,29 @@ export const useGameStore = create<GameUiState>((set) => ({
   setActiveCategory: (activeCategory) => set({ activeCategory }),
   setTool: (tool) => set({ tool }),
   setAutoRoadEnabled: (autoRoadEnabled) => set({ autoRoadEnabled }),
-  rotateBuildTool: () =>
+  setEditingHouse: (editingHouse) => set({ editingHouse }),
+  rotateBuildTool: (stepDeg) =>
     set((s) => {
-      if (s.tool.kind === 'build') return { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } };
-      if (s.tool.kind === 'move') return { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } };
+      if (s.tool.kind === 'build') {
+        if (stepDeg !== undefined) {
+          const baseYaw = s.tool.yawDeg ?? s.tool.rotation * 90;
+          const nextYaw = ((baseYaw + stepDeg) % 360 + 360) % 360;
+          const nextRot = Math.round(nextYaw / 90) % 4;
+          return { tool: { ...s.tool, rotation: nextRot, yawDeg: nextYaw } };
+        }
+        const nextRot = (s.tool.rotation + 1) % 4;
+        return { tool: { ...s.tool, rotation: nextRot, yawDeg: nextRot * 90 } };
+      }
+      if (s.tool.kind === 'move') {
+        if (stepDeg !== undefined) {
+          const baseYaw = s.tool.yawDeg ?? s.tool.rotation * 90;
+          const nextYaw = ((baseYaw + stepDeg) % 360 + 360) % 360;
+          const nextRot = Math.round(nextYaw / 90) % 4;
+          return { tool: { ...s.tool, rotation: nextRot, yawDeg: nextYaw } };
+        }
+        const nextRot = (s.tool.rotation + 1) % 4;
+        return { tool: { ...s.tool, rotation: nextRot, yawDeg: nextRot * 90 } };
+      }
       return s;
     }),
   setHud: (hud) => set({ hud }),

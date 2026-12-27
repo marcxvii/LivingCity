@@ -41,6 +41,9 @@ import {
   RoadPathCache,
 } from '../world/roadNetwork';
 import { nextRandom, pickOne, randInt, randRange } from './rng';
+import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../house/housePresets';
+import type { HouseDesign } from '../house/houseTypes';
+import { validateHouseDesign } from '../house/houseValidation';
 import type {
   BuildingInstance,
   CityDiagnostic,
@@ -91,7 +94,14 @@ function jobLevelWageMult(level: 1 | 2 | 3): number {
   return level === 3 ? 1.55 : level === 2 ? 1.25 : 1.0;
 }
 
+export function isEditableResidentialDef(defId: BuildingDefId): boolean {
+  return defId === 'house_custom' || defId === 'house_detached';
+}
+
 export function getEffectiveHousingCap(b: BuildingInstance): number {
+  if (b.customDesign) {
+    return validateHouseDesign(b.customDesign).bedCapacity;
+  }
   const base = BUILDING_DEFS[b.defId].housingCapacity;
   if (base <= 0) return 0;
   if (b.level === 3) return Math.round(base * 1.5);
@@ -100,6 +110,9 @@ export function getEffectiveHousingCap(b: BuildingInstance): number {
 }
 
 export function getEffectiveComfort(b: BuildingInstance): number {
+  if (b.customDesign) {
+    return validateHouseDesign(b.customDesign).comfortScore;
+  }
   const base = BUILDING_DEFS[b.defId].comfort;
   if (base <= 0) return 0;
   return Math.min(100, base + (b.level - 1) * 8);
@@ -623,12 +636,19 @@ export class CitySimulation {
       this.syncRoadMetaToState();
     }
 
+    const normalizedYaw =
+      options?.yawDeg !== undefined && Number.isFinite(options.yawDeg)
+        ? ((options.yawDeg % 360) + 360) % 360
+        : undefined;
+
     const building: BuildingInstance = {
       id: this.state.nextBuildingId++,
       defId,
       gx,
       gz,
       rotation: ((rotation % 4) + 4) % 4,
+      ...(normalizedYaw !== undefined ? { yawDeg: normalizedYaw } : {}),
+      ...(defId === 'house_custom' ? { customDesign: createDefaultCustomHouseDesign() } : {}),
       level: 1,
       upgradeProgress: 0,
       roadConnected: check.roadConnected,
@@ -693,6 +713,7 @@ export class CitySimulation {
     gz: number,
     rotation?: number,
     autoRoadEnabled = true,
+    yawDeg?: number,
   ): CommandResult {
     const b = this.getBuildingById(buildingId);
     if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
@@ -700,9 +721,16 @@ export class CitySimulation {
     const prevGx = b.gx;
     const prevGz = b.gz;
     const prevRotation = b.rotation;
+    const prevYawDeg = b.yawDeg;
     const nextRot = ((rotation ?? b.rotation) % 4 + 4) % 4;
+    const nextYawDeg =
+      yawDeg !== undefined && Number.isFinite(yawDeg)
+        ? ((yawDeg % 360) + 360) % 360
+        : yawDeg === null
+          ? undefined
+          : b.yawDeg;
 
-    if (gx === prevGx && gz === prevGz && nextRot === prevRotation) {
+    if (gx === prevGx && gz === prevGz && nextRot === prevRotation && nextYawDeg === prevYawDeg) {
       return { ok: false, code: 'no_change', message: '位置和朝向没有变化' };
     }
 
@@ -744,6 +772,8 @@ export class CitySimulation {
     b.gx = gx;
     b.gz = gz;
     b.rotation = nextRot;
+    if (nextYawDeg !== undefined) b.yawDeg = nextYawDeg;
+    else delete b.yawDeg;
     for (const c of cells) this.cellToBuildingId.set(cellKey(c.x, c.z), b.id);
     const [newCx, newCz] = this.getBuildingWorldCenter(b);
 
@@ -780,6 +810,7 @@ export class CitySimulation {
       prevGx,
       prevGz,
       prevRotation,
+      prevYawDeg,
       addedAutoRoads,
       removedAutoRoads,
       prevResidentCoords,
@@ -810,6 +841,86 @@ export class CitySimulation {
       placedIds: [b.id],
       warning,
       autoRoad: plan,
+    };
+  }
+
+  /** Save an edited exterior/interior design & optional free orientation yaw on an editable house. */
+  updateHouseDesign(buildingId: number, rawDesign: HouseDesign, yawDeg?: number): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标住宅不存在' };
+    if (!isEditableResidentialDef(b.defId)) {
+      return { ok: false, code: 'not_editable', message: '此类建筑暂不支持室内户型编辑' };
+    }
+
+    const design: HouseDesign = structuredClone(rawDesign);
+    const ev = validateHouseDesign(design);
+    if (!ev.valid) {
+      const firstErr = ev.issues.find((i) => i.severity === 'error')?.message ?? '入户门通道被阻挡或布局存在冲突';
+      return { ok: false, code: 'invalid_design', message: firstErr };
+    }
+
+    const prevDesign = b.customDesign ? structuredClone(b.customDesign) : undefined;
+    const baselineDesign = prevDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : createCompactHouseDesign());
+    const prevEval = validateHouseDesign(baselineDesign);
+    const prevYawDeg = b.yawDeg;
+
+    const rawDelta = round2(ev.totalDesignCost - prevEval.totalDesignCost);
+    // Additions cost full material price; removals refund 50% to avoid money printing.
+    const treasuryDelta = rawDelta >= 0 ? -rawDelta : round2(Math.abs(rawDelta) * 0.5);
+    if (treasuryDelta < 0 && this.state.treasury + treasuryDelta < 0) {
+      return {
+        ok: false,
+        code: 'insufficient_funds',
+        message: `资金不足：本次改造需要额外 $${Math.abs(treasuryDelta)}，当前可用 $${Math.round(this.state.treasury)}`,
+      };
+    }
+
+    if (treasuryDelta !== 0) {
+      this.state.treasury = round2(this.state.treasury + treasuryDelta);
+      this.state.totals.construction = round2(this.state.totals.construction - treasuryDelta);
+      if (treasuryDelta < 0) {
+        this.state.today.construction = round2(this.state.today.construction - treasuryDelta);
+      }
+    }
+
+    b.customDesign = design;
+    if (yawDeg !== undefined && Number.isFinite(yawDeg)) {
+      b.yawDeg = ((yawDeg % 360) + 360) % 360;
+    }
+    this.geometryVersion++;
+
+    this.undoStack.push({
+      kind: 'update_house_design',
+      buildingId: b.id,
+      prevDesign,
+      prevYawDeg,
+      treasuryDelta,
+    });
+    if (this.undoStack.length > 25) this.undoStack.shift();
+
+    const warning =
+      b.residentIds.length > ev.bedCapacity
+        ? `当前已有 ${b.residentIds.length} 位住户，新户型床位仅 ${ev.bedCapacity} 个，建议补充床位`
+        : undefined;
+
+    const costLabel =
+      treasuryDelta < 0
+        ? `（装修差价 -$${Math.abs(treasuryDelta)}）`
+        : treasuryDelta > 0
+          ? `（回收折价 +$${treasuryDelta}）`
+          : '';
+    this.pushCityEvent(
+      `更新了「${BUILDING_DEFS[b.defId].name}」户型与装修：${ev.bedroomCount} 室 / ${ev.bedCapacity} 床${costLabel}`,
+      warning ? 'warn' : 'info',
+    );
+
+    return {
+      ok: true,
+      code: 'design_updated',
+      message: `已保存住宅设计：${ev.floorAreaM2}㎡ · ${ev.bedroomCount} 室 · ${ev.bedCapacity} 床${costLabel}`,
+      cost: treasuryDelta < 0 ? Math.abs(treasuryDelta) : 0,
+      placedIds: [b.id],
+      warning,
     };
   }
 
@@ -1093,6 +1204,8 @@ export class CitySimulation {
       b.gx = action.prevGx;
       b.gz = action.prevGz;
       b.rotation = action.prevRotation;
+      if (action.prevYawDeg !== undefined) b.yawDeg = action.prevYawDeg;
+      else delete b.yawDeg;
       for (const c of prevCells) this.cellToBuildingId.set(cellKey(c.x, c.z), b.id);
       const [prevCx, prevCz] = this.getBuildingWorldCenter(b);
 
@@ -1133,6 +1246,20 @@ export class CitySimulation {
         }
       }
       return { ok: true, code: 'undone', message: `已撤销移动「${def.name}」并恢复受影响道路` };
+    }
+    if (action.kind === 'update_house_design') {
+      const b = this.getBuildingById(action.buildingId);
+      if (!b) return { ok: false, code: 'undo_stale', message: '目标住宅已不存在' };
+      if (action.prevDesign) b.customDesign = structuredClone(action.prevDesign);
+      else delete b.customDesign;
+      if (action.prevYawDeg !== undefined) b.yawDeg = action.prevYawDeg;
+      else delete b.yawDeg;
+      if (action.treasuryDelta !== 0) {
+        this.state.treasury = round2(this.state.treasury - action.treasuryDelta);
+        this.state.totals.construction = round2(this.state.totals.construction + action.treasuryDelta);
+      }
+      this.geometryVersion++;
+      return { ok: true, code: 'undone', message: `已撤销「${BUILDING_DEFS[b.defId].name}」户型与装修修改` };
     }
     if (action.kind === 'remove_roads') {
       for (const k of action.roadKeys) {

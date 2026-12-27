@@ -8,6 +8,7 @@ import type {
 } from '../content/residents';
 import type { MilestoneRequirement } from '../content/milestones';
 import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
+import type { HouseDesign } from '../house/houseTypes';
 import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
@@ -30,6 +31,10 @@ export interface BuildingInstance {
   gx: number;
   gz: number;
   rotation: number; // 0, 1, 2, 3 (×90°)
+  /** Optional arbitrary facing angle in degrees (0..359) for free-oriented placement. */
+  yawDeg?: number;
+  /** Optional player-editable exterior shell, roof, rooms & interior furniture. */
+  customDesign?: HouseDesign;
   level: 1 | 2 | 3; // autonomous residential upgrade tier!
   upgradeProgress: number; // 0..100
   roadConnected: boolean;
@@ -288,6 +293,7 @@ export interface CommandResult {
 
 export interface PlaceBuildingOptions {
   autoRoad?: boolean;
+  yawDeg?: number;
 }
 
 export interface PlacementValidation {
@@ -325,7 +331,15 @@ export type UndoAction =
       prevGx: number;
       prevGz: number;
       prevRotation: number;
+      prevYawDeg?: number;
       addedAutoRoads: number[];
       removedAutoRoads: Array<{ key: number; source: RoadSource }>;
       prevResidentCoords: Array<{ id: number; x: number; z: number }>;
+    }
+  | {
+      kind: 'update_house_design';
+      buildingId: number;
+      prevDesign: HouseDesign | undefined;
+      prevYawDeg: number | undefined;
+      treasuryDelta: number;
     };

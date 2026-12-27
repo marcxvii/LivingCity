@@ -117,8 +117,22 @@ export function BuildToolbar() {
           ) : (
             <>
               <span className="font-semibold text-[var(--lc-ink)]">
-                旋转 {tool.rotation * 90}° (R)
+                朝向 {Math.round(tool.yawDeg ?? tool.rotation * 90)}° (R/Q/E)
               </span>
+              <button
+                type="button"
+                onClick={() => rotateBuildTool(-15)}
+                className="lc-btn rounded-full bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[12px] font-semibold"
+              >
+                -15°
+              </button>
+              <button
+                type="button"
+                onClick={() => rotateBuildTool(15)}
+                className="lc-btn rounded-full bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[12px] font-semibold"
+              >
+                +15°
+              </button>
               {autoRoadEnabled && hover.autoAdded !== undefined && hover.autoAdded > 0 && (
                 <span className="tabular-nums font-semibold text-[var(--lc-accent)]">免费接路 +{hover.autoAdded} 段</span>
               )}

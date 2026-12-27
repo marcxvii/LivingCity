@@ -1,9 +1,9 @@
-import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Move, Sparkles, X } from 'lucide-react';
+import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Move, PencilRuler, Sparkles, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
-import { getEffectiveHousingCap } from '../simulation/cityEngine';
+import { getEffectiveHousingCap, isEditableResidentialDef } from '../simulation/cityEngine';
 import type { BusinessStatus, ResidentActivity } from '../simulation/types';
 
 const ACTIVITY_LABELS: Record<ResidentActivity, string> = {
@@ -85,6 +85,17 @@ export function InspectorDrawer() {
               <Move size={15} />
               移动位置（免费改路 · M）
             </button>
+
+            {isEditableResidentialDef(b.defId) && (
+              <button
+                type="button"
+                onClick={() => gameController.openHouseEditor(b.id)}
+                className="lc-btn mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lc-accent)] py-2 text-[14px] font-bold text-white hover:bg-[var(--lc-accent-hover)]"
+              >
+                <PencilRuler size={15} />
+                编辑户型与装修 · E
+              </button>
+            )}
 
             {b.defId === 'landmark_cathedral' && (
               <button

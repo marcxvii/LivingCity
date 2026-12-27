@@ -3,6 +3,7 @@ import { gameController } from './game/GameController';
 import { useGameStore } from './game/useGameStore';
 import { BuildToolbar } from './ui/BuildToolbar';
 import { FirstPersonHud } from './ui/FirstPersonHud';
+import { HouseEditorModal } from './ui/HouseEditorModal';
 import { InspectorDrawer } from './ui/InspectorDrawer';
 import { SavesModal, SettingsModal } from './ui/Modals';
 import { TopHud } from './ui/TopHud';
@@ -14,6 +15,7 @@ export default function App() {
   const loadLabel = useGameStore((s) => s.loadLabel);
   const loadProgress = useGameStore((s) => s.loadProgress);
   const viewMode = useGameStore((s) => s.viewMode);
+  const activeCategory = useGameStore((s) => s.activeCategory);
   const hasAutoSave = useGameStore((s) => s.hasAutoSave);
   const toasts = useGameStore((s) => s.toasts);
 
@@ -75,9 +77,19 @@ export default function App() {
         </>
       )}
 
-      {!loading && started && viewMode !== 'city' && <FirstPersonHud />}
+      {!loading && started && viewMode === 'house_editor' && <HouseEditorModal />}
 
-      <div className="pointer-events-none fixed bottom-[104px] left-3.5 z-30 flex flex-col gap-2">
+      {!loading && started && viewMode !== 'city' && viewMode !== 'house_editor' && <FirstPersonHud />}
+
+      <div
+        className={`pointer-events-none fixed z-30 flex flex-col gap-2 ${
+          viewMode === 'house_editor'
+            ? 'bottom-4 left-1/2 -translate-x-1/2 items-center'
+            : activeCategory
+              ? 'bottom-[260px] left-3.5'
+              : 'bottom-[104px] left-3.5'
+        }`}
+      >
         {toasts.map((t) => (
           <div
             key={t.id}

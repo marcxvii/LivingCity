@@ -48,7 +48,11 @@ export class CityWalkPhysics {
       const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
       const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
       const pad = def.id === 'landmark_cathedral' ? 1.0 : 0.86;
-      const rb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, 6, cz));
+      const yawRad = b.yawDeg !== undefined ? (b.yawDeg * Math.PI) / 180 : b.rotation * (Math.PI * 0.5);
+      const rbDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(cx, 6, cz)
+        .setRotation({ x: 0, y: Math.sin(yawRad * 0.5), z: 0, w: Math.cos(yawRad * 0.5) });
+      const rb = this.world.createRigidBody(rbDesc);
       this.world.createCollider(
         RAPIER.ColliderDesc.cuboid(w * MAP_CONFIG.cellSize * 0.5 * pad, 6, d * MAP_CONFIG.cellSize * 0.5 * pad),
         rb,

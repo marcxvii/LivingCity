@@ -8,6 +8,7 @@ import type {
   SimSpeed,
 } from '../simulation/types';
 import type { RoadSource } from '../world/autoRoad';
+import type { HouseDesign } from '../house/houseTypes';
 
 export interface WorldGeometrySnapshot {
   version: number;
@@ -25,8 +26,9 @@ export type WorkerInboundMessage =
   | { type: 'SET_CITY_NAME'; name: string }
   | { type: 'SET_POLICY'; requestId: number; policyId: PolicyId; enabled: boolean }
   | { type: 'SELECT'; buildingId: number | null; residentId: number | null }
-  | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number; autoRoad?: boolean }
-  | { type: 'MOVE_BUILDING'; requestId: number; buildingId: number; gx: number; gz: number; rotation: number; autoRoad?: boolean }
+  | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean }
+  | { type: 'MOVE_BUILDING'; requestId: number; buildingId: number; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean }
+  | { type: 'UPDATE_HOUSE_DESIGN'; requestId: number; buildingId: number; design: HouseDesign; yawDeg?: number }
   | { type: 'TOGGLE_ROAD_LOCK'; requestId: number; gx: number; gz: number }
   | { type: 'PLACE_ROAD_LINE'; requestId: number; x0: number; z0: number; x1: number; z1: number }
   | { type: 'DEMOLISH'; requestId: number; gx: number; gz: number }

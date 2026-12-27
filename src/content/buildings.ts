@@ -10,6 +10,7 @@ export type BuildingDefId =
   | 'road'
   | 'transit_stop'
   | 'house_detached'
+  | 'house_custom'
   | 'house_townhouse'
   | 'apartment_small'
   | 'house_luxury'
@@ -109,9 +110,15 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
   // === Residential (5) ===
   house_detached: {
     ...baseDef,
-    id: 'house_detached', name: '独栋住宅', shortDesc: '阳光陶土瓦小院，容 4 人，高舒适度；可随居民富裕自主升级',
+    id: 'house_detached', name: '独栋住宅', shortDesc: '阳光陶土瓦小院，容 4 人，高舒适度；可进入装修并微调朝向',
     category: 'residential', width: 1, depth: 1, cost: 220, dailyUpkeep: 2, requiresRoad: true, unlockMilestone: 0,
     housingCapacity: 4, comfort: 82, modelKey: 'house_detached', swatchColor: '#f0d8be', accentColor: '#c96b4b',
+  },
+  house_custom: {
+    ...baseDef,
+    id: 'house_custom', name: '自建住宅', shortDesc: '可自由拉墙、换屋顶、分隔卧室并布置室内家具，支持任意朝向摆放',
+    category: 'residential', width: 2, depth: 2, cost: 360, dailyUpkeep: 3, requiresRoad: true, unlockMilestone: 0,
+    housingCapacity: 2, comfort: 86, modelKey: 'house_custom', swatchColor: '#f1e8d6', accentColor: '#be6446',
   },
   house_townhouse: {
     ...baseDef,

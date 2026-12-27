@@ -104,6 +104,7 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
     case 'PLACE_BUILDING': {
       const result = sim.placeBuilding(msg.defId, msg.gx, msg.gz, msg.rotation, {
         autoRoad: msg.autoRoad,
+        yawDeg: msg.yawDeg,
       });
       sendGeometryIfChanged();
       sendHud();
@@ -112,7 +113,15 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       break;
     }
     case 'MOVE_BUILDING': {
-      const result = sim.moveBuilding(msg.buildingId, msg.gx, msg.gz, msg.rotation, msg.autoRoad ?? true);
+      const result = sim.moveBuilding(msg.buildingId, msg.gx, msg.gz, msg.rotation, msg.autoRoad ?? true, msg.yawDeg);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'UPDATE_HOUSE_DESIGN': {
+      const result = sim.updateHouseDesign(msg.buildingId, msg.design, msg.yawDeg);
       sendGeometryIfChanged();
       sendHud();
       sendRenderSync();

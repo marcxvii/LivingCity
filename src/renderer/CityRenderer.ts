@@ -34,8 +34,18 @@ import {
   type SkyUniforms,
 } from './shaders';
 import { createContactShadowTexture, createRoadTextures } from './textures';
+import {
+  buildHouseMesh,
+  resolveHouseLocalCollision,
+  type BuiltHouseHandle,
+  type RoofDisplayMode,
+} from './HouseMeshBuilder';
+import { createDefaultCustomHouseDesign } from '../house/housePresets';
+import { HOUSE_LIMITS, type HouseDesign } from '../house/houseTypes';
+import { getOpeningWorldPos } from '../house/houseValidation';
 
-export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior';
+export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior' | 'house_editor';
+export type HouseEditorCameraMode = 'iso' | 'plan' | 'eye';
 export type LightingMode = 'auto' | 'day' | 'dusk' | 'night';
 
 export interface RendererCallbacks {
@@ -46,8 +56,8 @@ export interface RendererCallbacks {
     warning?: string,
     autoMeta?: { autoAdded?: number; autoRemoved?: number; autoKept?: number; autoBlocked?: boolean },
   ) => void;
-  onPlaceBuilding?: (defId: BuildingDefId, gx: number, gz: number, rotation: number) => void;
-  onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number) => void;
+  onPlaceBuilding?: (defId: BuildingDefId, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
+  onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
   onToggleRoadLock?: (gx: number, gz: number) => void;
   onCancelTool?: () => void;
   onPlaceRoadLine?: (x0: number, z0: number, x1: number, z1: number) => void;
@@ -66,6 +76,8 @@ interface BuildingVisual {
   spawnProgress: number;
   alertSprite?: THREE.Mesh;
   upgradeCrown?: THREE.Mesh;
+  houseHandle?: BuiltHouseHandle;
+  houseDesignKey?: string;
 }
 
 interface CommuterCar {
@@ -217,6 +229,21 @@ export class CityRenderer {
   private cathTalking = false;
   private isFPLooking = false;
   private lastCathHudPush = 0;
+
+  // House editor live preview state (shares exact world coordinates & lighting with the city!)
+  private editorBuildingId: number | null = null;
+  private editorDesign: HouseDesign | null = null;
+  private editorYawDeg = 0;
+  private editorCameraMode: HouseEditorCameraMode = 'iso';
+  private editorRoofMode: RoofDisplayMode = 'hide';
+  private editorHandle: BuiltHouseHandle | null = null;
+  private editorAnchorWorld = new THREE.Vector3();
+  private editorLocalPos = new THREE.Vector2(0, 0);
+  private editorSavedPose: { targetX: number; targetZ: number; distance: number; yaw: number; pitch: number } | null = null;
+  private editorOrbitYaw = 0.55;
+  private editorOrbitPitch = 0.62;
+  private editorOrbitDist = 15.5;
+  private editorCustomPreviewTemplate: THREE.Group | null = null;
 
   // Interaction state
   private raycaster = new THREE.Raycaster();
@@ -1170,6 +1197,7 @@ export class CityRenderer {
     const aliveIds = new Set(this.geometry.buildings.map((b) => b.id));
     for (const [id, vis] of this.buildingVisuals) {
       if (!aliveIds.has(id)) {
+        if (vis.houseHandle) vis.houseHandle.dispose();
         this.buildingGroup.remove(vis.root);
         this.buildingVisuals.delete(id);
       }
@@ -1181,25 +1209,34 @@ export class CityRenderer {
       const [x0, z0] = gridToWorldCenter(b.gx, b.gz);
       const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
       const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
-      const tierY = b.level === 3 ? 1.24 : b.level === 2 ? 1.12 : 1.0;
+      const yawRad = b.yawDeg !== undefined ? (b.yawDeg * Math.PI) / 180 : b.rotation * (Math.PI * 0.5);
+      const effectiveDesign = b.customDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : undefined);
+      const designKey = effectiveDesign ? JSON.stringify(effectiveDesign) : '';
+      const tierY = effectiveDesign ? 1.0 : b.level === 3 ? 1.24 : b.level === 2 ? 1.12 : 1.0;
 
       let vis = this.buildingVisuals.get(b.id);
       if (!vis) {
         const root = new THREE.Group();
-        const modelKey = b.defId === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
-        const tmpl = this.templates.get(modelKey);
-        if (tmpl) root.add(tmpl.clone(true));
-        else {
-          const fb = new THREE.Mesh(new THREE.BoxGeometry(def.width * 7, 5, def.depth * 7), new THREE.MeshStandardNodeMaterial({ color: def.swatchColor }));
-          fb.position.y = 2.5;
-          root.add(fb);
+        let houseHandle: BuiltHouseHandle | undefined;
+        if (effectiveDesign) {
+          houseHandle = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
+          root.add(houseHandle.group);
+        } else {
+          const modelKey = b.defId === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
+          const tmpl = this.templates.get(modelKey);
+          if (tmpl) root.add(tmpl.clone(true));
+          else {
+            const fb = new THREE.Mesh(new THREE.BoxGeometry(def.width * 7, 5, def.depth * 7), new THREE.MeshStandardNodeMaterial({ color: def.swatchColor }));
+            fb.position.y = 2.5;
+            root.add(fb);
+          }
         }
         root.position.set(cx, 0, cz);
-        root.rotation.y = b.rotation * (Math.PI * 0.5);
+        root.rotation.y = yawRad;
         root.scale.set(0.01, 0.01, 0.01);
         root.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
         this.buildingGroup.add(root);
-        vis = { instance: b, root, spawnProgress: 0 };
+        vis = { instance: b, root, spawnProgress: 0, houseHandle, houseDesignKey: designKey };
         this.buildingVisuals.set(b.id, vis);
       } else {
         vis.instance = b;
@@ -1207,9 +1244,26 @@ export class CityRenderer {
         const sz2 = getFootprintSize(def2.width, def2.depth, b.rotation);
         const [nx0, nz0] = gridToWorldCenter(b.gx, b.gz);
         vis.root.position.set(nx0 + (sz2.w - 1) * MAP_CONFIG.cellSize * 0.5, 0, nz0 + (sz2.d - 1) * MAP_CONFIG.cellSize * 0.5);
-        vis.root.rotation.y = b.rotation * (Math.PI * 0.5);
+        vis.root.rotation.y = yawRad;
+        if (effectiveDesign && designKey !== vis.houseDesignKey) {
+          if (vis.houseHandle) {
+            vis.root.remove(vis.houseHandle.group);
+            vis.houseHandle.dispose();
+          } else {
+            // Replacing original detached GLB with player-edited house mesh
+            while (vis.root.children.length > 0) vis.root.remove(vis.root.children[0]!);
+            vis.upgradeCrown = undefined;
+            vis.alertSprite = undefined;
+          }
+          const hh = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
+          hh.group.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
+          vis.root.add(hh.group);
+          vis.houseHandle = hh;
+          vis.houseDesignKey = designKey;
+        }
         if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
+      vis.root.visible = this.viewMode !== 'house_editor' || this.editorBuildingId !== b.id;
 
       // Autonomous residential upgrade golden roof jewel!
       if (b.level > 1 && !vis.upgradeCrown) {
@@ -1453,7 +1507,13 @@ export class CityRenderer {
       this.previewGroup.add(pad);
 
       const modelKey = def.id === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
-      const tmpl = this.templates.get(modelKey);
+      let tmpl = this.templates.get(modelKey);
+      if (!tmpl && def.id === 'house_custom') {
+        if (!this.editorCustomPreviewTemplate) {
+          this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
+        }
+        tmpl = this.editorCustomPreviewTemplate;
+      }
       if (tmpl) {
         const ghost = tmpl.clone(true);
         const gm = new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.56, depthWrite: false });
@@ -1462,7 +1522,12 @@ export class CityRenderer {
           if (m.isMesh) { m.material = gm; m.castShadow = false; }
         });
         ghost.position.set(cx, 0.08, cz);
-        ghost.rotation.y = rot * (Math.PI * 0.5);
+        const gYaw = this.activeTool.kind === 'move' && this.activeTool.yawDeg !== undefined
+          ? (this.activeTool.yawDeg * Math.PI) / 180
+          : b.yawDeg !== undefined
+            ? (b.yawDeg * Math.PI) / 180
+            : rot * (Math.PI * 0.5);
+        ghost.rotation.y = gYaw;
         this.previewGroup.add(ghost);
       }
       this.callbacks.onCellHover?.(
@@ -1540,7 +1605,13 @@ export class CityRenderer {
     this.previewGroup.add(pad);
 
     const modelKey = def.id === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
-    const tmpl = this.templates.get(modelKey);
+    let tmpl = this.templates.get(modelKey);
+    if (!tmpl && def.id === 'house_custom') {
+      if (!this.editorCustomPreviewTemplate) {
+        this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
+      }
+      tmpl = this.editorCustomPreviewTemplate;
+    }
     if (tmpl) {
       const ghost = tmpl.clone(true);
       const gm = new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.55, depthWrite: false });
@@ -1549,7 +1620,10 @@ export class CityRenderer {
         if (m.isMesh) { m.material = gm; m.castShadow = false; }
       });
       ghost.position.set(cx, 0.08, cz);
-      ghost.rotation.y = rot * (Math.PI * 0.5);
+      const gYaw = this.activeTool.kind === 'build' && this.activeTool.yawDeg !== undefined
+        ? (this.activeTool.yawDeg * Math.PI) / 180
+        : rot * (Math.PI * 0.5);
+      ghost.rotation.y = gYaw;
       this.previewGroup.add(ghost);
     }
     this.callbacks.onCellHover?.(
@@ -1658,6 +1732,21 @@ export class CityRenderer {
       const dy = e.clientY - this.lastPointer.y;
       this.lastPointer = { x: e.clientX, y: e.clientY };
 
+      if (this.viewMode === 'house_editor') {
+        if (this.isFPLooking || document.pointerLockElement === dom) {
+          const mx = document.pointerLockElement === dom ? e.movementX : dx;
+          const my = document.pointerLockElement === dom ? e.movementY : dy;
+          if (this.editorCameraMode === 'eye') {
+            this.fpYaw -= mx * 0.0045;
+            this.fpPitch = Math.max(-0.95, Math.min(0.95, this.fpPitch - my * 0.0045));
+          } else {
+            this.editorOrbitYaw -= mx * 0.0065;
+            this.editorOrbitPitch = Math.max(0.25, Math.min(1.49, this.editorOrbitPitch + my * 0.0055));
+          }
+        }
+        return;
+      }
+
       if (this.viewMode !== 'city') {
         if (this.isFPLooking || document.pointerLockElement === dom) {
           const mx = document.pointerLockElement === dom ? e.movementX : dx;
@@ -1748,11 +1837,11 @@ export class CityRenderer {
         return;
       }
       if (this.activeTool.kind === 'move' && this.hoverCell) {
-        this.callbacks.onMoveBuilding?.(this.activeTool.buildingId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation);
+        this.callbacks.onMoveBuilding?.(this.activeTool.buildingId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation, this.activeTool.yawDeg);
         return;
       }
       if (this.activeTool.kind === 'build' && this.activeTool.defId !== 'road' && this.hoverCell) {
-        this.callbacks.onPlaceBuilding?.(this.activeTool.defId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation);
+        this.callbacks.onPlaceBuilding?.(this.activeTool.defId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation, this.activeTool.yawDeg);
         return;
       }
 
@@ -1776,6 +1865,8 @@ export class CityRenderer {
       e.preventDefault();
       if (this.viewMode === 'city') {
         this.camDistanceDesired = Math.max(24, Math.min(280, this.camDistanceDesired * (e.deltaY > 0 ? 1.12 : 0.89)));
+      } else if (this.viewMode === 'house_editor' && this.editorCameraMode !== 'eye') {
+        this.editorOrbitDist = Math.max(6.5, Math.min(34, this.editorOrbitDist * (e.deltaY > 0 ? 1.1 : 0.91)));
       }
     }, { passive: false, signal: sig });
 
@@ -1883,7 +1974,9 @@ export class CityRenderer {
       this.renderer.render(this.cathedralScene.scene, this.camera);
     } else {
       this.applyDayNightLighting();
-      if (this.viewMode === 'first_person_city') {
+      if (this.viewMode === 'house_editor') {
+        this.updateHouseEditorCamera(dt);
+      } else if (this.viewMode === 'first_person_city') {
         this.updateFirstPersonMovement(dt);
       } else {
         if (this.titleOrbit) {
@@ -2008,10 +2101,181 @@ export class CityRenderer {
     }
   };
 
+  public enterHouseEditor(
+    buildingId: number,
+    design: HouseDesign,
+    yawDeg: number,
+    cameraMode: HouseEditorCameraMode = 'iso',
+    roofMode: RoofDisplayMode = 'hide',
+    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean },
+  ): void {
+    const b = this.geometry.buildings.find((x) => x.id === buildingId);
+    if (!b) return;
+    if (this.viewMode === 'city') {
+      this.editorSavedPose = this.getCameraPose();
+    }
+    this.viewMode = 'house_editor';
+    this.editorBuildingId = buildingId;
+    this.editorYawDeg = yawDeg;
+    this.editorRoofMode = roofMode;
+    this.gridOverlay.visible = false;
+    this.selectionRing.visible = false;
+
+    const def = BUILDING_DEFS[b.defId];
+    const sz = getFootprintSize(def.width, def.depth, b.rotation);
+    const [x0, z0] = gridToWorldCenter(b.gx, b.gz);
+    this.editorAnchorWorld.set(x0 + (sz.w - 1) * MAP_CONFIG.cellSize * 0.5, 0, z0 + (sz.d - 1) * MAP_CONFIG.cellSize * 0.5);
+
+    const vis = this.buildingVisuals.get(buildingId);
+    if (vis) vis.root.visible = false;
+
+    this.updateHouseEditorPreview(design, yawDeg, roofMode, opts);
+    this.setHouseEditorCamera(cameraMode);
+  }
+
+  public updateHouseEditorPreview(
+    design: HouseDesign,
+    yawDeg: number,
+    roofMode: RoofDisplayMode,
+    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean },
+  ): void {
+    this.editorDesign = design;
+    this.editorYawDeg = yawDeg;
+    this.editorRoofMode = roofMode;
+    if (this.editorHandle) {
+      this.scene.remove(this.editorHandle.group);
+      this.editorHandle.dispose();
+      this.editorHandle = null;
+    }
+    if (this.viewMode !== 'house_editor') return;
+    const handle = buildHouseMesh(design, {
+      roofMode: this.editorCameraMode === 'eye' ? 'show' : roofMode,
+      showYardBase: true,
+      isEditor: true,
+      showEntryZone: this.editorCameraMode !== 'eye',
+      selectedItemId: opts?.selectedItemId ?? null,
+      conflictItemIds: new Set(opts?.conflictItemIds ?? []),
+      entranceClear: opts?.entranceClear ?? true,
+    });
+    handle.group.position.copy(this.editorAnchorWorld);
+    handle.group.rotation.y = (yawDeg * Math.PI) / 180;
+    this.scene.add(handle.group);
+    this.editorHandle = handle;
+    this.scene.updateMatrixWorld(true);
+    this.sunLight.shadow.needsUpdate = true;
+  }
+
+  public setHouseEditorCamera(mode: HouseEditorCameraMode): void {
+    const prev = this.editorCameraMode;
+    this.editorCameraMode = mode;
+    if (!this.editorDesign) return;
+    if (mode === 'iso') {
+      this.editorOrbitYaw = 0.55 + (this.editorYawDeg * Math.PI) / 180;
+      this.editorOrbitPitch = 0.62;
+      this.editorOrbitDist = Math.max(13.5, Math.max(this.editorDesign.widthM, this.editorDesign.depthM) * 1.58);
+    } else if (mode === 'plan') {
+      this.editorOrbitYaw = (this.editorYawDeg * Math.PI) / 180;
+      this.editorOrbitPitch = 1.48;
+      this.editorOrbitDist = Math.max(13.5, Math.max(this.editorDesign.widthM, this.editorDesign.depthM) * 1.72);
+    } else if (mode === 'eye') {
+      const dp = getOpeningWorldPos(this.editorDesign, this.editorDesign.frontDoor);
+      const safe = resolveHouseLocalCollision(
+        this.editorDesign,
+        dp.x + dp.nx * (HOUSE_LIMITS.exteriorWallThicknessM + 0.9),
+        dp.z + dp.nz * (HOUSE_LIMITS.exteriorWallThicknessM + 0.9),
+      );
+      this.editorLocalPos.set(safe.x, safe.z);
+      // Aim toward the sofa / window focal point instead of directly at a dividing wall.
+      const sofa = this.editorDesign.furniture.find((f) => f.defId === 'sofa');
+      const tx = sofa ? sofa.x : -this.editorDesign.widthM * 0.18;
+      const tz = sofa ? sofa.z : -this.editorDesign.depthM * 0.22;
+      const localLookYaw = Math.atan2(-(tx - safe.x), -(tz - safe.z));
+      this.fpYaw = localLookYaw + (this.editorYawDeg * Math.PI) / 180;
+      this.fpPitch = -0.02;
+    }
+    if (prev !== mode) {
+      this.updateHouseEditorPreview(this.editorDesign, this.editorYawDeg, this.editorRoofMode);
+    }
+  }
+
+  private updateHouseEditorCamera(dt: number): void {
+    if (!this.editorDesign) return;
+    const yawRad = (this.editorYawDeg * Math.PI) / 180;
+    if (this.editorCameraMode === 'eye') {
+      let fwd = 0;
+      let side = 0;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) side -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) side += 1;
+      if (this.keys.has('KeyQ')) this.fpYaw += dt * 1.4;
+      if (this.keys.has('KeyE')) this.fpYaw -= dt * 1.4;
+
+      const speed = 3.2 * dt;
+      const dxW = (-Math.sin(this.fpYaw) * fwd + Math.cos(this.fpYaw) * side) * speed;
+      const dzW = (-Math.cos(this.fpYaw) * fwd - Math.sin(this.fpYaw) * side) * speed;
+      // Rotate world delta into local house coordinates (inverse of rotation.y = yawRad)
+      const c = Math.cos(yawRad);
+      const s = Math.sin(yawRad);
+      const dxL = dxW * c - dzW * s;
+      const dzL = dxW * s + dzW * c;
+      const nextL = resolveHouseLocalCollision(this.editorDesign, this.editorLocalPos.x + dxL, this.editorLocalPos.y + dzL);
+      this.editorLocalPos.set(nextL.x, nextL.z);
+
+      // Transform back to world space
+      const wx = this.editorAnchorWorld.x + nextL.x * c + nextL.z * s;
+      const wz = this.editorAnchorWorld.z - nextL.x * s + nextL.z * c;
+      const wy = HOUSE_LIMITS.floorSlabHeightM + 1.56;
+      this.camera.position.set(wx, wy, wz);
+      const lookDir = new THREE.Vector3(
+        -Math.sin(this.fpYaw) * Math.cos(this.fpPitch),
+        Math.sin(this.fpPitch),
+        -Math.cos(this.fpYaw) * Math.cos(this.fpPitch),
+      );
+      this.camera.lookAt(wx + lookDir.x, wy + lookDir.y, wz + lookDir.z);
+    } else {
+      const targetY = 1.1;
+      const hDist = Math.cos(this.editorOrbitPitch) * this.editorOrbitDist;
+      this.camera.position.set(
+        this.editorAnchorWorld.x + Math.sin(this.editorOrbitYaw) * hDist,
+        targetY + Math.sin(this.editorOrbitPitch) * this.editorOrbitDist,
+        this.editorAnchorWorld.z + Math.cos(this.editorOrbitYaw) * hDist,
+      );
+      this.camera.lookAt(this.editorAnchorWorld.x, targetY, this.editorAnchorWorld.z);
+    }
+  }
+
+  public exitHouseEditor(): void {
+    if (this.editorHandle) {
+      this.scene.remove(this.editorHandle.group);
+      this.editorHandle.dispose();
+      this.editorHandle = null;
+    }
+    if (this.editorBuildingId !== null) {
+      const vis = this.buildingVisuals.get(this.editorBuildingId);
+      if (vis) vis.root.visible = true;
+    }
+    this.editorBuildingId = null;
+    this.editorDesign = null;
+    this.viewMode = 'city';
+    if (this.editorSavedPose) {
+      this.setCameraPose(this.editorSavedPose);
+      this.editorSavedPose = null;
+    }
+    this.sunLight.shadow.needsUpdate = true;
+  }
+
   public dispose(): void {
     this.disposed = true;
     this.eventAbort.abort();
     this.leaveCathedralIfMounted();
+    if (this.editorHandle) {
+      this.editorHandle.dispose();
+      this.editorHandle = null;
+    }
+    for (const vis of this.buildingVisuals.values()) {
+      vis.houseHandle?.dispose();
+    }
     this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.residentGroup?.dispose();

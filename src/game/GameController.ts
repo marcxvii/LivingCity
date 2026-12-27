@@ -8,7 +8,11 @@ import {
   saveGameSlot,
   type SaveSlotRecord,
 } from '../persistence/saveStore';
-import { CityRenderer, type LightingMode } from '../renderer/CityRenderer';
+import { CityRenderer, type HouseEditorCameraMode, type LightingMode } from '../renderer/CityRenderer';
+import type { RoofDisplayMode } from '../renderer/HouseMeshBuilder';
+import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../house/housePresets';
+import type { HouseDesign } from '../house/houseTypes';
+import { isEditableResidentialDef } from '../simulation/cityEngine';
 import type { SimSpeed } from '../simulation/types';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
 import { useGameStore, type ActiveTool } from './useGameStore';
@@ -71,8 +75,8 @@ class GameController {
         onCellHover: (gx, gz, cost, warning, autoMeta) => {
           if (token === this.mountToken) this.emitHover({ gx, gz, cost, warning, ...autoMeta });
         },
-        onPlaceBuilding: (defId, gx, gz, rotation) => this.placeBuilding(defId, gx, gz, rotation),
-        onMoveBuilding: (buildingId, gx, gz, rotation) => this.moveBuilding(buildingId, gx, gz, rotation),
+        onPlaceBuilding: (defId, gx, gz, rotation, yawDeg) => this.placeBuilding(defId, gx, gz, rotation, undefined, yawDeg),
+        onMoveBuilding: (buildingId, gx, gz, rotation, yawDeg) => this.moveBuilding(buildingId, gx, gz, rotation, undefined, yawDeg),
         onToggleRoadLock: (gx, gz) => this.toggleRoadLock(gx, gz),
         onCancelTool: () => {
           useGameStore.getState().setTool({ kind: 'select' });
@@ -123,10 +127,15 @@ class GameController {
         this.renderer?.setCameraPose(p),
       startNewGame: (name?: string) => this.startNewGame(name),
       placeRoadLine: (x0: number, z0: number, x1: number, z1: number) => this.placeRoadLine(x0, z0, x1, z1),
-      placeBuilding: (defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean) =>
-        this.placeBuilding(defId, gx, gz, rotation, autoRoad),
-      moveBuilding: (buildingId: number, gx: number, gz: number, rotation?: number, autoRoad?: boolean) =>
-        this.moveBuilding(buildingId, gx, gz, rotation, autoRoad),
+      placeBuilding: (defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean, yawDeg?: number) =>
+        this.placeBuilding(defId, gx, gz, rotation, autoRoad, yawDeg),
+      moveBuilding: (buildingId: number, gx: number, gz: number, rotation?: number, autoRoad?: boolean, yawDeg?: number) =>
+        this.moveBuilding(buildingId, gx, gz, rotation, autoRoad, yawDeg),
+      openHouseEditor: (buildingId: number) => this.openHouseEditor(buildingId),
+      saveHouseDesign: (buildingId: number, design: HouseDesign, yawDeg?: number) =>
+        this.saveHouseDesign(buildingId, design, yawDeg),
+      setHouseEditorCamera: (mode: HouseEditorCameraMode) => this.setHouseEditorCamera(mode),
+      closeHouseEditor: () => this.closeHouseEditor(),
       startMoveBuilding: (buildingId: number) => this.startMoveBuilding(buildingId),
       toggleRoadLock: (gx: number, gz: number) => this.toggleRoadLock(gx, gz),
       setAutoRoadEnabled: (v: boolean) => this.setAutoRoadEnabled(v),
@@ -192,6 +201,10 @@ class GameController {
     if (!store.started) return;
     if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
 
+    if (store.viewMode === 'house_editor') {
+      if (e.code === 'Escape') this.closeHouseEditor();
+      return;
+    }
     if (store.viewMode !== 'city') {
       if (e.code === 'Escape') this.returnToCityMode();
       return;
@@ -216,8 +229,22 @@ class GameController {
       return;
     }
     if (e.code === 'KeyR' && (store.tool.kind === 'build' || store.tool.kind === 'move')) {
-      store.rotateBuildTool();
+      store.rotateBuildTool(e.shiftKey ? 15 : undefined);
       this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyQ' && (store.tool.kind === 'build' || store.tool.kind === 'move')) {
+      store.rotateBuildTool(-15);
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyE' && (store.tool.kind === 'build' || store.tool.kind === 'move')) {
+      store.rotateBuildTool(15);
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyE' && store.tool.kind === 'select' && store.hud?.selectedBuilding && isEditableResidentialDef(store.hud.selectedBuilding.defId)) {
+      this.openHouseEditor(store.hud.selectedBuilding.id);
       return;
     }
     if (e.code === 'KeyM' && store.hud?.selectedBuilding) {
@@ -417,7 +444,7 @@ class GameController {
     this.post({ type: 'SET_CITY_NAME', name });
   }
 
-  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean): void {
+  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean, yawDeg?: number): void {
     if (!BUILDING_DEFS[defId]) return;
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'place' });
@@ -428,6 +455,7 @@ class GameController {
       gx,
       gz,
       rotation,
+      yawDeg,
       autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
     });
   }
@@ -437,11 +465,11 @@ class GameController {
     const b = hud?.selectedBuilding?.id === buildingId ? hud.selectedBuilding : null;
     const rotation = b?.rotation ?? 0;
     useGameStore.getState().setActiveCategory(null);
-    useGameStore.getState().setTool({ kind: 'move', buildingId, rotation });
+    useGameStore.getState().setTool({ kind: 'move', buildingId, rotation, yawDeg: b?.yawDeg });
     this.audio.playClick();
   }
 
-  moveBuilding(buildingId: number, gx: number, gz: number, rotation = 0, autoRoad?: boolean): void {
+  moveBuilding(buildingId: number, gx: number, gz: number, rotation = 0, autoRoad?: boolean, yawDeg?: number): void {
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'move' });
     this.post({
@@ -451,8 +479,55 @@ class GameController {
       gx,
       gz,
       rotation,
+      yawDeg,
       autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
     });
+  }
+
+  openHouseEditor(buildingId: number): void {
+    const geo = this.renderer?.getGeometrySnapshot();
+    const b = geo?.buildings.find((x) => x.id === buildingId);
+    if (!b || !isEditableResidentialDef(b.defId)) return;
+    const design = structuredClone(
+      b.customDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : createCompactHouseDesign()),
+    );
+    const yawDeg = b.yawDeg ?? b.rotation * 90;
+    const store = useGameStore.getState();
+    store.setTool({ kind: 'select' });
+    store.setActiveCategory(null);
+    store.setEditingHouse({ buildingId, design, yawDeg });
+    store.setViewMode('house_editor');
+    this.selectBuilding(buildingId);
+    this.renderer?.enterHouseEditor(buildingId, design, yawDeg, 'iso', 'hide');
+    this.audio.playClick();
+  }
+
+  updateHouseEditorPreview(
+    design: HouseDesign,
+    yawDeg: number,
+    roofMode: RoofDisplayMode,
+    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean },
+  ): void {
+    this.renderer?.updateHouseEditorPreview(design, yawDeg, roofMode, opts);
+  }
+
+  setHouseEditorCamera(mode: HouseEditorCameraMode): void {
+    this.renderer?.setHouseEditorCamera(mode);
+  }
+
+  saveHouseDesign(buildingId: number, design: HouseDesign, yawDeg?: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'design' });
+    this.post({ type: 'UPDATE_HOUSE_DESIGN', requestId: reqId, buildingId, design, yawDeg });
+    this.closeHouseEditor();
+  }
+
+  closeHouseEditor(): void {
+    this.renderer?.exitHouseEditor();
+    const store = useGameStore.getState();
+    store.setEditingHouse(null);
+    store.setViewMode('city');
+    this.audio.playClick();
   }
 
   toggleRoadLock(gx: number, gz: number): void {
