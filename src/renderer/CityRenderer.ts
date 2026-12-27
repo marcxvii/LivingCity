@@ -205,6 +205,11 @@ export class CityRenderer {
   private hoverCell: { x: number; z: number } | null = null;
   private roadDragStart: { x: number; z: number } | null = null;
   private isRotating = false;
+  private leftDown = false;
+  private leftRotated = false;
+  private edgeX = 0;
+  private edgeZ = 0;
+  private overCanvas = false;
   private isPanningDrag = false;
   private lastPointer = { x: 0, y: 0 };
   private pointerDownPos = { x: 0, y: 0 };
@@ -621,6 +626,50 @@ export class CityRenderer {
     );
   }
 
+  // Distant crowns share one draw call and stay outside the playable grid.
+  private buildHillsideWoods(): void {
+    const rand = mulberry32(73603);
+    const greens = [0x588567, 0x729555, 0x91aa5e, 0x477b63, 0x789b6a];
+    const crowns: THREE.Matrix4[] = [];
+    const colors: THREE.Color[] = [];
+    const tree = new THREE.Object3D();
+    for (let i = 0; i < 540; i++) {
+      const cx = (rand() - 0.5) * 1320;
+      const cz = (rand() - 0.5) * 1320;
+      const angle = rand() * Math.PI;
+      const green = new THREE.Color(greens[Math.floor(rand() * greens.length)]);
+      const width = 14 + rand() * 32;
+      for (let j = 0; j < 42; j++) {
+        const u = (rand() + rand() - 1) * 84;
+        const v = (rand() + rand() - 1) * width + Math.sin(u * 0.05) * 9;
+        const x = cx + u * Math.cos(angle) - v * Math.sin(angle);
+        const z = cz + u * Math.sin(angle) + v * Math.cos(angle);
+        const rim = Math.max(Math.abs(x), Math.abs(z));
+        if (rim < 268 || rim > 715 || Math.abs(x - getRiverCenterX(z)) < getRiverHalfWidth(z) + 14) continue;
+        const r = (2.6 + rand() * 3.4) * Math.min(1, 0.48 + (rim - 268) / 125);
+        tree.position.set(x, getTerrainHeight(x, z) - 0.4, z);
+        tree.scale.set(r, r * (2 + rand() * 1.6), r * 0.9);
+        tree.rotation.set(0, rand() * Math.PI, rand() * 0.3 - 0.15);
+        tree.updateMatrix();
+        crowns.push(tree.matrix.clone());
+        colors.push(green.clone().multiplyScalar(0.76 + rand() * 0.5));
+      }
+    }
+    const profile = [
+      new THREE.Vector2(0.18, -0.1), new THREE.Vector2(0.18, 0.18),
+      new THREE.Vector2(1, 0.18), new THREE.Vector2(0.52, 0.5),
+      new THREE.Vector2(0.77, 0.46), new THREE.Vector2(0, 1),
+    ];
+    const woods = new THREE.InstancedMesh(
+      new THREE.LatheGeometry(profile, 6), new THREE.MeshStandardNodeMaterial({ roughness: 1, flatShading: true }), crowns.length,
+    );
+    crowns.forEach((matrix, i) => {
+      woods.setMatrixAt(i, matrix);
+      woods.setColorAt(i, colors[i]!);
+    });
+    this.scene.add(woods);
+  }
+
   private buildScenicGroves(): void {
     const rand = mulberry32(42026);
     const treeKeys = ['tree_olive', 'tree_olive', 'tree_blossom', 'tree_gold'] as const;
@@ -646,6 +695,7 @@ export class CityRenderer {
     }
 
     this.scene.add(riverbankScenery(rand));
+    this.buildHillsideWoods();
 
     const dummy = new THREE.Object3D();
     for (const [key, list] of Object.entries(placements)) {
@@ -790,6 +840,8 @@ export class CityRenderer {
 
   public async enterFirstPersonCity(): Promise<void> {
     this.leaveCathedralIfMounted();
+    this.edgeX = this.edgeZ = 0;
+    this.overCanvas = false;
     this.viewMode = 'first_person_city';
     this.gridOverlay.visible = false;
     this.previewGroup.clear();
@@ -1256,6 +1308,15 @@ export class CityRenderer {
     this.callbacks.onCellHover?.(gx, gz, def.cost, !blocked && !adjConnected ? '未连通街道' : undefined);
   }
 
+  private refreshHover(): void {
+    const pt = this.raycastGround();
+    const g = pt && worldToGrid(pt.x, pt.z);
+    const cell = g && isInsideGrid(g.x, g.z) ? g : null;
+    if (cell?.x === this.hoverCell?.x && cell?.z === this.hoverCell?.z) return;
+    this.hoverCell = cell;
+    this.rebuildPreview();
+  }
+
   private updatePointerNDC(ev: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointerNDC.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1283,6 +1344,25 @@ export class CityRenderer {
 
     dom.addEventListener('contextmenu', (e) => e.preventDefault(), { signal: sig });
 
+    const stopEdge = () => {
+      this.edgeX = this.edgeZ = 0;
+      this.overCanvas = false;
+    };
+    const cancelGesture = () => {
+      stopEdge();
+      this.isRotating = this.isPanningDrag = this.isFPLooking = false;
+      this.leftDown = this.leftRotated = false;
+      this.keys.clear();
+      if (this.roadDragStart) {
+        this.roadDragStart = null;
+        this.rebuildPreview();
+      }
+    };
+    dom.addEventListener('pointerleave', stopEdge, { signal: sig });
+    window.addEventListener('blur', cancelGesture, { signal: sig });
+    window.addEventListener('pointercancel', cancelGesture, { signal: sig });
+    document.addEventListener('visibilitychange', cancelGesture, { signal: sig });
+
     dom.addEventListener('pointerdown', (e) => {
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -1292,12 +1372,11 @@ export class CityRenderer {
         return;
       }
 
+      this.edgeX = this.edgeZ = 0;
+      if (e.button === 0) this.leftDown = true;
       if (e.button === 2) this.isRotating = true;
       else if (e.button === 1) this.isPanningDrag = true;
-      else if (e.button === 0 && this.activeTool.kind === 'select') {
-        // Trackpad-friendly left-click drag panning in select mode!
-        this.isPanningDrag = true;
-      } else if (e.button === 0 && this.activeTool.kind === 'build' && this.activeTool.defId === 'road') {
+      else if (e.button === 0 && this.activeTool.kind === 'build' && this.activeTool.defId === 'road') {
         this.updatePointerNDC(e);
         const pt = this.raycastGround();
         if (pt) {
@@ -1326,7 +1405,15 @@ export class CityRenderer {
         return;
       }
 
-      if (this.isRotating) {
+      this.updatePointerNDC(e);
+      this.overCanvas = true;
+      if (this.leftDown && !(this.activeTool.kind === 'build' && this.activeTool.defId === 'road')) {
+        if (!this.leftRotated && Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 4) {
+          this.leftRotated = true;
+          dom.setPointerCapture(e.pointerId);
+        }
+      }
+      if (this.isRotating || this.leftRotated) {
         this.camYawDesired -= dx * 0.0065;
         this.camPitchDesired = Math.max(0.28, Math.min(1.28, this.camPitchDesired + dy * 0.0055));
         return;
@@ -1342,20 +1429,14 @@ export class CityRenderer {
         return;
       }
 
-      this.updatePointerNDC(e);
-      const pt = this.raycastGround();
-      if (pt) {
-        const g = worldToGrid(pt.x, pt.z);
-        if (isInsideGrid(g.x, g.z)) {
-          if (!this.hoverCell || this.hoverCell.x !== g.x || this.hoverCell.z !== g.z) {
-            this.hoverCell = g;
-            this.rebuildPreview();
-          }
-        } else if (this.hoverCell) {
-          this.hoverCell = null;
-          this.rebuildPreview();
-        }
+      if (!this.titleOrbit && e.pointerType === 'mouse' && (!e.buttons || this.roadDragStart)) {
+        // Full speed at the outermost pixel, easing in across the last 18 CSS pixels.
+        const edge = (v: number, size: number) =>
+          Math.max(0, 1 - (size - 1 - v) / 18) - Math.max(0, 1 - v / 18);
+        this.edgeX = edge(e.clientX, window.innerWidth);
+        this.edgeZ = edge(e.clientY, window.innerHeight);
       }
+      this.refreshHover();
     }, { signal: sig });
 
     window.addEventListener('pointerup', (e) => {
@@ -1363,7 +1444,9 @@ export class CityRenderer {
       if (e.button === 1) { this.isPanningDrag = false; return; }
       this.isFPLooking = false;
       this.isPanningDrag = false;
-      if (e.button !== 0 || this.viewMode !== 'city') return;
+      const click = this.leftDown && !this.leftRotated;
+      this.leftDown = this.leftRotated = false;
+      if (!click || e.button !== 0 || this.viewMode !== 'city') return;
 
       if (e.target !== dom) {
         this.roadDragStart = null;
@@ -1381,11 +1464,7 @@ export class CityRenderer {
 
       if (moved > 8 || this.titleOrbit) return;
       this.updatePointerNDC(e);
-      const pt = this.raycastGround();
-      if (pt) {
-        const g = worldToGrid(pt.x, pt.z);
-        if (isInsideGrid(g.x, g.z)) this.hoverCell = g;
-      }
+      this.refreshHover();
 
       if (this.activeTool.kind === 'demolish' && this.hoverCell) {
         this.callbacks.onDemolish?.(this.hoverCell.x, this.hoverCell.z);
@@ -1533,15 +1612,15 @@ export class CityRenderer {
           this.camPitchDesired = 0.50;
         } else {
           const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
-          let fx = 0;
-          let fz = 0;
+          let fx = this.edgeX;
+          let fz = this.edgeZ;
           if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fz -= 1;
           if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fz += 1;
           if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) fx -= 1;
           if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) fx += 1;
           if (fx !== 0 || fz !== 0) {
             this.followResidentId = null;
-            const len = Math.hypot(fx, fz);
+            const len = Math.max(1, Math.hypot(fx, fz));
             fx /= len; fz /= len;
             const cos = Math.cos(this.camYaw);
             const sin = Math.sin(this.camYaw);
@@ -1573,6 +1652,10 @@ export class CityRenderer {
           this.camTarget.z + Math.cos(this.camYaw) * hDist,
         );
         this.camera.lookAt(this.camTarget);
+        if (this.overCanvas && !this.titleOrbit && this.activeTool.kind !== 'select') {
+          this.camera.updateMatrixWorld();
+          this.refreshHover();
+        }
       }
 
       // Starter road beacon

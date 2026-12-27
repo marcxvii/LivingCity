@@ -78,7 +78,7 @@ try {
   await waitHud(page, () => window.__livingCity.getHud()?.roadCount >= 20, 'starter road');
   await wait(400);
 
-  // Test LEFT-CLICK DRAG panning in Select Mode!
+  // Check screen-relative edge scrolling after rotating the camera.
   await page.keyboard.press('Escape');
   await wait(200);
   const p0 = await page.evaluate(() => window.__livingCity.getCameraPose());
@@ -88,10 +88,24 @@ try {
   await page.mouse.up({ button: 'left' });
   await wait(450);
   const p1 = await page.evaluate(() => window.__livingCity.getCameraPose());
-  if (Math.hypot(p1.targetX - p0.targetX, p1.targetZ - p0.targetZ) < 1) {
-    throw new Error(`Left-drag pan failed! p0=${JSON.stringify(p0)} p1=${JSON.stringify(p1)}`);
+  if (Math.abs(p1.yaw - p0.yaw) < 0.5 || Math.abs(p1.pitch - p0.pitch) < 0.1 ||
+      p1.targetX !== p0.targetX || p1.targetZ !== p0.targetZ) throw new Error('Left drag rotation failed');
+  for (const [x, y, right, down] of [[1599,450,1,0], [0,450,-1,0], [800,0,0,-1], [800,899,0,1], [1599,899,1,1]]) {
+    const pose = () => page.evaluate(() => window.__livingCity.getCameraPose());
+    const before = await pose();
+    await page.mouse.move(x, y);
+    await wait(240);
+    await page.mouse.move(800, 450);
+    const after = await pose();
+    const dx = after.targetX - before.targetX, dz = after.targetZ - before.targetZ;
+    const c = Math.cos(before.yaw), s = Math.sin(before.yaw);
+    const dot = (dx*c - dz*s)*right + (dx*s + dz*c)*down;
+    if (dot < 1 || dot < 0.98 * Math.hypot(dx,dz) * Math.hypot(right,down)) throw new Error('Edge direction failed ' + [x,y]);
+    await wait(100);
+    const stopped = await pose();
+    if (after.targetX !== stopped.targetX || after.targetZ !== stopped.targetZ) throw new Error('Edge scroll did not stop');
   }
-  console.log('LEFT-DRAG PAN OK:', { dx: (p1.targetX - p0.targetX).toFixed(1), dz: (p1.targetZ - p0.targetZ).toFixed(1) });
+  console.log('LEFT ROTATION AND EDGE SCROLL OK');
 
   // Helper: honestly simulate in-game days at 4x speed until treasury can afford the item (zero cheats!)
   async function waitFundsAndBuild(label, steps, maxCycles = 40) {

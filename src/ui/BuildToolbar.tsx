@@ -69,7 +69,7 @@ export function BuildToolbar() {
               {hover.warning ? (
                 <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
               ) : (
-                <span className="text-[var(--lc-ink-muted)]">点击放置 · 右键拖动旋转镜头 · Esc 退出</span>
+                <span className="text-[var(--lc-ink-muted)]">单击放置，按住左键拖动旋转镜头，Esc 退出</span>
               )}
               <button
                 type="button"

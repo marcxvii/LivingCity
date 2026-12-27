@@ -116,8 +116,8 @@ export function SettingsModal() {
 
           <div className="rounded-xl bg-[var(--lc-surface-soft)] p-3 text-[13px] text-[var(--lc-ink-muted)] space-y-1">
             <div className="font-semibold text-[var(--lc-ink)]">操作快捷键</div>
-            <div>选择模式下 <strong>左键拖动空白</strong> / 中键拖动 / <strong>WASD</strong> 平移（Shift 加速）</div>
-            <div>右键拖动 / Q E 旋转视角 · 滚轮缩放 · 1–6 切分类 · R 旋转 · B 拆除 · Ctrl+Z 撤销</div>
+            <div><strong>鼠标移到画面边缘</strong> / 中键拖动 / <strong>WASD</strong> 平移（Shift 加速）</div>
+            <div>左键拖动（铺路时用右键） / Q E 旋转视角 · 滚轮缩放 · 1–6 切分类 · R 旋转 · B 拆除 · Ctrl+Z 撤销</div>
             <div>第一人称漫游与圣光大教堂：WASD 行走 · 拖动转向 · Space 跳跃 · E 静坐/点烛/对话</div>
             <div className="pt-1 tabular-nums">渲染器：{perf.rendererLabel}</div>
           </div>
