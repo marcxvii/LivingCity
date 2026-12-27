@@ -51,6 +51,7 @@ export function BuildToolbar() {
 
   const unlocked = new Set(hud?.milestone.unlockedIds ?? []);
   const treasury = hud?.treasury ?? 0;
+  const isCreative = hud?.gameMode === 'creative';
 
   const itemsInCategory =
     activeCategory && activeCategory !== 'demolish'
@@ -109,7 +110,9 @@ export function BuildToolbar() {
               <span className="font-medium text-[var(--lc-ink)]">
                 拖拽铺设街道
                 {hover.cost !== undefined && hover.cost > 0 ? (
-                  <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">预计 ${hover.cost}</span>
+                  <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">
+                    {isCreative ? `免费（参考 $${hover.cost}）` : `预计 $${hover.cost}`}
+                  </span>
                 ) : null}
               </span>
               <button
@@ -128,7 +131,7 @@ export function BuildToolbar() {
                   <BookMarked size={12} />
                   蓝图：{tool.blueprintName}
                   {tool.blueprintCost !== undefined && (
-                    <span className="ml-1 tabular-nums">${tool.blueprintCost}</span>
+                    <span className="ml-1 tabular-nums">{isCreative ? '免费' : `$${tool.blueprintCost}`}</span>
                   )}
                 </span>
               )}
@@ -230,8 +233,8 @@ export function BuildToolbar() {
       {itemsInCategory.length > 0 && (
         <div className="lc-panel lc-scroll pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[1320px] max-h-[260px] overflow-y-auto">
           {itemsInCategory.map((def) => {
-            const isLocked = def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
-            const canAfford = treasury >= def.cost;
+            const isLocked = !isCreative && def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
+            const canAfford = isCreative || treasury >= def.cost;
             const selected = tool.kind === 'build' && !tool.blueprintId && tool.defId === def.id;
             return (
               <button
@@ -262,10 +265,11 @@ export function BuildToolbar() {
                   ) : (
                     <span
                       className={`tabular-nums text-[13px] font-bold ${
-                        canAfford ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'
+                        isCreative ? 'text-[#8a5210]' : canAfford ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'
                       }`}
+                      title={isCreative ? `参考造价 $${def.cost}（自由创造免建设预算）` : undefined}
                     >
-                      ${def.cost}
+                      {isCreative ? '免费' : `$${def.cost}`}
                     </span>
                   )}
                 </div>
@@ -349,7 +353,7 @@ export function BuildToolbar() {
                   else if (cat.id === 'landscape') setTool({ kind: 'build', defId: 'decor_tree', rotation: 0 });
                   else {
                     const first = BUILDING_LIST.find((b) => b.category === cat.id);
-                    if (first && (first.unlockMilestone === 0 || unlocked.has(first.unlockMilestone))) {
+                    if (first && (isCreative || first.unlockMilestone === 0 || unlocked.has(first.unlockMilestone))) {
                       setTool({ kind: 'build', defId: first.id, rotation: 0 });
                     }
                   }

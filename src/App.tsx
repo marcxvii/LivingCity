@@ -19,6 +19,8 @@ export default function App() {
   const viewMode = useGameStore((s) => s.viewMode);
   const activeCategory = useGameStore((s) => s.activeCategory);
   const hasAutoSave = useGameStore((s) => s.hasAutoSave);
+  const selectedStartMode = useGameStore((s) => s.selectedStartMode);
+  const setSelectedStartMode = useGameStore((s) => s.setSelectedStartMode);
   const toasts = useGameStore((s) => s.toasts);
 
   useEffect(() => {
@@ -52,19 +54,50 @@ export default function App() {
             </p>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => gameController.startNewGame('晴岚湾')}
-              className="lc-btn rounded-2xl bg-[var(--lc-accent)] px-8 py-3.5 text-[16px] font-bold text-white shadow-lg hover:bg-[var(--lc-accent-hover)]"
-            >
-              开始建城
-            </button>
-            {hasAutoSave && (
-              <button type="button" onClick={() => gameController.continueAutoSave()} className="lc-btn lc-panel rounded-2xl px-6 py-3.5 text-[16px] font-bold">
-                继续存档
+          <div className="pointer-events-auto flex flex-col items-center gap-3">
+            <div className="lc-panel flex items-center gap-1 rounded-2xl p-1" role="group" aria-label="选择游戏规则">
+              <button
+                type="button"
+                onClick={() => setSelectedStartMode('life_economy')}
+                className={`lc-btn rounded-xl px-4 py-1.5 text-[14px] font-bold ${
+                  selectedStartMode === 'life_economy'
+                    ? 'bg-[var(--lc-accent)] text-white'
+                    : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+                }`}
+              >
+                生活经营
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setSelectedStartMode('creative')}
+                className={`lc-btn rounded-xl px-4 py-1.5 text-[14px] font-bold ${
+                  selectedStartMode === 'creative'
+                    ? 'bg-[#b57a1c] text-white'
+                    : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+                }`}
+              >
+                自由创造
+              </button>
+            </div>
+            <div className="rounded-full bg-[rgba(251,247,238,0.88)] px-4 py-1 text-[13px] text-[var(--lc-ink-muted)] shadow-sm backdrop-blur-sm">
+              {selectedStartMode === 'creative'
+                ? '全部建筑解锁且免建设预算，居民仍照常工作、消费与组建家庭（交易可选）'
+                : '有限资金与里程碑解锁，单栋自住也可轻松起步，蓝图复用按真实造价扣费'}
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => gameController.startNewGame('晴岚湾', selectedStartMode)}
+                className="lc-btn rounded-2xl bg-[var(--lc-accent)] px-8 py-3.5 text-[16px] font-bold text-white shadow-lg hover:bg-[var(--lc-accent-hover)]"
+              >
+                开始建城
+              </button>
+              {hasAutoSave && (
+                <button type="button" onClick={() => gameController.continueAutoSave()} className="lc-btn lc-panel rounded-2xl px-6 py-3.5 text-[16px] font-bold">
+                  继续存档
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

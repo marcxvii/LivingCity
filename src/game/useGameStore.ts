@@ -6,7 +6,7 @@ import { applyStylePreset } from '../house/housePresets';
 import { mirrorHouseDesign } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
-import type { HudSnapshot } from '../simulation/types';
+import type { GameMode, HudSnapshot } from '../simulation/types';
 
 export type ActiveTool =
   | { kind: 'select' }
@@ -58,6 +58,7 @@ export interface WalkHousePrompt {
 
 interface GameUiState {
   started: boolean;
+  selectedStartMode: GameMode;
   loading: boolean;
   loadProgress: number;
   loadLabel: string;
@@ -96,6 +97,7 @@ interface GameUiState {
   toasts: ToastItem[];
   perf: PerfStats;
   setStarted: (v: boolean) => void;
+  setSelectedStartMode: (m: GameMode) => void;
   setLoading: (loading: boolean, label?: string, pct?: number) => void;
   setViewMode: (v: ViewMode) => void;
   setLightingMode: (m: LightingMode) => void;
@@ -137,6 +139,7 @@ let toastSeq = 1;
 
 export const useGameStore = create<GameUiState>((set) => ({
   started: false,
+  selectedStartMode: 'life_economy',
   loading: true,
   loadProgress: 10,
   loadLabel: '正在准备晴岚湾地图…',
@@ -171,6 +174,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   toasts: [],
   perf: { backend: 'Init', fps: 0, frameMs: 0, drawCalls: 0, triangles: 0, rendererLabel: '初始化中' },
   setStarted: (started) => set({ started }),
+  setSelectedStartMode: (selectedStartMode) => set({ selectedStartMode }),
   setLoading: (loading, label, pct) => set((s) => ({ loading, loadLabel: label ?? s.loadLabel, loadProgress: pct ?? s.loadProgress })),
   setViewMode: (viewMode) => set({ viewMode }),
   setLightingMode: (lightingMode) => set({ lightingMode }),

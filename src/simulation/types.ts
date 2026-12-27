@@ -13,6 +13,8 @@ import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
 
+export type GameMode = 'life_economy' | 'creative';
+
 export type BusinessStatus = 'active' | 'no_road' | 'no_staff' | 'struggling' | 'suspended' | 'n_a';
 
 export type PropertyMode = 'public' | 'self_use' | 'rent' | 'sale';
@@ -134,6 +136,8 @@ export interface BuildingInstance {
   /** Pure provenance metadata when placed from the personal blueprint library. */
   sourceBlueprintId?: string;
   sourceBlueprintName?: string;
+  /** True if placed under Creative Mode with waived construction cost (demolish refunds $0). */
+  builtFree?: boolean;
   /** Optional real estate ownership & market listing state (`02-04`). */
   property?: PropertyState;
   level: 1 | 2 | 3; // autonomous residential upgrade tier!
@@ -242,6 +246,8 @@ export interface FinancialTotals {
   propertyTax: number;
   rentalTax?: number;
   transferTax?: number;
+  /** Construction cost waived by Creative Mode (tracked separately; never enters treasury/cash). */
+  creativeWaivedConstruction?: number;
 }
 
 export interface DailyLedgerSnapshot {
@@ -302,6 +308,10 @@ export interface CitySimState {
   startingPlayerCash?: number;
   playerHomeBuildingId?: number | null;
   propertyTransactions?: PropertyTransaction[];
+  /** Play ruleset (`02-06`): finite funds + unlocks vs free construction with live resident economy. */
+  gameMode?: GameMode;
+  /** Road keys built free under Creative Mode (demolishing always refunds $0). */
+  creativeFreeRoads?: number[];
   roads: number[];
   connectedRoads: number[];
   /** Per-cell road provenance; missing entries default to 'manual' to protect legacy saves. */
@@ -369,6 +379,8 @@ export interface PropertyCompareEntry {
 
 export interface HudSnapshot {
   cityName: string;
+  gameMode: GameMode;
+  creativeWaivedConstruction: number;
   day: number;
   hour: number;
   speed: SimSpeed;
@@ -461,10 +473,17 @@ export type UndoAction =
       kind: 'remove_building';
       buildingId: number;
       refund: number;
+      waivedCost?: number;
       addedAutoRoads?: number[];
       removedAutoRoads?: Array<{ key: number; source: RoadSource }>;
     }
-  | { kind: 'remove_roads'; roadKeys: number[]; refund: number }
+  | {
+      kind: 'remove_roads';
+      roadKeys: number[];
+      refund: number;
+      waivedCost?: number;
+      freeKeys?: number[];
+    }
   | {
       kind: 'restore_building';
       building: BuildingInstance;
@@ -475,6 +494,7 @@ export type UndoAction =
       roadKeys: number[];
       costPaid: number;
       sources?: Array<{ key: number; source: RoadSource }>;
+      freeKeys?: number[];
     }
   | {
       kind: 'move_building';
@@ -493,4 +513,5 @@ export type UndoAction =
       prevDesign: HouseDesign | undefined;
       prevYawDeg: number | undefined;
       treasuryDelta: number;
+      waivedDelta?: number;
     };

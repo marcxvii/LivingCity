@@ -4,7 +4,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import { StreetResidents } from './StreetResidents';
-import type { BuildingInstance } from '../simulation/types';
+import type { BuildingInstance, GameMode } from '../simulation/types';
 import {
   getFootprintSize,
   getRiverCenterX,
@@ -236,6 +236,7 @@ export class CityRenderer {
   private titleOrbit = true;
   private treasurySnapshot = 3800;
   private unlockedMilestones = new Set<number>();
+  private gameMode: GameMode = 'life_economy';
 
   // View modes & First-Person / Cathedral state
   private viewMode: ViewMode = 'city';
@@ -891,9 +892,15 @@ export class CityRenderer {
     if (dist !== undefined) this.camDistanceDesired = dist;
   }
 
-  public setEconomyContext(treasury: number, unlockedIds: number[], population?: number): void {
+  public setEconomyContext(
+    treasury: number,
+    unlockedIds: number[],
+    population?: number,
+    gameMode?: GameMode,
+  ): void {
     this.treasurySnapshot = treasury;
     this.unlockedMilestones = new Set(unlockedIds);
+    if (gameMode) this.gameMode = gameMode;
     if (population !== undefined && Math.floor(population / 4) !== Math.floor(this.populationCount / 4)) {
       this.populationCount = population;
       this.rebuildCommuterCars();
@@ -1833,9 +1840,10 @@ export class CityRenderer {
       const s = this.roadDragStart ?? { x: gx, z: gz };
       const cells = this.getRoadLinePreviewCells(s.x, s.z, gx, gz);
       const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
+      const isCreative = this.gameMode === 'creative';
       for (const c of cells) {
         const [wx, wz] = gridToWorldCenter(c.x, c.z);
-        const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : cost <= this.treasurySnapshot ? 0x2e94bd : 0xd94b45;
+        const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : (isCreative || cost <= this.treasurySnapshot) ? 0x2e94bd : 0xd94b45;
         const m = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.94, 0.32, MAP_CONFIG.cellSize * 0.94), new THREE.MeshBasicNodeMaterial({ color: col, transparent: true, opacity: 0.56, depthWrite: false }));
         m.position.set(wx, 0.24, wz);
         this.previewGroup.add(m);
@@ -1859,7 +1867,8 @@ export class CityRenderer {
       const sz = getFootprintSize(bd.width, bd.depth, b.rotation);
       for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
     }
-    let blocked = (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < cost;
+    const isCreative = this.gameMode === 'creative';
+    let blocked = !isCreative && ((def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < cost);
     for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
       const k = cellKey(gx + ix, gz + iz);
       if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;

@@ -19,6 +19,7 @@ export function BlueprintLibraryModal() {
   const setShow = useGameStore((s) => s.setShowBlueprints);
   const blueprints = useGameStore((s) => s.blueprints);
   const treasury = useGameStore((s) => s.hud?.treasury ?? 0);
+  const isCreative = useGameStore((s) => s.hud?.gameMode === 'creative');
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -75,7 +76,7 @@ export function BlueprintLibraryModal() {
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {blueprints.map((bp) => {
-                const canAfford = treasury >= bp.materialCost;
+                const canAfford = isCreative || treasury >= bp.materialCost;
                 const isRenaming = renamingId === bp.id;
                 const isConfirmDelete = confirmDeleteId === bp.id;
                 return (
@@ -145,10 +146,11 @@ export function BlueprintLibraryModal() {
                         )}
                         <span
                           className={`shrink-0 tabular-nums text-[14px] font-bold ${
-                            canAfford ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'
+                            isCreative ? 'text-[#8a5210]' : canAfford ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'
                           }`}
+                          title={isCreative ? `参考材料造价 $${bp.materialCost}（自由创造免建设预算）` : undefined}
                         >
-                          ${bp.materialCost}
+                          {isCreative ? `免费` : `$${bp.materialCost}`}
                         </span>
                       </div>
 

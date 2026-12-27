@@ -303,7 +303,9 @@ export function InspectorDrawer() {
                           className="lc-btn flex w-full items-center justify-center gap-1 rounded-xl border border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] py-1.5 text-[12px] font-bold text-[var(--lc-accent)] hover:bg-[var(--lc-accent)] hover:text-white"
                         >
                           <Tag size={13} />
-                          私人购入产权（个人 -${val.buildCost} → 市政）
+                          {hud.gameMode === 'creative'
+                            ? `可选：个人购入产权（-$${val.buildCost}）`
+                            : `私人购入产权（个人 -${val.buildCost} → 市政）`}
                         </button>
                       )}
                       <div className="grid grid-cols-4 gap-1">

@@ -131,6 +131,15 @@ export function PropertyLedgerModal() {
         <div className="flex items-center justify-between gap-3 border-b border-[var(--lc-border)] pb-3">
           <div className="flex items-center gap-3">
             <h2 className="text-[19px] font-bold">房产对比与资金账本</h2>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[12px] font-bold ${
+                hud.gameMode === 'creative'
+                  ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                  : 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+              }`}
+            >
+              {hud.gameMode === 'creative' ? '自由创造' : '生活经营'}
+            </span>
             <div className="flex items-center gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
               <button
                 type="button"
@@ -333,6 +342,11 @@ export function PropertyLedgerModal() {
                   <span>挂牌待售 <strong>{p.forSale}</strong></span>
                   <span>居民已购 <strong>{p.soldPrivate}</strong></span>
                   <span>累计收租 <strong>${Math.round(p.totalRentCollected)}</strong></span>
+                  {hud.creativeWaivedConstruction > 0 && (
+                    <span className="text-[#8a5210]" title="创造模式免收的建设成本独立核算，不会计入居民财富或公共财政现金">
+                      创造已免建设费 <strong>${Math.round(hud.creativeWaivedConstruction).toLocaleString()}</strong>
+                    </span>
+                  )}
                 </div>
                 <span className={`rounded-full px-2.5 py-0.5 text-[12px] font-semibold tabular-nums ${
                   hud.conservationDiff < 0.05

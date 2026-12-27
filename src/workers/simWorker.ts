@@ -63,15 +63,23 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
   const msg = ev.data;
   switch (msg.type) {
     case 'INIT':
-      sim = CitySimulation.createNew(msg.cityName, msg.seed);
+      sim = CitySimulation.createNew(msg.cityName, msg.seed, msg.gameMode ?? 'life_economy');
       selectedBuildingId = null;
       selectedResidentId = null;
+      compareIdA = null;
+      compareIdB = null;
       lastTickMs = performance.now();
       lastGeoVersion = -1;
       sendGeometryIfChanged(true);
       sendHud();
       sendRenderSync(true);
       break;
+    case 'SET_GAME_MODE': {
+      const result = sim.setGameMode(msg.gameMode);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
     case 'LOAD_STATE':
       sim = CitySimulation.fromState(msg.state);
       selectedBuildingId = null;

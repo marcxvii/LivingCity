@@ -62,6 +62,37 @@ export function SettingsModal() {
           </label>
 
           <div>
+            <div className="mb-1 text-[var(--lc-ink-muted)]">当前游玩规则</div>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
+              <button
+                type="button"
+                onClick={() => gameController.setGameMode('life_economy')}
+                className={`lc-btn rounded-lg py-1.5 text-[13px] font-semibold ${
+                  (hud?.gameMode ?? 'life_economy') === 'life_economy'
+                    ? 'bg-[var(--lc-accent)] text-white'
+                    : 'text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                生活经营（预算与解锁）
+              </button>
+              <button
+                type="button"
+                onClick={() => gameController.setGameMode('creative')}
+                className={`lc-btn rounded-lg py-1.5 text-[13px] font-semibold ${
+                  hud?.gameMode === 'creative'
+                    ? 'bg-[#b57a1c] text-white'
+                    : 'text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                自由创造（免预算全解锁）
+              </button>
+            </div>
+            <div className="mt-1 text-[12px] text-[var(--lc-ink-muted)]">
+              两种规则下居民工作、消费与房产交易均真实运行；自由创造免建的建筑拆除无退款。
+            </div>
+          </div>
+
+          <div>
             <div className="mb-1 text-[var(--lc-ink-muted)]">光照氛围</div>
             <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
               {lightModes.map((lm) => (

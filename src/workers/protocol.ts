@@ -4,6 +4,7 @@ import type {
   BuildingInstance,
   CitySimState,
   CommandResult,
+  GameMode,
   HudSnapshot,
   PropertyMode,
   SimSpeed,
@@ -21,9 +22,10 @@ export interface WorldGeometrySnapshot {
 }
 
 export type WorkerInboundMessage =
-  | { type: 'INIT'; cityName: string; seed?: number }
+  | { type: 'INIT'; cityName: string; seed?: number; gameMode?: GameMode }
   | { type: 'LOAD_STATE'; state: CitySimState }
   | { type: 'SET_SPEED'; speed: SimSpeed }
+  | { type: 'SET_GAME_MODE'; requestId: number; gameMode: GameMode }
   | { type: 'SET_CITY_NAME'; name: string }
   | { type: 'SET_POLICY'; requestId: number; policyId: PolicyId; enabled: boolean }
   | { type: 'SELECT'; buildingId: number | null; residentId: number | null }

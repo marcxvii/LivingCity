@@ -58,6 +58,7 @@ import type {
   CityEventLog,
   CitySimState,
   CommandResult,
+  GameMode,
   HudSnapshot,
   OnboardingStep,
   PlaceBuildingOptions,
@@ -153,6 +154,7 @@ export class CitySimulation {
   private connectedRoadSet = new Set<number>();
   private roadSourceMap = new Map<number, RoadSource>();
   private lockedRoadSet = new Set<number>();
+  private creativeFreeRoadSet = new Set<number>();
   private cellToBuildingId = new Map<number, number>();
   private pathCache = new RoadPathCache();
   private undoStack: UndoAction[] = [];
@@ -165,7 +167,11 @@ export class CitySimulation {
     this.rebuildSpatialIndices();
   }
 
-  static createNew(cityName = '晴岚湾', seed = 20261227): CitySimulation {
+  static createNew(
+    cityName = '晴岚湾',
+    seed = 20261227,
+    gameMode: GameMode = 'life_economy',
+  ): CitySimulation {
     const starterRoads: number[] = [];
     const starterSources: Record<number, RoadSource> = {};
     for (let x = 0; x <= MAP_CONFIG.starterRoadEndX; x++) {
@@ -177,6 +183,8 @@ export class CitySimulation {
     const state: CitySimState = {
       schemaVersion: 2,
       cityName,
+      gameMode,
+      creativeFreeRoads: [],
       rng: { seed },
       day: 1,
       hour: 7.5,
@@ -214,6 +222,7 @@ export class CitySimulation {
         propertyTax: 0,
         rentalTax: 0,
         transferTax: 0,
+        creativeWaivedConstruction: 0,
       },
       today: {
         incomeTax: 0,
@@ -231,7 +240,10 @@ export class CitySimulation {
           id: 1,
           day: 1,
           hour: 7.5,
-          text: `「${cityName}」建立完成！直接选择住宅落在草地上，道路会免费自动接好。`,
+          text:
+            gameMode === 'creative'
+              ? `「${cityName}」以自由创造模式开启！全部建筑已解锁且免建设预算，居民仍会真实生活、工作与消费。`
+              : `「${cityName}」建立完成！直接选择住宅落在草地上，道路会免费自动接好。`,
           severity: 'info',
         },
       ],
@@ -258,8 +270,13 @@ export class CitySimulation {
     }
     cloned.playerHomeBuildingId = cloned.playerHomeBuildingId ?? null;
     cloned.propertyTransactions = Array.isArray(cloned.propertyTransactions) ? cloned.propertyTransactions : [];
+    cloned.gameMode = cloned.gameMode === 'creative' ? 'creative' : 'life_economy';
+    cloned.creativeFreeRoads = Array.isArray(cloned.creativeFreeRoads)
+      ? cloned.creativeFreeRoads.filter((rk) => cloned.roads.includes(rk))
+      : [];
     cloned.totals.rentalTax = cloned.totals.rentalTax ?? 0;
     cloned.totals.transferTax = cloned.totals.transferTax ?? 0;
+    cloned.totals.creativeWaivedConstruction = cloned.totals.creativeWaivedConstruction ?? 0;
     // Preserve legacy saves: any road without explicit provenance defaults to 'manual' (protected).
     const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
     const normalizedSources: Record<number, RoadSource> = {};
@@ -344,6 +361,10 @@ export class CitySimulation {
       .filter((k) => this.roadSet.has(k))
       .sort((a, b) => a - b);
     this.lockedRoadSet = new Set(this.state.lockedRoads);
+    this.state.creativeFreeRoads = Array.from(this.creativeFreeRoadSet)
+      .filter((k) => this.roadSet.has(k))
+      .sort((a, b) => a - b);
+    this.creativeFreeRoadSet = new Set(this.state.creativeFreeRoads);
   }
 
   private buildFootprintInputs(): BuildingFootprintInput[] {
@@ -402,6 +423,37 @@ export class CitySimulation {
   setCityName(name: string): void {
     const trimmed = name.trim();
     if (trimmed) this.state.cityName = trimmed.slice(0, 20);
+  }
+
+  getGameMode(): GameMode {
+    return this.state.gameMode === 'creative' ? 'creative' : 'life_economy';
+  }
+
+  isCreative(): boolean {
+    return this.getGameMode() === 'creative';
+  }
+
+  setGameMode(mode: GameMode): CommandResult {
+    const next: GameMode = mode === 'creative' ? 'creative' : 'life_economy';
+    if (this.getGameMode() === next) {
+      return {
+        ok: true,
+        code: 'mode_unchanged',
+        message: next === 'creative' ? '当前已是「自由创造」模式' : '当前已是「生活经营」模式',
+      };
+    }
+    this.state.gameMode = next;
+    this.pushCityEvent(
+      next === 'creative'
+        ? '已切换为「自由创造」：全部建筑已解锁且免建设预算，居民与企业经济照常运行（免建建筑拆除无退款）'
+        : '已切换为「生活经营」：恢复建设预算与里程碑解锁约束（之前免建的建筑拆除仍无退款）',
+      'info',
+    );
+    return {
+      ok: true,
+      code: 'mode_changed',
+      message: next === 'creative' ? '已切换至「自由创造」模式' : '已切换至「生活经营」模式',
+    };
   }
 
   setSpeed(speed: SimSpeed): void {
@@ -466,6 +518,9 @@ export class CitySimulation {
     this.lockedRoadSet = new Set(
       (this.state.lockedRoads ?? []).filter((k) => this.roadSet.has(k)),
     );
+    this.creativeFreeRoadSet = new Set(
+      (this.state.creativeFreeRoads ?? []).filter((k) => this.roadSet.has(k)),
+    );
     this.cellToBuildingId.clear();
     for (const b of this.state.buildings) {
       const def = BUILDING_DEFS[b.defId];
@@ -519,6 +574,7 @@ export class CitySimulation {
   }
 
   isBuildingUnlocked(defId: BuildingDefId): boolean {
+    if (this.isCreative()) return true;
     const def = BUILDING_DEFS[defId];
     if (def.unlockMilestone === 0) return true;
     return this.state.unlockedMilestones.includes(def.unlockMilestone);
@@ -578,7 +634,7 @@ export class CitySimulation {
       }
     }
 
-    if (this.state.treasury < cost) {
+    if (!this.isCreative() && this.state.treasury < cost) {
       return {
         valid: false,
         reason: `财政资金不足（需 $${cost}，当前 $${Math.floor(this.state.treasury)}）`,
@@ -668,9 +724,16 @@ export class CitySimulation {
 
     const def = BUILDING_DEFS[defId];
     const cost = check.cost;
-    this.state.treasury = round2(this.state.treasury - cost);
-    this.state.totals.construction = round2(this.state.totals.construction + cost);
-    this.state.today.construction = round2(this.state.today.construction + cost);
+    const creative = this.isCreative();
+    if (creative) {
+      this.state.totals.creativeWaivedConstruction = round2(
+        (this.state.totals.creativeWaivedConstruction ?? 0) + cost,
+      );
+    } else {
+      this.state.treasury = round2(this.state.treasury - cost);
+      this.state.totals.construction = round2(this.state.totals.construction + cost);
+      this.state.today.construction = round2(this.state.today.construction + cost);
+    }
     if (def.seedBusinessFund > 0) {
       this.state.totals.startupCapital = round2(this.state.totals.startupCapital + def.seedBusinessFund);
     }
@@ -708,6 +771,7 @@ export class CitySimulation {
       ...(clonedDesign ? { customDesign: clonedDesign } : {}),
       ...(options?.sourceBlueprintId ? { sourceBlueprintId: options.sourceBlueprintId } : {}),
       ...(options?.sourceBlueprintName ? { sourceBlueprintName: options.sourceBlueprintName } : {}),
+      ...(creative ? { builtFree: true } : {}),
       level: 1,
       upgradeProgress: 0,
       roadConnected: check.roadConnected,
@@ -738,17 +802,19 @@ export class CitySimulation {
     this.undoStack.push({
       kind: 'remove_building',
       buildingId: building.id,
-      refund: cost,
+      refund: creative ? 0 : cost,
+      ...(creative ? { waivedCost: cost } : {}),
       addedAutoRoads,
     });
     if (this.undoStack.length > 25) this.undoStack.shift();
 
     const displayName = options?.sourceBlueprintName ? `${def.name}（${options.sourceBlueprintName}）` : def.name;
     const roadHint = addedAutoRoads.length > 0 ? `（免费自动接路 ${addedAutoRoads.length} 段）` : '';
+    const costHint = creative ? '（免建设预算）' : `（-$${cost}）`;
     this.pushCityEvent(
       check.warning
         ? `建造了「${displayName}」（提示：${check.warning}）`
-        : `建造了「${displayName}」${roadHint}（-$${cost}）`,
+        : `建造了「${displayName}」${roadHint}${costHint}`,
       check.warning ? 'warn' : 'info',
     );
     this.evaluateMilestones();
@@ -757,9 +823,9 @@ export class CitySimulation {
       ok: true,
       code: 'placed',
       message: addedAutoRoads.length > 0
-        ? `已建造「${displayName}」，免费自动接路 ${addedAutoRoads.length} 段`
-        : `已建造「${displayName}」`,
-      cost,
+        ? `已建造「${displayName}」，免费自动接路 ${addedAutoRoads.length} 段${creative ? '（创造免预算）' : ''}`
+        : `已建造「${displayName}」${creative ? '（创造免预算）' : ''}`,
+      cost: creative ? 0 : cost,
       placedIds: [building.id],
       warning: check.warning,
       autoRoad: check.autoRoad,
@@ -925,9 +991,12 @@ export class CitySimulation {
     const prevYawDeg = b.yawDeg;
 
     const rawDelta = round2(ev.totalDesignCost - prevEval.totalDesignCost);
-    // Additions cost full material price; removals refund 50% to avoid money printing.
-    const treasuryDelta = rawDelta >= 0 ? -rawDelta : round2(Math.abs(rawDelta) * 0.5);
-    if (treasuryDelta < 0 && this.state.treasury + treasuryDelta < 0) {
+    const creative = this.isCreative();
+    // In life_economy mode: additions cost full material price; removals refund 50% to avoid money printing.
+    // In creative mode: additions are waived (tracked separately); removals NEVER mint cash refunds.
+    const treasuryDelta = creative ? 0 : (rawDelta >= 0 ? -rawDelta : round2(Math.abs(rawDelta) * 0.5));
+    const waivedDelta = creative && rawDelta > 0 ? rawDelta : 0;
+    if (!creative && treasuryDelta < 0 && this.state.treasury + treasuryDelta < 0) {
       return {
         ok: false,
         code: 'insufficient_funds',
@@ -935,7 +1004,13 @@ export class CitySimulation {
       };
     }
 
-    if (treasuryDelta !== 0) {
+    if (creative) {
+      if (waivedDelta > 0) {
+        this.state.totals.creativeWaivedConstruction = round2(
+          (this.state.totals.creativeWaivedConstruction ?? 0) + waivedDelta,
+        );
+      }
+    } else if (treasuryDelta !== 0) {
       this.state.treasury = round2(this.state.treasury + treasuryDelta);
       this.state.totals.construction = round2(this.state.totals.construction - treasuryDelta);
       if (treasuryDelta < 0) {
@@ -955,6 +1030,7 @@ export class CitySimulation {
       prevDesign,
       prevYawDeg,
       treasuryDelta,
+      ...(waivedDelta > 0 ? { waivedDelta } : {}),
     });
     if (this.undoStack.length > 25) this.undoStack.shift();
 
@@ -963,8 +1039,9 @@ export class CitySimulation {
         ? `当前已有 ${b.residentIds.length} 位住户，新户型床位仅 ${ev.bedCapacity} 个，建议补充床位`
         : undefined;
 
-    const costLabel =
-      treasuryDelta < 0
+    const costLabel = creative
+      ? (waivedDelta > 0 ? `（免装修差价 $${waivedDelta}）` : '')
+      : treasuryDelta < 0
         ? `（装修差价 -$${Math.abs(treasuryDelta)}）`
         : treasuryDelta > 0
           ? `（回收折价 +$${treasuryDelta}）`
@@ -1091,7 +1168,8 @@ export class CitySimulation {
       };
     }
     const totalCost = toPlace.length * BUILDING_DEFS.road.cost;
-    if (this.state.treasury < totalCost) {
+    const creative = this.isCreative();
+    if (!creative && this.state.treasury < totalCost) {
       return {
         ok: false,
         code: 'insufficient_funds',
@@ -1103,23 +1181,37 @@ export class CitySimulation {
     for (const k of keys) {
       this.roadSet.add(k);
       this.roadSourceMap.set(k, 'manual');
+      if (creative) this.creativeFreeRoadSet.add(k);
     }
     this.syncRoadMetaToState();
-    this.state.treasury = round2(this.state.treasury - totalCost);
-    this.state.totals.construction = round2(this.state.totals.construction + totalCost);
-    this.state.today.construction = round2(this.state.today.construction + totalCost);
+    if (creative) {
+      this.state.totals.creativeWaivedConstruction = round2(
+        (this.state.totals.creativeWaivedConstruction ?? 0) + totalCost,
+      );
+    } else {
+      this.state.treasury = round2(this.state.treasury - totalCost);
+      this.state.totals.construction = round2(this.state.totals.construction + totalCost);
+      this.state.today.construction = round2(this.state.today.construction + totalCost);
+    }
 
     this.refreshConnectivity();
     this.geometryVersion++;
-    this.undoStack.push({ kind: 'remove_roads', roadKeys: keys, refund: totalCost });
+    this.undoStack.push({
+      kind: 'remove_roads',
+      roadKeys: keys,
+      refund: creative ? 0 : totalCost,
+      ...(creative ? { waivedCost: totalCost, freeKeys: keys } : {}),
+    });
     if (this.undoStack.length > 25) this.undoStack.shift();
     this.evaluateMilestones();
 
     return {
       ok: true,
       code: 'road_placed',
-      message: `铺设了 ${toPlace.length} 段街道（-$${totalCost}）`,
-      cost: totalCost,
+      message: creative
+        ? `铺设了 ${toPlace.length} 段街道（免建设预算）`
+        : `铺设了 ${toPlace.length} 段街道（-$${totalCost}）`,
+      cost: creative ? 0 : totalCost,
       placedIds: keys,
     };
   }
@@ -1136,13 +1228,16 @@ export class CitySimulation {
         return { ok: false, code: 'locked_road', message: '这段道路已锁定，请先解锁后再拆除' };
       }
       const prevSource = this.getRoadSource(k);
+      const wasCreativeFree = this.creativeFreeRoadSet.delete(k);
       this.roadSet.delete(k);
       this.roadSourceMap.delete(k);
       this.syncRoadMetaToState();
-      // Auto-generated roads cost $0, so demolishing them refunds $0 to prevent money exploits.
-      const refund = prevSource === 'auto' ? 0 : round2(BUILDING_DEFS.road.cost * 0.5);
-      this.state.treasury = round2(this.state.treasury + refund);
-      this.state.totals.construction = round2(this.state.totals.construction - refund);
+      // Auto-generated roads and Creative-mode free roads cost $0, so demolishing refunds $0.
+      const refund = prevSource === 'auto' || wasCreativeFree ? 0 : round2(BUILDING_DEFS.road.cost * 0.5);
+      if (refund > 0) {
+        this.state.treasury = round2(this.state.treasury + refund);
+        this.state.totals.construction = round2(this.state.totals.construction - refund);
+      }
       this.refreshConnectivity();
       this.geometryVersion++;
       this.undoStack.push({
@@ -1150,12 +1245,18 @@ export class CitySimulation {
         roadKeys: [k],
         costPaid: refund,
         sources: [{ key: k, source: prevSource }],
+        ...(wasCreativeFree ? { freeKeys: [k] } : {}),
       });
       if (this.undoStack.length > 25) this.undoStack.shift();
       return {
         ok: true,
         code: 'road_demolished',
-        message: refund > 0 ? `已拆除街道（返还 $${refund}）` : '已清理自动支路（免费生成，无退款）',
+        message:
+          refund > 0
+            ? `已拆除街道（返还 $${refund}）`
+            : wasCreativeFree
+              ? '已拆除免建街道（无退款）'
+              : '已清理自动支路（免费生成，无退款）',
       };
     }
 
@@ -1204,9 +1305,11 @@ export class CitySimulation {
     if (this.state.playerHomeBuildingId === b.id) {
       this.state.playerHomeBuildingId = null;
     }
-    const refund = round2(def.cost * 0.5);
-    this.state.treasury = round2(this.state.treasury + refund);
-    this.state.totals.construction = round2(this.state.totals.construction - refund);
+    const refund = b.builtFree ? 0 : round2(def.cost * 0.5);
+    if (refund > 0) {
+      this.state.treasury = round2(this.state.treasury + refund);
+      this.state.totals.construction = round2(this.state.totals.construction - refund);
+    }
 
     const cells = getFootprintCells(b.gx, b.gz, def.width, def.depth, b.rotation);
     for (const c of cells) this.cellToBuildingId.delete(cellKey(c.x, c.z));
@@ -1218,8 +1321,9 @@ export class CitySimulation {
       this.undoStack.push({ kind: 'restore_building', building: snapshotForUndo, costPaid: refund });
       if (this.undoStack.length > 25) this.undoStack.shift();
     }
-    this.pushCityEvent(`拆除了「${def.name}」（返还 $${refund}）`, 'info');
-    return { ok: true, code: 'building_demolished', message: `已拆除「${def.name}」（返还 $${refund}）` };
+    const refundMsg = refund > 0 ? `（返还 $${refund}）` : '（免建建筑无退款）';
+    this.pushCityEvent(`拆除了「${def.name}」${refundMsg}`, 'info');
+    return { ok: true, code: 'building_demolished', message: `已拆除「${def.name}」${refundMsg}` };
   }
 
   undo(): CommandResult {
@@ -1230,6 +1334,7 @@ export class CitySimulation {
       const b = this.getBuildingById(action.buildingId);
       if (!b) return { ok: false, code: 'undo_stale', message: '目标建筑已不存在' };
       const def = BUILDING_DEFS[b.defId];
+      const wasFree = Boolean(b.builtFree);
       const res = this.demolishBuilding(b.id, false);
       if (!res.ok) return res;
       if (action.addedAutoRoads && action.addedAutoRoads.length > 0) {
@@ -1243,9 +1348,18 @@ export class CitySimulation {
         this.refreshConnectivity();
         this.geometryVersion++;
       }
-      const extraRefund = round2(action.refund - round2(def.cost * 0.5));
-      this.state.treasury = round2(this.state.treasury + extraRefund);
-      this.state.totals.construction = round2(this.state.totals.construction - extraRefund);
+      if (wasFree) {
+        if (action.waivedCost) {
+          this.state.totals.creativeWaivedConstruction = Math.max(
+            0,
+            round2((this.state.totals.creativeWaivedConstruction ?? 0) - action.waivedCost),
+          );
+        }
+      } else {
+        const extraRefund = round2(action.refund - round2(def.cost * 0.5));
+        this.state.treasury = round2(this.state.treasury + extraRefund);
+        this.state.totals.construction = round2(this.state.totals.construction - extraRefund);
+      }
       return { ok: true, code: 'undone', message: `已撤销建造「${def.name}」` };
     }
     if (action.kind === 'move_building') {
@@ -1321,6 +1435,12 @@ export class CitySimulation {
         this.state.treasury = round2(this.state.treasury - action.treasuryDelta);
         this.state.totals.construction = round2(this.state.totals.construction + action.treasuryDelta);
       }
+      if (action.waivedDelta && action.waivedDelta > 0) {
+        this.state.totals.creativeWaivedConstruction = Math.max(
+          0,
+          round2((this.state.totals.creativeWaivedConstruction ?? 0) - action.waivedDelta),
+        );
+      }
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: `已撤销「${BUILDING_DEFS[b.defId].name}」户型与装修修改` };
     }
@@ -1329,23 +1449,36 @@ export class CitySimulation {
         this.roadSet.delete(k);
         this.roadSourceMap.delete(k);
         this.lockedRoadSet.delete(k);
+        this.creativeFreeRoadSet.delete(k);
       }
       this.syncRoadMetaToState();
-      this.state.treasury = round2(this.state.treasury + action.refund);
-      this.state.totals.construction = round2(this.state.totals.construction - action.refund);
+      if (action.refund > 0) {
+        this.state.treasury = round2(this.state.treasury + action.refund);
+        this.state.totals.construction = round2(this.state.totals.construction - action.refund);
+      }
+      if (action.waivedCost && action.waivedCost > 0) {
+        this.state.totals.creativeWaivedConstruction = Math.max(
+          0,
+          round2((this.state.totals.creativeWaivedConstruction ?? 0) - action.waivedCost),
+        );
+      }
       this.refreshConnectivity();
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: `已撤销 ${action.roadKeys.length} 段街道` };
     }
     if (action.kind === 'restore_roads') {
       const sourceLookup = new Map(action.sources?.map((s) => [s.key, s.source]));
+      const freeLookup = new Set(action.freeKeys ?? []);
       for (const k of action.roadKeys) {
         this.roadSet.add(k);
         this.roadSourceMap.set(k, sourceLookup.get(k) ?? 'manual');
+        if (freeLookup.has(k)) this.creativeFreeRoadSet.add(k);
       }
       this.syncRoadMetaToState();
-      this.state.treasury = round2(this.state.treasury - action.costPaid);
-      this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
+      if (action.costPaid > 0) {
+        this.state.treasury = round2(this.state.treasury - action.costPaid);
+        this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
+      }
       this.refreshConnectivity();
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: '已恢复拆除的街道' };
@@ -1359,8 +1492,10 @@ export class CitySimulation {
       for (const c of getFootprintCells(b.gx, b.gz, def.width, def.depth, b.rotation)) {
         this.cellToBuildingId.set(cellKey(c.x, c.z), b.id);
       }
-      this.state.treasury = round2(this.state.treasury - action.costPaid);
-      this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
+      if (action.costPaid > 0) {
+        this.state.treasury = round2(this.state.treasury - action.costPaid);
+        this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
+      }
       if (b.businessFund > 0) this.state.totals.startupCapital = round2(this.state.totals.startupCapital + b.businessFund);
       this.refreshConnectivity();
       this.geometryVersion++;
@@ -2540,12 +2675,20 @@ export class CitySimulation {
       const def = BUILDING_DEFS[b.defId];
       const pos = this.getBuildingWorldCenter(b);
       if (def.requiresRoad && !b.roadConnected) {
+        const isSoloSelfHome =
+          b.property?.mode === 'self_use' && this.state.buildings.length === 1;
         out.push({
           id: `no_road_${b.id}`,
-          severity: 'critical',
-          title: `「${def.name}」未连通街道`,
-          reason: b.hasAnyAdjacentRoad ? '相邻街道尚未连接西侧主干道。' : '周围没有铺设任何街道。',
-          suggestion: '用街道工具将其与西侧主干道连成一体即可恢复入住/营业。',
+          severity: isSoloSelfHome ? 'warn' : 'critical',
+          title: isSoloSelfHome ? `「${def.name}」当前独立离路` : `「${def.name}」未连通街道`,
+          reason: isSoloSelfHome
+            ? '作为单栋自住小屋可以正常装修和居住；若想迎接邻居或方便通勤，再接通道路即可。'
+            : b.hasAnyAdjacentRoad
+              ? '相邻街道尚未连接西侧主干道。'
+              : '周围没有铺设任何街道。',
+          suggestion: isSoloSelfHome
+            ? '可保持隐居状态，或移至靠路位置自动接通街道。'
+            : '用街道工具将其与西侧主干道连成一体即可恢复入住/营业。',
           focusBuildingId: b.id,
           focusWorldPos: pos,
         });
@@ -2607,7 +2750,7 @@ export class CitySimulation {
       }
     }
 
-    if (this.state.treasury < 120) {
+    if (!this.isCreative() && this.state.treasury < 120) {
       out.push({
         id: 'low_treasury',
         severity: 'critical',
@@ -2776,8 +2919,15 @@ export class CitySimulation {
         return { ok: false, code: 'occupied', message: '房屋当前有住户入住，请先等待搬离或改选其他空房设为自住' };
       }
       if (prop.ownerKind !== 'player') {
-        const acq = this.acquirePropertyForPlayer(buildingId);
-        if (!acq.ok) return acq;
+        if (this.isCreative()) {
+          prop.ownerKind = 'player';
+          delete prop.ownerResidentId;
+          prop.lastSalePrice = 0;
+          prop.lastSoldDay = this.state.day;
+        } else {
+          const acq = this.acquirePropertyForPlayer(buildingId);
+          if (!acq.ok) return acq;
+        }
       }
       if (this.state.playerHomeBuildingId != null && this.state.playerHomeBuildingId !== b.id) {
         const oldHome = this.getBuildingById(this.state.playerHomeBuildingId);
@@ -3339,6 +3489,8 @@ export class CitySimulation {
 
     return {
       cityName: this.state.cityName,
+      gameMode: this.getGameMode(),
+      creativeWaivedConstruction: round2(this.state.totals.creativeWaivedConstruction ?? 0),
       day: this.state.day,
       hour: this.currentHour,
       speed: this.state.speed,

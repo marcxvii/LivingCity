@@ -52,8 +52,9 @@ export function TopHud() {
 
   if (!hud) return null;
 
+  const isCreative = hud.gameMode === 'creative';
   const netPos = hud.estimatedDailyNet >= 0;
-  const nextStep = hud.onboarding.find((st) => !st.done);
+  const nextStep = !isCreative && hud.playerHomeBuildingId === null ? hud.onboarding.find((st) => !st.done) : undefined;
   const speeds: Array<{ s: SimSpeed; label: string; icon: React.ReactNode }> = [
     { s: 0, label: '暂停', icon: <Pause size={14} /> },
     { s: 1, label: '1×', icon: <Play size={14} /> },
@@ -72,8 +73,20 @@ export function TopHud() {
         {/* Left: City Crest + Date/Time + Milestones + Population + Happiness */}
         <div className="pointer-events-auto lc-panel flex items-center gap-3.5 rounded-2xl px-3.5 py-2">
           <div className="min-w-[104px]">
-            <div className="text-[16px] font-bold tracking-tight text-[var(--lc-ink)] leading-tight">
-              {hud.cityName}
+            <div className="flex items-center gap-1.5">
+              <div className="text-[16px] font-bold tracking-tight text-[var(--lc-ink)] leading-tight">
+                {hud.cityName}
+              </div>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  isCreative
+                    ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                    : 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                }`}
+                title={isCreative ? '自由创造：免建设预算、全部解锁，居民经济仍真实运行' : '生活经营：有限资金、成长解锁与真实房产收支'}
+              >
+                {isCreative ? '自由创造' : '生活经营'}
+              </span>
             </div>
             <div className="tabular-nums text-[13px] text-[var(--lc-ink-muted)]">
               第 {hud.day} 天 · {formatClock(hud.hour)}
@@ -86,15 +99,15 @@ export function TopHud() {
             type="button"
             onClick={() => setShowMilestones(!showMilestones)}
             className="lc-btn flex items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--lc-surface-soft)]"
-            title="查看全部 6 阶段发展里程碑与解锁建筑"
+            title={isCreative ? '自由创造已开放全部建筑，里程碑仅作可选城市成长参考' : '查看全部 6 阶段可选发展里程碑与解锁建筑'}
           >
             <Award size={17} className="text-[var(--lc-amber)] shrink-0" />
             <div>
               <div className="text-[13px] font-semibold text-[var(--lc-ink)] leading-tight">
-                {hud.milestone.name}
+                {isCreative ? '全部建筑解锁' : hud.milestone.name}
               </div>
               <div className="mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-[rgba(108,94,72,0.18)]">
-                <div className="h-full rounded-full bg-[var(--lc-accent)]" style={{ width: `${pct}%`, transition: 'width 240ms ease-out' }} />
+                <div className="h-full rounded-full bg-[var(--lc-accent)]" style={{ width: `${isCreative ? 100 : pct}%`, transition: 'width 240ms ease-out' }} />
               </div>
             </div>
           </button>
@@ -213,8 +226,8 @@ export function TopHud() {
               <div className="tabular-nums text-[15px] font-bold text-[var(--lc-ink)]">
                 ${Math.floor(hud.treasury).toLocaleString()}
               </div>
-              <div className={`tabular-nums text-[13px] font-medium ${netPos ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'}`}>
-                {netPos ? '+' : ''}${Math.round(hud.estimatedDailyNet)} / 日
+              <div className={`tabular-nums text-[13px] font-medium ${isCreative ? 'text-[#8a5210]' : netPos ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'}`}>
+                {isCreative ? '免建设预算' : `${netPos ? '+' : ''}$${Math.round(hud.estimatedDailyNet)} / 日`}
               </div>
             </div>
           </button>

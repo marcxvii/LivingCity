@@ -30,7 +30,7 @@ import {
 import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import { isEditableResidentialDef } from '../simulation/cityEngine';
-import type { PropertyMode, SimSpeed } from '../simulation/types';
+import type { GameMode, PropertyMode, SimSpeed } from '../simulation/types';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
 import { useGameStore, type ActiveTool } from './useGameStore';
 
@@ -149,7 +149,8 @@ class GameController {
       getCameraPose: () => this.renderer?.getCameraPose(),
       setCameraPose: (p: { targetX: number; targetZ: number; distance: number; yaw: number; pitch: number }) =>
         this.renderer?.setCameraPose(p),
-      startNewGame: (name?: string) => this.startNewGame(name),
+      startNewGame: (name?: string, gameMode?: GameMode) => this.startNewGame(name, gameMode),
+      setGameMode: (mode: GameMode) => this.setGameMode(mode),
       placeRoadLine: (x0: number, z0: number, x1: number, z1: number) => this.placeRoadLine(x0, z0, x1, z1),
       placeBuilding: (
         defId: BuildingDefId,
@@ -381,7 +382,12 @@ class GameController {
           store.pushToast(`里程碑 #${lastId} 达成！新建筑已解锁，发展补贴已到账。`, 'good');
         }
         this.unlockedCountPrev = unlockedLen;
-        this.renderer?.setEconomyContext(msg.hud.treasury, msg.hud.milestone.unlockedIds, msg.hud.population);
+        this.renderer?.setEconomyContext(
+          msg.hud.treasury,
+          msg.hud.milestone.unlockedIds,
+          msg.hud.population,
+          msg.hud.gameMode,
+        );
         store.setHud(msg.hud);
         break;
       }
@@ -427,12 +433,14 @@ class GameController {
     }
   }
 
-  startNewGame(cityName = '晴岚湾'): void {
+  startNewGame(cityName = '晴岚湾', gameMode?: GameMode): void {
     const store = useGameStore.getState();
+    const mode: GameMode = gameMode ?? store.selectedStartMode;
     this.unlockedCountPrev = 0;
     this.selectedBuildingId = null;
     this.selectedResidentId = null;
     this.renderer?.setSelection(null, null);
+    store.setSelectedStartMode(mode);
     store.setFollowResidentId(null);
     store.setViewMode('city');
     store.setStarted(true);
@@ -440,9 +448,16 @@ class GameController {
     this.renderer?.setCameraPose({ targetX: -72, targetZ: -4, distance: 120, yaw: -0.46, pitch: 0.52 });
     store.setActiveCategory('residential');
     store.setTool({ kind: 'build', defId: 'house_detached', rotation: 0 });
-    this.post({ type: 'INIT', cityName, seed: 20261227 });
+    this.post({ type: 'INIT', cityName, seed: 20261227, gameMode: mode });
     this.post({ type: 'SET_SPEED', speed: 1 });
     this.audio.playMilestone();
+  }
+
+  setGameMode(gameMode: GameMode): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'mode' });
+    useGameStore.getState().setSelectedStartMode(gameMode);
+    this.post({ type: 'SET_GAME_MODE', requestId: reqId, gameMode });
   }
 
   async continueAutoSave(): Promise<void> {
