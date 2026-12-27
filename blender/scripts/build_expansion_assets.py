@@ -63,11 +63,26 @@ def build_apartment_highrise(P):
             base.add_window(col, P, (ox, -4.82, z), 0.0, w=1.7, h=1.65)
             base.add_window(col, P, (ox, 5.22, z), math.pi, w=1.7, h=1.65)
             base.box("balc", col, (2.3, 0.9, 0.14), (ox, -5.22, z - 0.9), P["stone_light"], bevel=0.02)
-            base.box("balc_r", col, (2.3, 0.08, 0.65), (ox, -5.62, z - 0.5), P["iron"], bevel=0.01)
+            base.box("rail", col, (2.3, 0.09, 0.09), (ox, -5.62, z + 0.08), P["iron"], bevel=0.01)
+            for post in range(-4, 5):
+                base.box("post", col, (0.05, 0.05, 0.92), (ox + post * 0.275, -5.62, z - 0.37), P["iron"], bevel=0)
+            for side in (-1, 1):
+                base.box("return", col, (0.08, 0.84, 0.08), (ox + side * 1.1, -5.21, z + 0.08), P["iron"], bevel=0)
+            if (ox == 0) == (z in (6.4, 12.4)):
+                base.planter(col, P, ox, -5.27, z - 0.83, 1.65, flowers=True)
         for oy in (-2.4, 2.6):
             base.add_window(col, P, (5.72, oy, z), math.pi * 0.5, w=1.7, h=1.65)
             base.add_window(col, P, (-5.72, oy, z), -math.pi * 0.5, w=1.7, h=1.65)
+    for side in (-1, 1):
+        base.planter(col, P, side * 2.8, -4.48, 17.98, 5.35)
+        for y in (-2.9, 0.2, 3.3):
+            base.add_window(col, P, (side * 6.42, y, 2.1), side * math.pi / 2, w=1.85, h=2.2)
+        for x in ((-4.6, -1.55, 1.55, 4.6) if side > 0 else (-4.6, 4.6)):
+            base.add_window(col, P, (x, 0.2 + side * 5.72, 2.1), math.pi if side > 0 else 0, w=1.7, h=2.2)
     for z in (20.2, 23.4):
+        for side in (-1, 1):
+            for y in (-1.8, 2.2):
+                base.add_window(col, P, (side * 4.72, y, z), side * math.pi / 2, w=1.6, h=1.6)
         for ox in (-2.6, 2.6):
             base.add_window(col, P, (ox, -3.92, z), 0.0, w=1.6, h=1.6)
             base.add_window(col, P, (ox, 4.32, z), math.pi, w=1.6, h=1.6)
@@ -146,12 +161,32 @@ def build_work_tech(P):
     base.box("wing_b", col, (10.8, 8.6, 6.6), (0.8, 0.2, 9.7), P["ivory"], bevel=0.16)
     base.box("gl_b", col, (9.6, 8.82, 4.6), (0.8, 0.2, 9.8), P["glass_modern"], bevel=0.02)
     base.box("roof_cap", col, (11.2, 9.0, 0.38), (0.8, 0.2, 13.15), P["roof_slate"], bevel=0.04)
-    # Rooftop solar slats
-    for sx in (-2.6, 0.2, 3.0):
-        base.box("solar", col, (2.2, 5.4, 0.12), (sx + 0.8, 0.2, 13.6), P["roof_slate"], bevel=0.02, rot=(0.24, 0, 0))
+    base.box("walk", col, (3.6, 5.85, 0.24), (0, -4.78, 0.12), P["stone_light"])
+    base.glazed_entry(col, P, -1.91, 0.24, 3.6, 2.1, "wood_warm")
+    for side in (-1, 1):
+        base.planter(col, P, side * 3.1, -4.6, 0.22, 2.1)
+        for i in range(-4, 5):
+            base.box("sunshade", col, (0.13, 0.55, 5.2), (0.8 + i * 1.15, 0.2 + side * 4.51, 9.8),
+                     P["wood_warm"], bevel=0.02, rot=(0, 0, 0.36))
+        for x, y, z, w in ((-0.6, 2, 3.2, 5.9), (0.8, 0.2, 9.8, 5.4)):
+            for dz in (-1.18, 1.18):
+                base.box("ribbon", col, (0.14, 6.2, 1.55), (x + side * w, y, z + dz), P["glass_modern"], bevel=0)
+            for dy in (-1.55, 0, 1.55):
+                base.box("rib", col, (0.32, 0.12, 4.2), (x + side * w, y + dy, z), P["trim"], bevel=0.01)
+    # Tilted panels with standoffs down to the roof deck.
+    tilt = 0.24
+    for x in (-2, 0.8, 3.6):
+        base.box("solar", col, (2.2, 5.4, 0.12), (x, 0.2, 14.16), P["iron"], bevel=0.02, rot=(tilt, 0, 0))
+        for i in range(-3, 4):
+            offset = i * 0.87
+            base.box("divider", col, (2.2, 0.04, 0.035), (x, 0.2 + offset * math.cos(tilt), 14.23 + offset * math.sin(tilt)),
+                     P["modern_stone"], bevel=0, rot=(tilt, 0, 0))
+        for dy in (-2, 2):
+            h = 0.82 + dy * math.tan(tilt)
+            base.box("rack", col, (1.65, 0.15, h), (x, 0.2 + dy, 13.34 + h / 2), P["iron"], bevel=0)
     base.add_stylized_tree(col, P, (-5.4, -5.1, 0.20), height=4.4, leaf_mat_key="leaf_olive", seed=2.2)
     base.add_stylized_tree(col, P, (5.4, -5.1, 0.20), height=4.1, leaf_mat_key="leaf_blossom", seed=5.5)
-    base.add_bench(col, P, (0, -5.4, 0.20), 0.0)
+    base.add_bench(col, P, (3.1, -5.8, 0.22), 0.0)
     return col
 
 
@@ -219,12 +254,27 @@ def build_civic_hospital(P):
     base.box("upper", col, (10.4, 7.6, 6.2), (0, 0.9, 7.25), P["trim"], bevel=0.12)
     base.box("roof", col, (10.8, 8.0, 0.45), (0, 0.9, 10.55), P["sage_wall"], bevel=0.04)
     # Subtle coral medical cross emblem
-    base.box("cross_v", col, (0.65, 0.20, 2.1), (0, -3.02, 8.2), P["awn_red"], bevel=0.02)
+    base.box("cross_v", col, (0.65, 0.20, 2.1), (0, -3.03, 8.2), P["awn_red"], bevel=0.02)
     base.box("cross_h", col, (2.1, 0.20, 0.65), (0, -3.02, 8.2), P["awn_red"], bevel=0.02)
     base.box("atrium", col, (4.2, 1.4, 3.0), (0, -4.4, 1.65), P["glass_modern"], bevel=0.04)
-    base.box("canopy", col, (4.8, 2.4, 0.24), (0, -5.1, 3.25), P["roof_verdigris"], bevel=0.03)
+    base.glazed_entry(col, P, -5.1, 0.22, 4.8, 1.18, "roof_verdigris")
+    base.box("path", col, (5, 1.62, 0.23), (0, -6.89, 0.115), P["stone_light"], bevel=0.02)
+    for side in (-1, 1):
+        base.planter(col, P, side * 3.85, -4.65, 0.22, 2.4, flowers=True)
+        base.planter(col, P, side * 2.55, -2.52, 10.78, 4.9)
+        base.add_window(col, P, (side * 3.95, -4.02, 2.4), w=2.35, h=1.6)
+        for y in (-2.2, 0.6, 3.4):
+            base.add_window(col, P, (side * 6.02, y, 2.2), side * math.pi / 2, w=1.8, h=1.65)
+        base.box("roof_vent", col, (2.45, 2, 0.95), (side * 1.65, 2.45, 11.22), P["modern_stone"])
+        for dx in (-0.55, 0.55):
+            base.cyl("fan", col, 0.46, 0.46, 0.10, (side * 1.65 + dx, 2.45, 11.73), P["iron"])
     for z in (5.9, 8.5):
-        for wx in (-3.6, -1.6, 1.6, 3.6):
+        for side in (-1, 1):
+            for y in (-1.4, 0.9, 3.2):
+                base.add_window(col, P, (side * 5.22, y, z), side * math.pi / 2, w=1.25, h=1.4)
+            for x in (1.35, 3.65):
+                base.add_window(col, P, (side * x, 4.72, z), math.pi, w=1.45, h=1.4)
+        for wx in (-3.95, -2.0, 2.0, 3.95):
             base.add_window(col, P, (wx, -2.92, z), 0.0, w=1.25, h=1.4)
     base.add_stylized_tree(col, P, (-5.8, -5.4, 0.18), height=4.4, leaf_mat_key="leaf_olive", seed=7.1)
     base.add_stylized_tree(col, P, (5.8, -5.4, 0.18), height=4.4, leaf_mat_key="leaf_sage", seed=8.8)

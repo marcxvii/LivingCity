@@ -12,6 +12,9 @@ os.makedirs(os.path.dirname(OUT_BLEND), exist_ok=True)
 os.makedirs(OUT_MODELS, exist_ok=True)
 
 
+BATCHED_MODELS = {"work_office", "work_tech", "apartment_highrise", "civic_hospital"}
+
+
 def clear_scene():
     if bpy.app.background:
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -106,7 +109,8 @@ def add_obj(mesh, name, col, mat=None, loc=(0, 0, 0), rot=(0, 0, 0), bevel=0.0, 
     if bevel > 0:
         mod = obj.modifiers.new("Bevel", "BEVEL")
         mod.width = bevel
-        mod.segments = 2
+        # Narrow frames need just one chamfer at city scale.
+        mod.segments = 1 if col.name in BATCHED_MODELS and bevel <= 0.03 else 2
         mod.limit_method = 'ANGLE'
     if smooth:
         for p in obj.data.polygons:
@@ -488,15 +492,50 @@ def build_work_workshop(P):
     return col
 
 
+def planter(col, P, x, y, floor, width, flowers=False):
+    box("planter", col, (width, 0.62, 0.45), (x, y, floor + 0.22), P["stone_base"], bevel=0.04)
+    box("lip", col, (width + 0.08, 0.68, 0.09), (x, y, floor + 0.45), P["trim"], bevel=0.02)
+    count = max(2, round(width / 0.55))
+    for i in range(count):
+        px = x + width * ((i + 0.5) / count - 0.5)
+        z = floor + 0.59 + 0.07 * math.sin(i * 2 + x)
+        ico_blob("hedge", col, 0.4, (1.18, 0.88, 0.85), (px, y, z),
+                 P["leaf_sage" if i % 3 == 1 else "leaf_olive"], seed=i + x)
+        if flowers:
+            ico_blob("bloom", col, 0.14, (1.2, 1, 1), (px, y - 0.26, z + 0.2),
+                     P["flower_pink" if i % 2 else "flower_gold"], subdiv=1)
+
+
+def glazed_entry(col, P, y, floor, width, depth, finish):
+    # y is the outside face of the lobby glazing.
+    for x in (-1.04, 0, 1.04):
+        box("door_stile", col, (0.09, 0.12, 2.55), (x, y, floor + 1.27), P["iron"], bevel=0.01)
+    box("transom", col, (width, 0.12, 0.12), (0, y, floor + 2.52), P["iron"], bevel=0.01)
+    for side in (-1, 1):
+        box("pull", col, (0.05, 0.15, 0.65), (side * 0.16, y - 0.06, floor + 1.1), P["brass"], bevel=0.01)
+        cyl("support", col, 0.10, 0.075, 2.9, (side * (width / 2 - 0.25), y - depth + 0.22, floor + 1.45), P["iron"])
+    box("portico", col, (width, depth + 0.3, 0.2), (0, y - depth / 2 + 0.15, floor + 2.95), P[finish])
+    box("fascia", col, (width - 0.1, 0.08, 0.06), (0, y - depth, floor + 2.92), P["brass"], bevel=0.01)
+
+
 def build_work_office(P):
     col = make_collection("work_office")
     box("plaza", col, (15.4, 15.4, 0.18), (0, 0, 0.09), P["stone_light"], bevel=0.06)
     # Modern-classical stepped limestone & teal-glass office
     box("base_lobby", col, (12.0, 10.6, 3.6), (0, 0.4, 1.95), P["stone_base"], bevel=0.10)
-    box("colonnade_glass", col, (10.6, 9.6, 2.8), (0, 0.4, 1.65), P["glass_modern"], bevel=0.02)
+    box("colonnade_glass", col, (10.6, 10.82, 2.8), (0, 0.4, 1.57), P["glass_modern"], bevel=0.02)
     # Corner stone pilasters giving classical poise!
-    for sx in (-5.4, -2.7, 0, 2.7, 5.4):
-        box("pil", col, (0.68, 0.72, 3.45), (sx, -4.65, 1.85), P["ivory"], bevel=0.04)
+    for sx in (-5.4, -2.7, 2.7, 5.4):
+        box("pil", col, (0.68, 0.72, 3.45), (sx, -4.86, 1.85), P["ivory"], bevel=0.04)
+    glazed_entry(col, P, -5.01, 0.18, 4.2, 1.65, "roof_slate")
+    for side in (-1, 1):
+        for x in (-4.9, -2.45, 0, 2.45, 4.9):
+            box("fin", col, (0.19, 0.36, 10.1), (x, 0.4 + side * 4.93, 9.5), P["ivory"], bevel=0.02)
+        for y in (-3.7, -1.65, 0.4, 2.45, 4.5):
+            box("fin", col, (0.36, 0.19, 10.1), (side * 5.73, y, 9.5), P["ivory"], bevel=0.02)
+        planter(col, P, side * 2.65, -4.09, 14.91, 5.15)
+        for x in (-3.4, -1, 1.4):
+            box("lantern", col, (0.14, 0.2, 2.8), (x, 0.9 + side * 3.22, 17.2), P["brass"], bevel=0.01)
     # Mid tower
     box("mid_body", col, (11.2, 9.6, 10.8), (0, 0.4, 9.1), P["modern_stone"], bevel=0.14)
     for z in (5.6, 8.2, 10.8, 13.4):
@@ -589,12 +628,47 @@ def build_decor_tree_cluster(P):
     return col
 
 
+def batch_static_meshes(objects):
+    """Bake bevels and transforms by material for export only. Keep source parts editable."""
+    groups = {}
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for obj in objects:
+        assert obj.type == 'MESH' and len(obj.data.materials) == 1
+        mat = obj.data.materials[0]
+        if mat not in groups:
+            groups[mat] = bmesh.new()
+        evaluated = obj.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        mesh.transform(evaluated.matrix_world)
+        groups[mat].from_mesh(mesh)
+        evaluated.to_mesh_clear()
+    for mat, bm in groups.items():
+        mesh = bpy.data.meshes.new(mat.name)
+        bm.to_mesh(mesh)
+        bm.free()
+        yield add_obj(mesh, mat.name, bpy.context.scene.collection, mat)
+
+
 def export_collection_glb(col, filename):
     objs = list(col.objects)
     if not objs:
         return os.path.join(OUT_MODELS, filename)
     out_path = os.path.join(OUT_MODELS, filename)
     bpy.ops.object.select_all(action='DESELECT')
+    batches = []
+    try:
+        if col.name in BATCHED_MODELS:
+            batches.extend(batch_static_meshes(objs))
+        export_selected(batches or objs, out_path)
+    finally:
+        for obj in batches:
+            mesh = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+    return out_path
+
+
+def export_selected(objs, out_path):
     for obj in objs:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = objs[0]
@@ -606,7 +680,6 @@ def export_collection_glb(col, filename):
         export_apply=True,
         export_materials='EXPORT',
     )
-    return out_path
 
 
 def render_contact_sheet(collections):

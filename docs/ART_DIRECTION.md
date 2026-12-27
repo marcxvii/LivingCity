@@ -19,6 +19,7 @@
   - `blender/living_city_expansion.blend`（Phase 3–4 扩展 12 建筑：`house_luxury`、`apartment_highrise`、`shop_restaurant`、`shop_bookstore`、`shop_supermarket`、`work_tech`、`work_service`、`civic_school`、`civic_library`、`civic_hospital`、`civic_sports`、`transit_stop`）。
   - `public/models/cathedral_exterior.glb`（由 `ember_city_cathedral_v2.blend` 重新导出之 30 网格 360° 封闭外观，`DoubleSide` + 石质台基）。
   - `public/models/cathedral_full.glb`（完整可进入教堂内景）及配套 Poly Haven 道具、Quaternius 白桦树、Rocketbox NPC。
+- **静态模型合批**：两套 Blender 脚本对 `BATCHED_MODELS` 中四栋建筑按材质合并导出。仅适用于单材质、无动画的静态网格，源文件保留独立部件与倒角修改器。
 - **Three.js 端材质规范**：所有 GLB 遍历改色必须使用 `Set<THREE.Material>` 去重，避免共享材质被反复压暗；所有玻璃材质由 `windowMats` 表统一按昼/暮/夜权重插值。
 
 ## 3. 圣光大教堂验收标准
@@ -37,7 +38,7 @@
 | --- | --- | --- |
 | **建筑立面与屋瓦细节** | 24 栋风格化基础体量，配色和谐干净 | 缺乏 *Tiny Glade* / *Town to City* 级别的立体屋瓦肌理、精细窗楣/百叶/雕花檐口、雨棚褶皱、屋顶阳台植栽与多变体色差 |
 | **街区与道路自然感** | 直线网格 + 自动路口贴图 | 缺乏曲线林荫道、街角小广场铺装融合、路缘花坛、遮阳伞桌椅与街边生活小品密度 |
-| **高层与公共设施造型** | `work_office`、`work_tech`、`civic_hospital` 等已可清晰辨识 | 体量仍偏规整简洁，可增加退台绿化、玻璃反射层次、屋顶设备与门厅雨棚细节 |
+| **高层与公共设施造型** | 办公楼增加石材竖框与玻璃门厅，科技楼增加木色遮阳板与架空光伏板，医院补齐侧后窗和屋顶通风设备，高层住宅增加通透栏杆与阳台花池 | 玻璃反射、退台植栽变化与近景材质仍待精修 |
 | **俯视街道居民表现** | 五种造型，含草帽、发髻、背包等变化。近景按位移摆臂、屈膝和抬脚，远景保留轮廓（教堂内为 Rocketbox 骨骼人物） | 街道使用程序化分件动画，转弯和快进时仍可能滑步，近景骨骼动画待精修 |
 | **自然地形与远景** | 河谷起伏、石拱桥、多色圆润树林与远山雾效 | 远端河流收口与丘陵过渡仍较素，缺少花草灌木地被层次、田野/麦浪色块、河岸石滩细节与飞鸟/微风粒子 |
 | **街景第一人称路面细节** | 出生正对教堂双塔正立面与主干道，无穿模 | 街道贴图与近景阴影偏像素锯齿，路灯杆与街面道具在 1.8m 视角下可进一步精细化 |
