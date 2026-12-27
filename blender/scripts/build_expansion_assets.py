@@ -39,7 +39,7 @@ def build_house_luxury(P):
         base.add_window(col, P, (wx, -1.32, 1.95), 0.0, w=1.15, h=1.4, shutters_mat=P["roof_sage"], flower_box=True)
         base.add_window(col, P, (wx, -1.32, 5.05), 0.0, w=1.15, h=1.35, shutters_mat=P["roof_sage"], flower_box=True)
     base.add_window(col, P, (-1.2, -1.32, 5.05), 0.0, w=1.3, h=1.35, shutters_mat=P["roof_sage"], flower_box=True)
-    base.add_stylized_tree(col, P, (-6.2, -1.5, 0.16), height=5.0, leaf_mat_key="leaf_olive", seed=2.1)
+    base.add_stylized_tree(col, P, (-6.1, -1.5, 0.16), height=4.6, leaf_mat_key="leaf_olive", seed=2.1)
     base.add_stylized_tree(col, P, (6.0, -0.5, 0.16), height=4.5, leaf_mat_key="leaf_blossom", seed=6.3)
     return col
 
@@ -95,23 +95,31 @@ def build_shop_restaurant(P):
     col = base.make_collection("shop_restaurant")
     base.box("lot", col, (15.4, 7.4, 0.16), (0, 0, 0.08), P["stone_light"], bevel=0.05)
     base.box("body", col, (8.8, 5.4, 5.8), (-2.7, 0.5, 3.05), P["apricot"], bevel=0.10)
+    base.dentil_course(col, P, -2.7, -2.28, 5.85, 8.95)
     base.gable_roof("roof", col, 9.0, 5.6, 2.1, (-2.7, 0.5, 5.95), P["roof_terra"], ridge_along_x=True, overhang=0.45)
     base.box("chimney", col, (0.72, 0.72, 2.2), (-5.8, 1.5, 7.4), P["brick"], bevel=0.03)
     base.add_striped_awning(col, P, (-2.7, -2.68, 2.75), 8.2, 1.25, P["awn_red"], P["awn_cream"], stripes=9)
     base.add_door(col, P, (-2.7, -2.22, 0.15), 0.0, w=1.35, h=2.15)
     for wx in (-5.4, 0.0):
         base.box("r_win", col, (2.0, 0.16, 1.8), (wx, -2.22, 1.45), P["glass"], bevel=0.02)
+        base.shopfront(col, P, wx, -2.31, 1.45, 2.0, 1.8, P["wood"])
         base.add_window(col, P, (wx, -2.22, 4.5), 0.0, w=1.05, h=1.2, shutters_mat=P["awn_red"], flower_box=True)
     # Pergola outdoor dining patio on east half
     base.box("deck", col, (5.8, 5.4, 0.22), (4.5, 0.1, 0.14), P["wood_warm"], bevel=0.04)
     for px in (2.0, 7.0):
         for py in (-2.2, 2.4):
             base.cyl("perg_p", col, 0.12, 0.10, 3.1, (px, py, 1.7), P["wood"], segs=8)
+    for py in (-2.2, 2.4):
+        base.box("perg_rail", col, (5.5, 0.2, 0.22), (4.5, py, 3.15), P["wood"], bevel=0.02)
     for bx in (2.4, 3.6, 4.8, 6.0):
         base.box("perg_b", col, (0.20, 5.2, 0.18), (bx, 0.1, 3.25), P["wood"], bevel=0.02)
     for ux, uy in [(3.2, -0.7), (5.7, -0.7), (4.4, 1.3)]:
         base.cyl("t", col, 0.65, 0.65, 0.09, (ux, uy, 0.96), P["awn_cream"], segs=12)
         base.cyl("ts", col, 0.07, 0.07, 0.72, (ux, uy, 0.60), P["iron"], segs=8)
+        for side in (-1, 1):
+            x = ux + side * 0.87
+            base.cyl("stool", col, 0.23, 0.23, 0.08, (x, uy, 0.70), P["wood"], segs=10)
+            base.cyl("leg", col, 0.09, 0.06, 0.41, (x, uy, 0.455), P["iron"], segs=8)
     return col
 
 
@@ -119,9 +127,11 @@ def build_shop_bookstore(P):
     col = base.make_collection("shop_bookstore")
     base.box("lot", col, (7.4, 7.4, 0.16), (0, 0, 0.08), P["stone_light"], bevel=0.05)
     base.box("body", col, (5.6, 5.0, 5.4), (0, 0.4, 2.85), P["sage_wall"], bevel=0.08)
+    base.dentil_course(col, P, 0, -2.18, 5.49, 5.75)
     base.gable_roof("roof", col, 5.8, 5.2, 2.2, (0, 0.4, 5.55), P["roof_slate"], ridge_along_x=True, overhang=0.4)
     base.box("bay_base", col, (2.6, 0.75, 0.65), (-1.1, -2.35, 0.50), P["wood"], bevel=0.03)
     base.box("bay_glass", col, (2.4, 0.55, 1.9), (-1.1, -2.35, 1.75), P["glass"], bevel=0.02)
+    base.shopfront(col, P, -1.1, -2.64, 1.75, 2.4, 1.9, P["wood"])
     base.box("bay_top", col, (2.8, 0.95, 0.24), (-1.1, -2.35, 2.80), P["roof_verdigris"], bevel=0.03)
     base.add_door(col, P, (1.4, -2.12, 0.15), 0.0, w=1.05, h=2.05, canopy_mat=P["awn_amber"])
     base.box("sign", col, (3.2, 0.22, 0.55), (0, -2.20, 3.35), P["wood"], bevel=0.03)
@@ -143,6 +153,8 @@ def build_shop_supermarket(P):
     base.add_striped_awning(col, P, (0, -4.15, 3.55), 11.4, 1.35, P["awn_teal"], P["awn_cream"], stripes=11)
     # Outdoor produce market stalls!
     for sx, mk in [(-4.2, "awn_red"), (0, "awn_amber"), (4.2, "awn_teal")]:
+        for dx in (-1, 1):
+            base.cyl("stall_post", col, 0.055, 0.055, 1.12, (sx + dx, -5.6, 1.6), P["wood"], segs=8)
         base.box("stall", col, (2.2, 1.2, 0.9), (sx, -5.6, 0.62), P["wood_warm"], bevel=0.03)
         base.box("stall_top", col, (2.5, 1.5, 0.16), (sx, -5.6, 2.15), P[mk], bevel=0.03, rot=(0.2, 0, 0))
     base.add_stylized_tree(col, P, (-6.2, -5.6, 0.18), height=4.2, leaf_mat_key="leaf_olive", seed=1.4)

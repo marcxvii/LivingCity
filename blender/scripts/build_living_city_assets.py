@@ -12,7 +12,11 @@ os.makedirs(os.path.dirname(OUT_BLEND), exist_ok=True)
 os.makedirs(OUT_MODELS, exist_ok=True)
 
 
-BATCHED_MODELS = {"work_office", "work_tech", "apartment_highrise", "civic_hospital"}
+STREET_MODELS = {
+    "house_detached", "house_townhouse", "house_luxury", "shop_cafe",
+    "shop_convenience", "shop_restaurant", "shop_bookstore", "shop_supermarket",
+}
+BATCHED_MODELS = STREET_MODELS | {"work_office", "work_tech", "apartment_highrise", "civic_hospital"}
 
 
 def clear_scene():
@@ -150,9 +154,45 @@ def ico_blob(name, col, radius, scale_xyz, loc, mat, subdiv=2, seed=0):
     return add_obj(mesh, name, col, mat, loc, smooth=True)
 
 
+def tiled_slopes(col, loc, mat, span, run, rise, yaw=0):
+    """Stagger half tiles on alternate courses. The solid gable backs the joints."""
+    verts, faces = [], []
+    rows = round(math.hypot(run, rise) / 0.42)
+    count = round(span / 0.48)
+    for side in (-1, 1):
+        for row in range(rows):
+            shift = (row % 2) * 0.5
+            for i in range(count + row % 2):
+                left = span * (max(0, i - shift) / count - 0.5) + 0.006
+                right = span * (min(count, i + 1 - shift) / count - 0.5) - 0.006
+                start = len(verts)
+                # Raised lip and shallow crown catch light even at planning distance.
+                for x, crown in ((left, 0), ((left + right) / 2, 0.036), (right, 0)):
+                    y = run * (1 - row / rows)
+                    z = rise * row / rows
+                    verts.extend([(side * x, side * y, z - 0.02),
+                                  (side * x, side * y, z + 0.065 + crown),
+                                  (side * x, side * (y - run / rows), z + rise / rows + 0.008)])
+                for k in (0, 1, 3, 4):
+                    a = start + k
+                    faces.append((a, a + 1, a + 4, a + 3))
+                faces.extend([(start, start + 2, start + 1),
+                              (start + 6, start + 7, start + 8)])
+    mesh = bpy.data.meshes.new("tiles")
+    mesh.from_pydata(verts, [], faces)
+    add_obj(mesh, "tiles", col, mat, loc, rot=(0, 0, yaw))
+    cyl("ridge", col, 0.115, 0.115, span + 0.08, (loc[0], loc[1], loc[2] + rise),
+        mat, segs=8, rot=(0, math.pi / 2, yaw))
+
+
 def gable_roof(name, col, width, depth, height, loc, mat, ridge_along_x=True, overhang=0.45):
     hw = width * 0.5 + (overhang if not ridge_along_x else overhang * 0.55)
     hd = depth * 0.5 + (overhang if ridge_along_x else overhang * 0.55)
+    if col.name in STREET_MODELS:
+        if ridge_along_x:
+            tiled_slopes(col, loc, mat, 2 * hw, hd, height)
+        else:
+            tiled_slopes(col, loc, mat, 2 * hd, hw, height, math.pi / 2)
     bm = bmesh.new()
     if ridge_along_x:
         v = [
@@ -194,6 +234,19 @@ def hip_roof(name, col, width, depth, height, loc, mat, inset_ratio=0.35, overha
     hd = depth * 0.5 + overhang
     iw = max(0.2, hw * (1.0 - inset_ratio))
     id_ = max(0.2, hd * (1.0 - inset_ratio))
+    if col.name in STREET_MODELS:
+        # Folded metal seams follow the taper of all four mansard faces.
+        for angle, half, depth_run in ((0, hw, hd), (math.pi / 2, hd, hw)):
+            for sign in (-1, 1):
+                for i in range(-5, 6):
+                    foot = Vector((half * i / 5, sign * depth_run, 0))
+                    delta = Vector((-foot.x * inset_ratio, -foot.y * inset_ratio, height))
+                    turn = Matrix.Rotation(angle, 3, 'Z')
+                    center = Vector(loc) + turn @ (foot + delta / 2)
+                    cyl("seam", col, 0.05, 0.04, delta.length, center, mat, segs=6,
+                        rot=(turn @ delta).to_track_quat('Z', 'Y').to_euler())
+        box("roof_cap", col, (2 * iw + 0.18, 2 * id_ + 0.18, 0.14),
+            (loc[0], loc[1], loc[2] + height), mat, bevel=0.025)
     bm = bmesh.new()
     b0 = bm.verts.new((-hw, -hd, 0))
     b1 = bm.verts.new((hw, -hd, 0))
@@ -230,8 +283,17 @@ def add_window(col, P, loc, rot_z=0.0, w=0.95, h=1.18, shutters_mat=None, flower
     # Sill
     box("win_sill", col, (w + 0.28, 0.26, 0.11), off(0, -0.08, -h * 0.5 - 0.07), P["stone_light"], bevel=0.02, rot=(0, 0, rot_z))
     if shutters_mat:
+        if col.name in STREET_MODELS:
+            box("lintel", col, (w + 0.38, 0.30, 0.13), off(0, -0.065, h / 2 + 0.115),
+                P["stone_light"], bevel=0.02, rot=(0, 0, rot_z))
         for side in (-1, 1):
             box("shutter", col, (0.28, 0.08, h), off(side * (w * 0.5 + 0.2), -0.06, 0), shutters_mat, bevel=0.02, rot=(0, 0, rot_z))
+            if col.name not in STREET_MODELS:
+                continue
+            for j in range(-3, 4):
+                box("louver", col, (0.225, 0.045, h / 10),
+                    off(side * (w / 2 + 0.2), -0.115, j * h / 8), shutters_mat,
+                    bevel=0, rot=(-0.46, 0, rot_z))
     if flower_box:
         box("fbox", col, (w + 0.16, 0.28, 0.20), off(0, -0.18, -h * 0.5 - 0.12), P["wood_warm"], bevel=0.02, rot=(0, 0, rot_z))
         for fx in (-0.28, 0.0, 0.28):
@@ -269,6 +331,13 @@ def add_stylized_tree(col, P, loc, height=4.8, leaf_mat_key="leaf_olive", seed=0
         ico_blob(f"canopy_{i}", col, r_base * sc, (1.06, 1.02, 0.90), (tx + ox, ty + oy, tz + oz), m, subdiv=2, seed=seed + i * 1.9)
 
 
+def shopfront(col, P, x, y, z, width, height, finish):
+    for offset in (-0.5, 0, 0.5):
+        box("jamb", col, (0.08, 0.12, height), (x + offset * width, y, z), finish, bevel=0.01)
+    for offset in (-0.5, 0.24, 0.5):
+        box("rail", col, (width + 0.1, 0.13, 0.08), (x, y, z + offset * height), finish, bevel=0.01)
+
+
 def add_striped_awning(col, P, center, width, depth, mat_a, mat_b, rot_z=0.0, stripes=5):
     c, s = math.cos(rot_z), math.sin(rot_z)
     sw = width / stripes
@@ -276,7 +345,23 @@ def add_striped_awning(col, P, center, width, depth, mat_a, mat_b, rot_z=0.0, st
         lx = -width * 0.5 + (i + 0.5) * sw
         px = center[0] + lx * c
         py = center[1] + lx * s
-        box(f"awn_{i}", col, (sw + 0.01, depth, 0.14), (px, py, center[2]), mat_a if i % 2 == 0 else mat_b, bevel=0.02, rot=(0.42, 0, rot_z))
+        fabric = mat_a if i % 2 == 0 else mat_b
+        box(f"awn_{i}", col, (sw, depth, 0.10), (px, py, center[2]), fabric, bevel=0.015, rot=(0.42, 0, rot_z))
+        # A scalloped hem with a small fold at each stripe boundary.
+        verts, faces = [], []
+        for j in range(9):
+            arc = math.sin(math.pi * j / 8)
+            x = sw * (j / 8 - 0.5)
+            y = -depth * math.cos(0.42) / 2
+            z = -depth * math.sin(0.42) / 2
+            verts.extend([(x, y, z + 0.025), (x, y - 0.045 * arc, z - 0.11 - 0.115 * arc)])
+            k = 2 * j
+            if j:
+                faces.append((k - 2, k - 1, k + 1, k))
+        mesh = bpy.data.meshes.new("hem")
+        mesh.from_pydata(verts, [], faces)
+        hem = add_obj(mesh, "hem", col, fabric, (px, py, center[2]), rot=(0, 0, rot_z))
+        hem.modifiers.new("Canvas", "SOLIDIFY").thickness = 0.025
 
 
 def add_lamp_post(col, P, loc, h=3.2):
@@ -297,6 +382,14 @@ def add_bench(col, P, loc, rot_z=0.0):
         box("bench_leg", col, (0.09, 0.42, 0.44), off(lx, 0, 0.22), P["iron"], bevel=0.01, rot=(0, 0, rot_z))
 
 
+def dentil_course(col, P, x, y, z, width):
+    box("fascia", col, (width, 0.16, 0.14), (x, y, z), P["trim"], bevel=0.015)
+    count = round(width / 0.42)
+    for i in range(count):
+        px = x + width * ((i + 0.5) / count - 0.5)
+        box("dentil", col, (0.14, 0.21, 0.15), (px, y, z - 0.14), P["stone_light"], bevel=0)
+
+
 def build_house_detached(P):
     col = make_collection("house_detached")
     # Cozy lawn plot base
@@ -307,6 +400,7 @@ def build_house_detached(P):
     box("walls", col, (4.55, 4.05, 3.25), (-0.3, 0.4, 2.15), P["cream"], bevel=0.07)
     # Cornice belt
     box("cornice", col, (4.82, 4.32, 0.18), (-0.3, 0.4, 3.75), P["trim"], bevel=0.03)
+    dentil_course(col, P, -0.3, -1.71, 3.61, 4.72)
     # Terracotta gable roof + chimney + side dormer
     gable_roof("roof", col, 4.65, 4.15, 2.15, (-0.3, 0.4, 3.80), P["roof_terra"], ridge_along_x=True, overhang=0.48)
     box("chimney", col, (0.68, 0.68, 1.9), (1.15, 1.25, 5.15), P["brick"], bevel=0.04)
@@ -343,6 +437,7 @@ def build_house_townhouse(P):
         box(f"pl_{idx}", col, (w + 0.12, d + 0.12, 0.44), (cx, 0.3, 0.38), P["stone_base"], bevel=0.04)
         box(f"w_{idx}", col, (w, d, h), (cx, 0.3, 0.56 + h * 0.5), P[wall_k], bevel=0.06)
         box(f"c_{idx}", col, (w + 0.25, d + 0.25, 0.20), (cx, 0.3, 0.56 + h), P["trim"], bevel=0.03)
+        dentil_course(col, P, cx, 0.22 - d / 2, h + 0.4, w - 0.1)
         gable_roof(f"r_{idx}", col, w, d, 2.0 + (idx % 2) * 0.4, (cx, 0.3, 0.60 + h), P[roof_k], ridge_along_x=True, overhang=0.35)
         box(f"ch_{idx}", col, (0.58, 0.58, 1.8), (cx + 1.1, 1.2, h + 1.6), P["brick"], bevel=0.03)
         # Ground door + 2 floors of shuttered windows!
@@ -356,7 +451,12 @@ def build_house_townhouse(P):
         # Small Juliet balcony on center house
         if idx == 1:
             box("balc_slab", col, (2.4, 0.72, 0.14), (cx, 0.3 - d * 0.5 - 0.36, 3.05), P["stone_light"], bevel=0.02)
-            box("balc_rail", col, (2.4, 0.08, 0.65), (cx, 0.3 - d * 0.5 - 0.68, 3.44), P["iron"], bevel=0.01)
+            front = 0.3 - d / 2 - 0.68
+            for i in range(-6, 7):
+                box("baluster", col, (0.045, 0.045, 0.65), (cx + i * 0.195, front, 3.44), P["iron"], bevel=0)
+            for side in (-1, 1):
+                box("return", col, (0.07, 0.69, 0.07), (cx + side * 1.17, front + 0.33, 3.78), P["iron"], bevel=0.01)
+            box("handrail", col, (2.44, 0.09, 0.07), (cx, front, 3.78), P["iron"], bevel=0.01)
     # Street planters
     for px in (-6.8, -2.4, 2.4, 6.8):
         box("planter", col, (0.7, 0.7, 0.45), (px, -3.1, 0.38), P["stone_base"], bevel=0.03)
@@ -420,6 +520,8 @@ def build_shop_convenience(P):
     # Large corner glass storefront windows + door
     box("store_win_l", col, (1.95, 0.14, 1.85), (-1.55, -1.92, 1.15), P["glass"], bevel=0.02)
     box("store_win_r", col, (1.35, 0.14, 1.85), (1.75, -1.92, 1.15), P["glass"], bevel=0.02)
+    shopfront(col, P, -1.55, -2.0, 1.15, 1.95, 1.85, P["trim"])
+    shopfront(col, P, 1.75, -2.0, 1.15, 1.35, 1.85, P["trim"])
     add_door(col, P, (0.28, -1.92, 0.15), 0.0, w=1.08, h=2.05)
     # Little side crates / goods rack
     box("crate_1", col, (0.95, 0.58, 0.58), (-2.1, -2.6, 0.44), P["wood_warm"], bevel=0.03)
@@ -441,12 +543,15 @@ def build_shop_cafe(P):
     box("walls", col, (8.0, 5.4, 5.6), (-3.1, 0.45, 2.95), P["ivory"], bevel=0.10)
     box("belt", col, (8.3, 5.7, 0.24), (-3.1, 0.45, 3.35), P["trim"], bevel=0.03)
     hip_roof("roof", col, 8.2, 5.6, 2.25, (-3.1, 0.45, 5.75), P["roof_verdigris"], inset_ratio=0.35, overhang=0.45)
-    box("chimney", col, (0.65, 0.65, 1.7), (-5.8, 1.4, 7.1), P["brick"], bevel=0.03)
+    dentil_course(col, P, -3.1, -2.32, 5.65, 8.15)
+    box("chimney", col, (0.65, 0.65, 2.4), (-5.8, 1.4, 7.65), P["brick"], bevel=0.03)
+    box("cap", col, (0.81, 0.81, 0.15), (-5.8, 1.4, 8.9), P["stone_light"], bevel=0.02)
     # Café striped teal/cream awning + windows
     add_striped_awning(col, P, (-3.1, -2.72, 2.75), 7.6, 1.25, P["awn_teal"], P["awn_cream"], stripes=9)
     add_door(col, P, (-3.1, -2.26, 0.15), 0.0, w=1.25, h=2.12)
     for wx in (-5.5, -0.7):
         box("cafe_win", col, (1.85, 0.16, 1.72), (wx, -2.26, 1.45), P["glass"], bevel=0.02)
+        shopfront(col, P, wx, -2.35, 1.45, 1.85, 1.72, P["awn_teal"])
     # Upper terrace windows with flower boxes
     for wx in (-5.4, -3.1, -0.8):
         add_window(col, P, (wx, -2.26, 4.55), 0.0, w=0.95, h=1.18, shutters_mat=P["awn_teal"], flower_box=True)
@@ -461,7 +566,7 @@ def build_shop_cafe(P):
             cyl("chair_s", col, 0.22, 0.22, 0.06, (cx, cy, 0.52), P["wood_warm"], segs=8)
             cyl("chair_l", col, 0.05, 0.05, 0.40, (cx, cy, 0.30), P["iron"], segs=6)
     # Blossom tree accent
-    add_stylized_tree(col, P, (6.5, 1.7, 0.15), height=4.4, leaf_mat_key="leaf_blossom", seed=4.2)
+    add_stylized_tree(col, P, (6.15, 1.7, 0.15), height=4.0, leaf_mat_key="leaf_blossom", seed=4.2)
     return col
 
 
