@@ -1,6 +1,6 @@
 # Living City《万象之城》— 美术方向、资产规范与精修差距清单
 
-> 本文档与当前代码库（提交 `e7577a9`）对齐。参考作品与总体美术定位见 [PROJECT_CHARTER.md](PROJECT_CHARTER.md)。
+> 本文描述第一阶段的美术规范与差距。见[项目总纲](PROJECT_CHARTER.md)和[当前进度](ROADMAP.md)。
 
 ## 1. 视觉基调与动态昼夜色盘
 **阳光梦幻微缩都市（Sunlit Dreamlike Modern-Classical Diorama）**
@@ -15,8 +15,8 @@
 ## 2. 资产管线与尺度规范（Blender 5.3.1 → glTF Y-up）
 - `1 cell = 8.0 × 8.0 m`；底面中心 `(0, 0, 0)` 为原点，正面朝向 `+Z`（Three.js）/ `-Y`（Blender）。
 - **现有 28 个导出 GLB**：
-  - `blender/living_city_assets.blend`（Phase 1 基础 12 建筑/植被 + 3 种多簇树木 `tree_olive` / `tree_blossom` / `tree_gold` + `decor_tree`）。
-  - `blender/living_city_expansion.blend`（Phase 3–4 扩展 12 建筑：`house_luxury`、`apartment_highrise`、`shop_restaurant`、`shop_bookstore`、`shop_supermarket`、`work_tech`、`work_service`、`civic_school`、`civic_library`、`civic_hospital`、`civic_sports`、`transit_stop`）。
+  - `blender/living_city_assets.blend`（基础 12 建筑/植被 + 3 种多簇树木 `tree_olive` / `tree_blossom` / `tree_gold` + `decor_tree`）。
+  - `blender/living_city_expansion.blend`（扩展 12 建筑：`house_luxury`、`apartment_highrise`、`shop_restaurant`、`shop_bookstore`、`shop_supermarket`、`work_tech`、`work_service`、`civic_school`、`civic_library`、`civic_hospital`、`civic_sports`、`transit_stop`）。
   - `public/models/cathedral_exterior.glb`（由 `ember_city_cathedral_v2.blend` 重新导出之 30 网格 360° 封闭外观，`DoubleSide` + 石质台基）。
   - `public/models/cathedral_full.glb`（完整可进入教堂内景）及配套 Poly Haven 道具、Quaternius 白桦树、Rocketbox NPC。
 - **静态模型合批**：两套 Blender 脚本对 `BATCHED_MODELS` 中的建筑按材质合并导出。仅适用于单材质、无动画的静态网格，源文件保留独立部件与倒角修改器。

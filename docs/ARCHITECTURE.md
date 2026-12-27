@@ -1,6 +1,6 @@
 # Living City《万象之城》— 技术架构文档
 
-> 本文档与当前代码库（提交 `e7577a9`）严格对齐。总体愿景与红线见 [PROJECT_CHARTER.md](PROJECT_CHARTER.md)。
+> 本文描述第一阶段的技术实现。见[项目总纲](PROJECT_CHARTER.md)和[当前进度](ROADMAP.md)。
 
 ## 1. 模块职责划分（实际目录）
 
@@ -36,11 +36,11 @@
 - **严格资源释放**：离开 `cathedral_interior` 时调用 `CathedralInteriorScene.dispose()`，按顺序释放 `audio`（AudioContext/节点）、`npcs`（`mixer.stopAllAction()` / `uncacheRoot()`，含 `visitorNPCs`）、`physics`（`world.free()`）、场景几何与材质及追踪的贴图列表。
 
 ## 4. 自动化测试入口
-- `npm test` → `tests/simulation.test.ts`（11 项 Vitest 纯模拟测试，脱离浏览器运行）。
+- `npm test` → 运行 Vitest，覆盖模拟规则、河岸布置、街道居民和步行。
 - `node tests/e2e_full_plan.mjs` → 真实硬件 WebGPU 外部 Chrome 全流程 E2E + 昼夜 + 婚育/唯一伴侣 + 街道漫游 + 教堂进出生命周期 + v2 存档/读档 + `2560×1440` 帧率核验。
-- `tests/e2e_verify.mjs` / `tests/verify_dev_ui.mjs` → Phase 1 基础核验与 `npm run dev` StrictMode 交互冒烟。
+- `tests/e2e_verify.mjs` / `tests/verify_dev_ui.mjs` → 首个社区基础核验与 `npm run dev` StrictMode 交互冒烟。
 
 ## 5. 已知技术债（供后续迭代）
 - 统一 `saveStore.ts` 外层封套 `schemaVersion` 与内层 `CitySimState.schemaVersion`（当前分别为 `1` / `2`）。
 - 评估将 Rapier 与教堂模块改为动态 `import()` 按需拆分主包体积（当前 `index-*.js` 约 5.66 MB）。
-- `drawCalls` 在 `2560×1440` 满城时为 `575`（实测 `65 FPS`），进一步合并建筑材质/阴影体可继续抬高帧率余量。
+- 持续模拟、移动镜头和加速时分别采样。历史性能数据见[验证记录](HISTORY.md)，暂停截图不能证明持续帧率。

@@ -2,7 +2,7 @@
 
 开始任何设计、代码、美术或文档工作前，请先遵循本文档及核心指导文档：
 
-- **最高纲领**：[docs/PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md)（产品定位、70/30 权重、参考作品、核心红线、Phases 1–6 验收标准）
+- **最高纲领**：[docs/PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md)（产品定位、70/30 权重、参考作品、核心红线、第一阶段六个方向的目标）
 - **路线图与当前状态**：[docs/ROADMAP.md](docs/ROADMAP.md)（明确区分 `已达成 / 简化 / 待精修 / 延后`）
 - **产品设计**：[docs/PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md)
 - **技术架构**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -29,13 +29,12 @@
 - **Blender**：本机位于 `D:\blender\blender.exe`（5.3.1）；脚本位于 `blender/scripts/`，注意批处理内使用 `if bpy.app.background:` 保护 `read_factory_settings`。
 - **Three.js 注意事项**：遍历 GLB 改色/改材质时必须用 `Set<THREE.Material>` 去重，避免共享材质被重复压暗；WebGPU 下线条必须使用 `LineBasicNodeMaterial`；退出圣光大教堂内景时务必调用 `dispose()` 释放纹理、几何、材质、Mixer、Audio 与 Rapier World。
 
-## 3. 当前基线与下一步重点（截至提交 `e7577a9`）
-- **已完成基线**：Phases 1–6 浏览器端核心功能闭环已全部落地并验证（24 种建筑资产、6 阶段里程碑、4 项政策、Phase 2 婚育/教育/晋升/健康/遗产守恒、动态昼夜、通勤车、左键拖拽平移、Rapier 街道漫游、圣光大教堂完整内景与空间音频、2K `WebGPU · nvidia` 65 FPS）。
-- **下轮任务优先聚焦（参考图级美术精修与缺项补完）**：
-  1. 建筑立面/屋瓦/街边小品与自然曲线街区质感精修（对标 *Tiny Glade* / *Town to City* / *Foundation* 参考图）。
-  2. 俯视街道居民从轻量化 pawn 升级为更精致的角色表现/骨骼动画。
-  3. 评估补齐提示词细项：商业中心、独立文化艺术建筑、独立人行道铺装工具、真实公交线路/巴士调度、自动水电可读状态提示、多代家谱树视图。
-  4. 20–30 分钟及长周期真人手玩平衡调优。
+## 3. 阶段与进度维护
+
+- 目前全部开发归属第一阶段。旧 Phase 1–6 为第一阶段内的六个方向。游戏内里程碑与项目阶段分开。第二阶段尚未启动，须由用户明确开启。
+- 每轮先看 [开发看板与计划](docs/ROADMAP.md)。以用户当前任务为先，保留既有任务编号，区分建议与已经开工的内容。
+- 完成开发后按 [维护说明](docs/PROGRESS_GUIDE.md) 更新受影响的任务、验证记录和看板。执行 `npm run docs:update` 同步首页，再用 `npm run docs:check` 检查。文档或维护类改动无游戏进展时不用调整估分。
+- 玩法、操作、架构、美术或资产许可变化时同步对应专题。保留真实试玩与自动化的区别，不因测试通过自动上调完成度。
 
 ## 4. Git 与自动推送规范
 - **远端仓库**：`origin` → `https://github.com/marcxvii/LivingCity.git`（分支 `main`）。

@@ -1,13 +1,13 @@
 # 圣光大教堂（Cathedral of Sacred Light）依赖调查与迁移台账
 
-> 状态更新（截至提交 `e7577a9`）：**Phase 1 归档与 Phase 5 完整内景迁入均已完成并经实机验证**。
+> 状态更新（截至提交 `e7577a9`）：**第一阶段的归档与完整内景迁入均已完成并经实机验证**。
 
 ## 1. 调查范围与原则
 - 来源项目：同级只读仓库 `../embercity`（Git HEAD: `a3be271`，`three@0.188.0`）。
 - 严格遵循：**零修改、零删除、零覆盖旧项目**。
 - 验收标准：直接以 `embercity` 现有 `ch1_13_cathedral_climax.png`、`2k_c01_distant_exterior.png`、`2k_c02_plaza_facade.png`、`ember_city_cathedral_v2.blend` 与 `cathedral_full.glb` 为唯一美术标准，禁止重新设计。
 
-## 2. 已独立归档文件（Phase 1 完成）
+## 2. 已独立归档文件（第一阶段完成归档）
 | 新项目路径 | 原文件 | 字节数 | SHA-256 前 16 位 | 状态 |
 | --- | --- | ---: | --- | --- |
 | `public/models/cathedral_exterior.glb` | 导出自 `archive/cathedral/blender/ember_city_cathedral_v2.blend`（`Cathedral_Exterior` + `Cathedral_Interior` 完整封闭外墙 30 网格） | 完整封闭外观 | — | **已用于城市俯视地标**（360° 封闭无悬空，含双钟楼/飞扶壁/交叉尖塔/后殿/玫瑰花窗） |
@@ -18,7 +18,7 @@
 | `archive/cathedral/src/*.ts` | `embercity/src/cathedral/*.ts` (7 文件) | ~88,900 | — | 已归档参考 |
 | `archive/cathedral/docs/` | `CATHEDRAL_ART_DIRECTION.md`, `audio_manifest.json` | — | — | 已归档参考 |
 
-## 3. 已迁入的大体积运行依赖（Phase 5 完成，仅只读复制自 `../embercity`）
+## 3. 已迁入的大体积运行依赖（第一阶段迁入，仅只读复制自 `../embercity`）
 | 依赖类别 | 新项目路径 | 大小 / 说明 | 校验 / 许可证 |
 | --- | --- | --- | --- |
 | 完整内景+外景 GLB | `public/models/cathedral_full.glb` & `public/models/cathedral_meta.json` | 10.72 MB | `B7F7F73EBBC30161` / 项目自有 |

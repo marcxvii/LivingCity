@@ -3,7 +3,7 @@
 ## 1. 原创 Blender 资产（项目自有）
 通过本机 **Blender 5.3.1** 原创制作，源文件保存于 `blender/`，导出 GLB 保存于 `public/models/`：
 
-### Phase 1 基础建筑与自然资产（`blender/scripts/build_living_city_assets.py` → `blender/living_city_assets.blend`）
+### 基础建筑与自然资产（`blender/scripts/build_living_city_assets.py` → `blender/living_city_assets.blend`）
 - `house_detached.glb`（独栋住宅，双坡陶土瓦顶、烟囱、前廊、百叶窗、庭院花箱）
 - `house_townhouse.glb`（联排住宅，三户拼贴高差、老虎窗、暖杏/粉灰/雾蓝立面）
 - `apartment_small.glb`（小型公寓，弧角体量、多层阳台、屋顶花园、玻璃门厅）
@@ -15,7 +15,7 @@
 - `plaza_fountain.glb`（喷泉广场，八角石雕喷泉与铺装同心纹）
 - `decor_tree.glb` / `tree_olive.glb` / `tree_blossom.glb` / `tree_gold.glb`（多簇风格化树木）
 
-### Phase 3–4 扩展建筑资产（`blender/scripts/build_expansion_assets.py` → `blender/living_city_expansion.blend`）
+### 扩展建筑资产（`blender/scripts/build_expansion_assets.py` → `blender/living_city_expansion.blend`）
 - `house_luxury.glb`（高级住宅，地中海泳池庭院别墅）
 - `apartment_highrise.glb`（高层住宅，退台式现代古典塔楼）
 - `shop_restaurant.glb`（精致餐厅）
@@ -29,7 +29,7 @@
 - `civic_sports.glb`（体育场，陶土跑道与草坪看台）
 - `transit_stop.glb`（公交站）
 
-## 2. 继承自同级项目 EmberCity 的圣光大教堂资产（已迁入 Phase 5）
+## 2. 继承自同级项目 EmberCity 的圣光大教堂资产（第一阶段迁入）
 旧项目位于 `../embercity`（**仅只读复制，未改动旧项目**）。详细依赖与 SHA-256 校验见 `docs/CATHEDRAL_MIGRATION_PLAN.md`。
 
 - **自有原创资产（MIT / 项目自有）**：
