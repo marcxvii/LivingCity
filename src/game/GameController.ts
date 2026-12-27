@@ -140,8 +140,11 @@ class GameController {
         onNearCityCathedral: (near) => {
           if (token === this.mountToken) useGameStore.getState().setNearCityCathedral(near);
         },
+        onHomeAction: command => this.post({ type: 'HOME_ACTION', command }),
         onWalkHousePrompt: (prompt) => {
-          if (token === this.mountToken) useGameStore.getState().setWalkHousePrompt(prompt);
+          if (token !== this.mountToken) return;
+          this.audio.setWindowOpen(!!prompt?.hearsOutside);
+          useGameStore.getState().setWalkHousePrompt(prompt);
         },
       },
       (label, pct) => {
@@ -454,6 +457,9 @@ class GameController {
       case 'WORLD_GEOMETRY':
         this.renderer?.applyWorldGeometry(msg.geometry);
         break;
+      case 'HOME_VIEW':
+        this.renderer?.syncHome(msg.view);
+        break;
       case 'RENDER_SYNC':
         this.renderer?.syncResidents(msg.residents, msg.hour, msg.reset, msg.visualSeason);
         break;
@@ -578,7 +584,7 @@ class GameController {
   }
 
   toggleWalkHouse(): void {
-    if (this.renderer?.toggleWalkHouse()) {
+    if (this.renderer?.useHomeAction()) {
       this.audio.playClick();
     }
   }
@@ -1213,6 +1219,7 @@ class GameController {
   }
 
   dispose(): void {
+    this.audio.setWindowOpen(false);
     this.mountToken++;
     this.cleanupInstances();
   }

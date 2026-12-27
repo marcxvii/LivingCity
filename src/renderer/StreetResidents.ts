@@ -36,7 +36,7 @@ export class StreetResidents extends THREE.Group {
   private parts!: THREE.InstancedMesh;
   private shadows!: THREE.InstancedMesh;
   private capacity = 0;
-  private indoorOverrides: Map<number, { x: number; y: number; z: number; heading: number }> | null = null;
+  private indoorOverrides: Map<number, { x: number; y: number; z: number; heading: number; seated: boolean; walking: boolean }> | null = null;
   private patioOverrides: Map<number, { x: number; y: number; z: number; heading: number; seated: boolean }> | null = null;
 
   constructor(private shadowMap: THREE.Texture) {
@@ -82,7 +82,7 @@ export class StreetResidents extends THREE.Group {
    * Show real `home_rest` residents inside a walkable house the player is visiting/peeking into.
    * Residents who are actually commuting/working/shopping stay on the street buffers as usual.
    */
-  setIndoorOverrides(poses: Map<number, { x: number; y: number; z: number; heading: number }> | null): void {
+  setIndoorOverrides(poses: Map<number, { x: number; y: number; z: number; heading: number; seated: boolean; walking: boolean }> | null): void {
     this.indoorOverrides = poses && poses.size > 0 ? poses : null;
   }
 
@@ -156,18 +156,21 @@ export class StreetResidents extends THREE.Group {
     for (const w of this.walkers.values()) {
       const indoorPose = w.activity === 0 ? this.indoorOverrides?.get(w.id) : undefined;
       if (indoorPose) {
-        this.rootPose.position.set(indoorPose.x, indoorPose.y + 0.02, indoorPose.z);
+        this.rootPose.position.set(indoorPose.x, indoorPose.y + (indoorPose.seated ? -0.16 : 0.02), indoorPose.z);
         this.rootPose.rotation.y = indoorPose.heading;
+        if (indoorPose.seated) {
+          // Keep knees beyond the cushion edge, even on the deeper sofa.
+          const forward = 0.54 - 0.3 * w.scale;
+          this.rootPose.position.x += Math.sin(indoorPose.heading) * forward;
+          this.rootPose.position.z += Math.cos(indoorPose.heading) * forward;
+          this.rootPose.position.y = indoorPose.y + 0.41 - 0.5 * w.scale;
+        }
         this.rootPose.scale.setScalar(w.scale);
         this.rootPose.updateMatrix();
         this.shadows.setMatrixAt(this.shadows.count++, this.rootPose.matrix);
-        const savedPhase = w.phase;
-        const savedStride = w.stride;
-        w.phase = 0;
-        w.stride = 0;
-        this.draw(w, true);
-        w.phase = savedPhase;
-        w.stride = savedStride;
+        w.phase += indoorPose.walking ? dt * 7 : 0;
+        w.stride = indoorPose.walking ? 0.8 : 0;
+        this.draw(w, true, indoorPose.seated);
         continue;
       }
 

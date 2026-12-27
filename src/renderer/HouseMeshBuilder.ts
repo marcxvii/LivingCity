@@ -66,6 +66,7 @@ export interface BuiltHouseHandle {
   /** Open/close the front door leaf (0 = closed, 1 = open inward ~80°). */
   setDoorOpen: (openAmount: number) => void;
   /** Lazily mount or dispose warm interior point lights (saves GPU/memory when far away). */
+  applyControls: (lightsOn: boolean, open: string[]) => void;
   setInteriorLightsActive: (active: boolean) => void;
   /** Number of currently mounted interior point lights (for lifecycle diagnostics). */
   getInteriorLightsCount: () => number;
@@ -274,11 +275,18 @@ function buildExteriorEdgeWithOpenings(
     if (s.o.kind === 'window') {
       // Window sill projecting slightly outward
       addBox(wg, ow + 0.18, 0.07, t + 0.14, ox, sill + 0.02, 0.04, trimMat, trackGeo);
+      const sash = new THREE.Group();
+      sash.position.set(ox - ow / 2 + 0.05, oy, 0);
+      sash.userData.windowId = s.o.id;
+      wg.add(sash);
+      const mid = ow / 2 - 0.05;
+      addBox(sash, 0.05, oh - 0.08, 0.05, mid * 2, 0, 0, trimMat, trackGeo, false);
+      for (const side of [-1, 1]) addBox(sash, mid * 2, 0.05, 0.05, mid, side * (oh / 2 - 0.06), 0, trimMat, trackGeo, false);
       // Cross mullions
-      addBox(wg, 0.04, oh - 0.08, 0.05, ox, oy, 0, trimMat, trackGeo, false);
-      addBox(wg, ow - 0.08, 0.04, 0.05, ox, oy, 0, trimMat, trackGeo, false);
+      addBox(sash, 0.04, oh - 0.08, 0.05, mid, 0, 0, trimMat, trackGeo, false);
+      addBox(sash, ow - 0.08, 0.04, 0.05, mid, 0, 0, trimMat, trackGeo, false);
       // Subtle translucent glass pane (see right out to the city!)
-      addBox(wg, ow - 0.1, oh - 0.1, 0.02, ox, oy, 0, glassMat, trackGeo, false, false);
+      addBox(sash, ow - 0.1, oh - 0.1, 0.02, mid, 0, 0, glassMat, trackGeo, false, false);
       // Exterior wooden shutters on wider windows with safe corner clearance
       const leftClear = s.minX - (-wallLen * 0.5);
       const rightClear = (wallLen * 0.5) - s.maxX;
@@ -626,6 +634,16 @@ function buildFurnitureMesh(
       addBox(g, 0.05, 0.15, 0.05, 0, 0.5, 0, brass, trackGeo);
       break;
     }
+    case 'chair': {
+      for (const x of [-0.29, 0.29]) {
+        for (const z of [-0.28, 0.28]) addBox(g, 0.06, 0.34, 0.06, x, 0.17, z, wood, trackGeo);
+        addBox(g, 0.09, 0.23, d, x * 1.16, 0.51, 0, primary, trackGeo);
+      }
+      addBox(g, w, 0.16, d, 0, 0.34, 0, primary, trackGeo);
+      addBox(g, w, 0.49, 0.15, 0, 0.63, -0.3, primary, trackGeo);
+      addBox(g, 0.51, 0.3, 0.12, 0, 0.56, -0.18, accent, trackGeo);
+      break;
+    }
     case 'sofa': {
       addBox(g, w, 0.36, d, 0, 0.22, 0, primary, trackGeo);
       addBox(g, w, 0.44, 0.2, 0, 0.58, -d * 0.5 + 0.1, primary, trackGeo);
@@ -662,6 +680,7 @@ function buildFurnitureMesh(
       const pole = new THREE.Mesh(poleGeo, brass);
       pole.position.y = 0.72;
       const shade = new THREE.Mesh(shadeGeo, shadeMat);
+      shade.userData.lamp = true;
       shade.position.y = 1.48;
       g.add(base, pole, shade);
       break;
@@ -1373,6 +1392,16 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       const t = Math.max(0, Math.min(1, openAmount));
       // Local +Z points outward, so positive Y rotation swings +X (right edge) inward into -Z room!
       doorLeafRef.rotation.y = t * (Math.PI * 0.46);
+    },
+    applyControls: (lightsOn, open) => {
+      houseGroup.traverse(obj => {
+        if (obj.userData.lamp) (obj as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>).material.emissiveIntensity = lightsOn ? 0.9 : 0;
+        if (obj.userData.windowId) {
+          let parent = obj.parent;
+          while (parent && parent !== upperGroup && parent !== houseGroup) parent = parent.parent;
+          obj.rotation.y = open.includes(`${parent === upperGroup ? 2 : 1}:${obj.userData.windowId}`) ? 1.18 : 0;
+        }
+      });
     },
     setInteriorLightsActive: (active: boolean) => {
       if (active) mountInteriorLights();

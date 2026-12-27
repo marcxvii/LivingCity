@@ -29,7 +29,7 @@ import {
 import { SISTER_SERENE_DIALOGUE } from '../features/cathedral/cathedralConstants';
 import { CityWalkPhysics } from '../features/firstPerson/CityWalkPhysics';
 import {
-  computeIndoorResidentPoses,
+  resolveWalkElevationAt,
   findWalkableHouseNear,
   getHouseDoorInfo,
   getWalkableHouseDesign,
@@ -90,6 +90,8 @@ import {
 } from './HouseMeshBuilder';
 import { createDefaultCustomHouseDesign } from '../house/housePresets';
 import { HOUSE_LIMITS, type HouseDesign } from '../house/houseTypes';
+import { nearestTarget } from '../simulation/homeActions';
+import type { HomeCommand, HomeView } from '../simulation/homeVisit';
 import { getOpeningWorldPos } from '../house/houseValidation';
 
 export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior' | 'house_editor';
@@ -132,6 +134,7 @@ export interface RendererCallbacks {
   onCathedralState?: (state: CathedralInteractionState | null) => void;
   onDialogueChange?: (node: { speaker: string; text: string; replies: Array<{ label: string; next?: number }> } | null) => void;
   onNearCityCathedral?: (near: boolean) => void;
+  onHomeAction?: (command: HomeCommand) => void;
   onWalkHousePrompt?: (prompt: WalkHousePrompt | null) => void;
 }
 
@@ -322,7 +325,9 @@ export class CityRenderer {
   private walkHousePrompt: WalkHousePrompt | null = null;
   private doorOpenProgress = new Map<number, number>();
   private lastPromptKey = '';
-  private lastIndoorSyncKey = '';
+  private homeView: HomeView | null = null;
+  private homeCommand?: HomeCommand;
+  private controlKey = '';
 
   // House editor live preview state (shares exact world coordinates & lighting with the city!)
   private editorBuildingId: number | null = null;
@@ -1205,6 +1210,43 @@ export class CityRenderer {
     this.updateWalkHouseProximity(0.016);
   }
 
+  public syncHome(view: HomeView | null) {
+    if (view && view.id !== this.activeWalkHouseId) return;
+    const door = this.activeWalkHouseDoor;
+    if (view?.player && !this.homeView?.player && door) {
+      this.fpYaw = door.yawRad + view.player.yaw + Math.PI;
+      this.fpPitch = 0;
+    }
+    this.homeView = view;
+    if (!view) this.activeWalkHouseId = null;
+    if (!view || !door) {
+      this.residentGroup.setIndoorOverrides(null);
+      return;
+    }
+    this.residentGroup.setIndoorOverrides(new Map(view.people.map(p => {
+      const pos = houseLocalToWorld(p.x,p.z,door.centerX,door.centerZ,door.yawRad);
+      return [p.id, { ...pos, y: HOUSE_LIMITS.floorSlabHeightM, heading: p.heading + door.yawRad,
+        seated: p.seated, walking: p.walking }];
+    })));
+  }
+
+  public useHomeAction(): boolean {
+    if (!this.homeCommand) return this.toggleWalkHouse();
+    this.callbacks.onHomeAction?.(this.homeCommand);
+    return true;
+  }
+
+  private visitHome(id: number | null) {
+    if (this.activeWalkHouseId !== id) {
+      this.homeView = null;
+      this.homeCommand = undefined;
+      this.controlKey = '';
+      this.residentGroup.setIndoorOverrides(null);
+      this.callbacks.onHomeAction?.({ id });
+      this.activeWalkHouseId = id;
+    }
+  }
+
   public toggleWalkHouse(): boolean {
     if (this.viewMode !== 'first_person_city') return false;
     const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 5.5);
@@ -1252,6 +1294,8 @@ export class CityRenderer {
   }
 
   public getWalkState(): {
+    home: HomeView | null;
+    eyeY: number;
     viewMode: ViewMode;
     pos: { x: number; y: number; z: number };
     yaw: number;
@@ -1271,6 +1315,7 @@ export class CityRenderer {
     const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 3.8);
     return {
       viewMode: this.viewMode,
+      home: this.homeView, eyeY: this.camera.position.y,
       pos: { x: this.fpPos.x, y: this.fpPos.y, z: this.fpPos.z },
       yaw: this.fpYaw,
       pitch: this.fpPitch,
@@ -1293,11 +1338,11 @@ export class CityRenderer {
       }
       this.doorOpenProgress.delete(id);
     }
-    this.activeWalkHouseId = null;
+    this.visitHome(null);
     this.activeWalkHouseDoor = null;
     this.walkHousePrompt = null;
     this.lastPromptKey = '';
-    this.lastIndoorSyncKey = '';
+    this.controlKey = '';
     this.residentGroup?.setIndoorOverrides(null);
     this.callbacks.onWalkHousePrompt?.(null);
   }
@@ -1306,14 +1351,23 @@ export class CityRenderer {
     if (this.viewMode !== 'first_person_city') return;
     const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 4.2);
     const nextActiveId = match ? match.building.id : null;
-    this.activeWalkHouseId = nextActiveId;
+    this.visitHome(nextActiveId);
+    this.homeCommand = undefined;
     this.activeWalkHouseDoor = match ? match.door : null;
 
     // Lazily mount warm interior lights ONLY for the active home; dispose all others immediately!
     for (const [id, vis] of this.buildingVisuals) {
       if (!vis.houseHandle) continue;
       const isTarget = id === nextActiveId;
-      vis.houseHandle.setInteriorLightsActive(isTarget);
+      const controls = this.homeView ?? match?.building.homeControls;
+      vis.houseHandle.setInteriorLightsActive(isTarget && (controls?.lightsOn ?? true));
+      if (isTarget) {
+        const key = JSON.stringify([controls?.lightsOn, controls?.openWindows]);
+        if (key !== this.controlKey) {
+          this.controlKey = key;
+          vis.houseHandle.applyControls(controls?.lightsOn ?? true, controls?.openWindows ?? []);
+        }
+      }
       const prevOpen = this.doorOpenProgress.get(id) ?? 0;
       const targetOpen = isTarget ? 1 : 0;
       const nextOpen =
@@ -1328,22 +1382,25 @@ export class CityRenderer {
 
     // Sync real `home_rest` residents inside the active home (never fake NPCs!)
     if (match) {
-      const homeIds = match.building.residentIds.filter((rid) => {
-        const w = this.residentGroup.getWalker(rid);
-        return w && w.activity === 0;
-      });
-      const syncKey = `${match.building.id}:${match.door.centerX.toFixed(2)}:${match.door.centerZ.toFixed(2)}:${match.door.yawRad.toFixed(2)}:${homeIds.join(',')}`;
-      if (syncKey !== this.lastIndoorSyncKey) {
-        this.lastIndoorSyncKey = syncKey;
-        if (homeIds.length > 0) {
-          const poses = computeIndoorResidentPoses(match.building, match.design, homeIds);
-          const map = new Map<number, { x: number; y: number; z: number; heading: number }>();
-          for (const p of poses) {
-            map.set(p.residentId, { x: p.x, y: p.y, z: p.z, heading: p.heading });
+      const view = this.homeView;
+      const door = match.door;
+      const point = worldToHouseLocal(this.fpPos.x,this.fpPos.z,door.centerX,door.centerZ,door.yawRad);
+      const floor = resolveWalkElevationAt(match.design,point.x,point.z,this.fpPos.y - 1.8);
+      let action: string | undefined;
+      const level = floor.level;
+      if (view?.player) {
+        this.homeCommand = { id: view.id, use: { point, level, key: 'stand' } };
+        action = '起身';
+      } else if (view && match.inside && !floor.onBalcony && !floor.onStair && Math.abs(this.fpPos.y - 1.8 - floor.y) < 0.18) {
+        const target = nearestTarget(match.design, point, level, view.people.map(p => p.seat ?? ''));
+        if (target) {
+          this.homeCommand = { id: view.id, use: { point, level, key: target.key } };
+          switch (target.kind) {
+            case 'window': action = view.openWindows.includes(target.key) ? '关窗' : '开窗'; break;
+            case 'lamp': action = view.lightsOn ? '关灯' : '开灯'; break;
+            case 'sofa': action = '坐到沙发上'; break;
+            case 'chair': action = '坐到扶手椅上'; break;
           }
-          this.residentGroup.setIndoorOverrides(map);
-        } else {
-          this.residentGroup.setIndoorOverrides(null);
         }
       }
 
@@ -1355,18 +1412,20 @@ export class CityRenderer {
         buildingId: match.building.id,
         label,
         inside: match.inside,
-        occupantCount: match.building.residentIds.length,
-        homeCount: homeIds.length,
+        occupantCount: view?.occupants ?? match.building.residentIds.length,
+        homeCount: view?.homeCount ?? 0,
+        action, balcony: floor.onBalcony,
+        hearsOutside: floor.onBalcony || (match.inside && !!view?.openWindows.length),
       };
-      const pKey = `${prompt.buildingId}:${prompt.inside ? 1 : 0}:${prompt.label}:${prompt.occupantCount}:${prompt.homeCount}`;
+      const pKey = JSON.stringify(prompt);
       if (pKey !== this.lastPromptKey) {
         this.lastPromptKey = pKey;
         this.walkHousePrompt = prompt;
         this.callbacks.onWalkHousePrompt?.(prompt);
       }
-    } else if (this.lastPromptKey !== '' || this.lastIndoorSyncKey !== '') {
+    } else if (this.lastPromptKey !== '') {
       this.lastPromptKey = '';
-      this.lastIndoorSyncKey = '';
+      this.controlKey = '';
       this.walkHousePrompt = null;
       this.residentGroup.setIndoorOverrides(null);
       this.callbacks.onWalkHousePrompt?.(null);
@@ -1483,6 +1542,7 @@ export class CityRenderer {
   public applyWorldGeometry(geo: WorldGeometrySnapshot): void {
     const prevWalkId = this.activeWalkHouseId;
     const prevDoor = this.activeWalkHouseDoor;
+    const oldDesign = this.geometry.buildings.find(b => b.id === prevWalkId)?.customDesign;
     const prevWasInside =
       this.viewMode === 'first_person_city' &&
       prevWalkId !== null &&
@@ -1522,10 +1582,15 @@ export class CityRenderer {
         const nextDoor = nextB && isWalkableHouse(nextB) ? getHouseDoorInfo(nextB) : null;
         const nextDesign = nextB && isWalkableHouse(nextB) ? getWalkableHouseDesign(nextB) : null;
         if (nextDoor && nextDesign && prevDoor && prevLocal) {
+          const designChanged = JSON.stringify(oldDesign) !== JSON.stringify(nextB?.customDesign);
           const moved =
             Math.hypot(nextDoor.centerX - prevDoor.centerX, nextDoor.centerZ - prevDoor.centerZ) > 0.05 ||
             Math.abs(nextDoor.yawRad - prevDoor.yawRad) > 0.01;
-          if (moved) {
+          if (designChanged) {
+            // A remodel can replace the reserved standing spot with a wall, or remove its floor.
+            this.cityWalkPhysics.teleport(nextDoor.insidePos.x, nextDoor.insidePos.z, HOUSE_LIMITS.floorSlabHeightM);
+            this.fpPos.set(nextDoor.insidePos.x, HOUSE_LIMITS.floorSlabHeightM + 1.62, nextDoor.insidePos.z);
+          } else if (moved) {
             const safeL = resolveSafeHouseLocalPoint(nextDesign, prevLocal.x, prevLocal.z, 0.3);
             const nextW = houseLocalToWorld(safeL.x, safeL.z, nextDoor.centerX, nextDoor.centerZ, nextDoor.yawRad);
             this.cityWalkPhysics.teleport(nextW.x, nextW.z, HOUSE_LIMITS.floorSlabHeightM);
@@ -1541,7 +1606,7 @@ export class CityRenderer {
           this.fpPos.y = 1.66;
         }
       }
-      this.lastIndoorSyncKey = '';
+      this.controlKey = '';
       this.updateWalkHouseProximity(0.016);
     }
   }
@@ -1837,6 +1902,7 @@ export class CityRenderer {
         let patioAddon: THREE.Group | undefined;
         if (effectiveDesign) {
           houseHandle = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
+          if (b.homeControls) houseHandle.applyControls(b.homeControls.lightsOn,b.homeControls.openWindows);
           root.add(houseHandle.group);
         } else if (b.defId === 'mixed_shophouse') {
           root.add(buildMixedShophouseMesh(b, isNightNow));
@@ -1885,6 +1951,7 @@ export class CityRenderer {
           const hh = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
           hh.group.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
           vis.root.add(hh.group);
+          if (b.homeControls) hh.applyControls(b.homeControls.lightsOn,b.homeControls.openWindows);
           vis.houseHandle = hh;
           vis.houseDesignKey = designKey;
         } else if (b.defId === 'mixed_shophouse' && commercialKey !== vis.commercialKey) {
@@ -2842,14 +2909,14 @@ export class CityRenderer {
       this.keys.add(e.code);
       if (e.code === 'Space' && this.viewMode !== 'city') {
         e.preventDefault();
-        if (this.viewMode === 'first_person_city') this.cityWalkPhysics.jump();
+        if (this.viewMode === 'first_person_city' && !this.homeView?.player) this.cityWalkPhysics.jump();
         else if (this.viewMode === 'cathedral_interior' && !this.cathSeated) this.cathedralScene?.physics.requestJump();
       }
       if (e.code === 'KeyE' && this.viewMode === 'cathedral_interior') {
         this.handleCathedralInteract();
       } else if (e.code === 'KeyE' && this.viewMode === 'first_person_city' && this.walkHousePrompt) {
         e.preventDefault();
-        this.toggleWalkHouse();
+        if (!e.repeat) this.useHomeAction();
       }
     }, { signal: sig });
 
@@ -2892,7 +2959,8 @@ export class CityRenderer {
     const dz = (-cosY * fwd - sinY * side) * speed;
 
     if (this.viewMode === 'first_person_city') {
-      const next = this.cityWalkPhysics.move(dx, dz, dt);
+      const sitting = !!this.homeView?.player;
+      const next = this.cityWalkPhysics.move(sitting ? 0 : dx, sitting ? 0 : dz, dt);
       this.fpPos.set(next.x, next.y, next.z);
       this.updateWalkHouseProximity(dt);
       // Detect proximity to placed Cathedral
@@ -2928,7 +2996,12 @@ export class CityRenderer {
       -Math.cos(this.fpYaw) * Math.cos(this.fpPitch),
     );
     this.camera.position.copy(this.fpPos);
-    this.camera.lookAt(this.fpPos.clone().add(lookDir));
+    const seat = this.homeView?.player, door = this.activeWalkHouseDoor;
+    if (seat && door) {
+      const p = houseLocalToWorld(seat.x,seat.z,door.centerX,door.centerZ,door.yawRad);
+      this.camera.position.set(p.x,this.fpPos.y - 0.5,p.z);
+    }
+    this.camera.lookAt(this.camera.position.clone().add(lookDir));
   }
 
   private loop = (nowMs: number): void => {

@@ -1,7 +1,16 @@
 import { ECONOMY_CONFIG } from '../content/buildings';
 import { CitySimulation } from '../simulation/cityEngine';
 import { getEffectiveVisualSeason } from '../simulation/seasonsAndCivic';
+import { HomeVisit, type HomeCommand } from '../simulation/homeVisit';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './protocol';
+
+let visit = new HomeVisit();
+let visiting = false;
+function syncHome(dt: number, command?: HomeCommand) {
+  const view = visit.update(sim.getState(), dt, command);
+  visiting = !!view;
+  post({ type: 'HOME_VIEW', view });
+}
 
 let sim = CitySimulation.createNew();
 let selectedBuildingId: number | null = null;
@@ -47,6 +56,7 @@ function sendHud() {
 }
 
 function sendRenderSync(reset = false) {
+  if (visiting && !sim.getState().speed) syncHome(0);
   const buf = sim.buildResidentSyncBuffer();
   const st = sim.getState();
   post(
@@ -65,6 +75,9 @@ function sendRenderSync(reset = false) {
 self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
   const msg = ev.data;
   switch (msg.type) {
+    case 'HOME_ACTION':
+      syncHome(0, msg.command);
+      break;
     case 'INIT':
       sim = CitySimulation.createNew(msg.cityName, msg.seed, msg.gameMode ?? 'life_economy');
       selectedBuildingId = null;
@@ -72,6 +85,8 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       compareIdA = null;
       compareIdB = null;
       lastTickMs = performance.now();
+      visit = new HomeVisit();
+      if (visiting) syncHome(0);
       lastGeoVersion = -1;
       sendGeometryIfChanged(true);
       sendHud();
@@ -88,6 +103,8 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       selectedBuildingId = null;
       selectedResidentId = null;
       lastTickMs = performance.now();
+      visit = new HomeVisit();
+      if (visiting) syncHome(0);
       lastGeoVersion = -1;
       sendGeometryIfChanged(true);
       sendHud();
@@ -343,6 +360,7 @@ setInterval(() => {
     sendRenderSync();
   }
 
+  if (visiting && speed) syncHome(dtMs / 1000);
   hudAccumMs += dtMs;
   if (hudAccumMs >= 260) {
     hudAccumMs = 0;

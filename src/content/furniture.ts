@@ -64,6 +64,7 @@ export type FurnitureDefId =
   | 'bed_single'
   | 'wardrobe'
   | 'nightstand'
+  | 'chair'
   | 'sofa'
   | 'coffee_table'
   | 'tv_stand'
@@ -124,6 +125,11 @@ export const FURNITURE_DEFS: Record<FurnitureDefId, FurnitureDef> = {
     id: 'nightstand', name: '床头柜台灯', category: 'bedroom',
     widthM: 0.5, depthM: 0.45, heightM: 0.65, cost: 30, comfortBonus: 2, beds: 0,
     walkable: false, wallMounted: false, primaryColor: '#b98d64', accentColor: '#f9e3a8',
+  },
+  chair: {
+    id: 'chair', name: '窗边扶手椅', category: 'living',
+    widthM: 0.78, depthM: 0.76, heightM: 0.88, cost: 55, comfortBonus: 3, beds: 0,
+    walkable: false, wallMounted: false, primaryColor: '#94b4ae', accentColor: '#efdbb8',
   },
   sofa: {
     id: 'sofa', name: '三人布艺沙发', category: 'living',

@@ -222,6 +222,7 @@ try {
   await holdKey(page, 'KeyW', 650);
   const onBalcony = await page.evaluate(() => window.__livingCity.getWalkState());
   console.log('On balcony pose:', onBalcony.pos);
+  if (!onBalcony.prompt?.balcony) throw new Error('Expected a balcony prompt outside the French door');
   if (onBalcony.pos.z <= balcWz + 0.15) {
     throw new Error(`Expected player to walk out onto balcony past Z=${balcWz.toFixed(2)}, got Z=${onBalcony.pos.z.toFixed(2)}`);
   }

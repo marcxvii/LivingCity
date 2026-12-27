@@ -93,11 +93,11 @@ export function FirstPersonHud() {
             {walkPrompt.inside && (
               <div className="lc-panel-sm flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[12px] font-medium text-[var(--lc-ink)]">
                 <Home size={13} className="text-[var(--lc-accent)]" />
-                {walkPrompt.occupantCount === 0
-                  ? `${walkPrompt.label} · 室内（空置）`
+                {walkPrompt.balcony ? '阳台' : walkPrompt.occupantCount === 0
+                  ? `${walkPrompt.label}`
                   : walkPrompt.homeCount > 0
-                    ? `${walkPrompt.label} · 家中有 ${walkPrompt.homeCount} 位住户休息中（共 ${walkPrompt.occupantCount} 人）`
-                    : `${walkPrompt.label} · ${walkPrompt.occupantCount} 位住户外出工作或休闲`}
+                    ? `${walkPrompt.label}，${walkPrompt.homeCount} 人在家`
+                    : `${walkPrompt.label}，住户都出门了`}
               </div>
             )}
             <button
@@ -106,7 +106,7 @@ export function FirstPersonHud() {
               className="lc-btn flex items-center gap-1.5 rounded-full bg-[var(--lc-accent)] px-5 py-2 text-[14px] font-bold text-white shadow-lg"
             >
               <DoorOpen size={16} />
-              {walkPrompt.inside ? `走出「${walkPrompt.label}」到街道 (E)` : `推门走进「${walkPrompt.label}」(E)`}
+              {walkPrompt.action ? walkPrompt.action + ' (E)' : walkPrompt.inside ? `走出「${walkPrompt.label}」到街道 (E)` : `推门走进「${walkPrompt.label}」(E)`}
             </button>
           </div>
         )}
@@ -141,8 +141,10 @@ export function FirstPersonHud() {
         <div className="lc-panel-sm rounded-full px-4 py-1 text-[13px] text-[var(--lc-ink-muted)]">
           {viewMode === 'cathedral_interior'
             ? '圣光大教堂 · WASD 行走 · 按住鼠标拖动环顾 · E 交互 · Space 跳跃 · Esc 退出'
+            : walkPrompt?.action === '起身'
+              ? '按住鼠标拖动环顾，按 E 起身，Esc 返回建设'
             : walkPrompt
-              ? '第一人称漫游 · WASD 行走 · 按住鼠标拖动环顾 · E 进出家门 · Space 跳跃 · Esc 返回建设'
+              ? '第一人称漫游 · WASD 行走 · 按住鼠标拖动环顾 · E 互动 · Space 跳跃 · Esc 返回建设'
               : '第一人称街道漫游 · WASD 行走 · 按住鼠标拖动环顾 · Space 跳跃 · Esc 返回建设'}
         </div>
       </div>

@@ -26,6 +26,7 @@ export interface WorldGeometrySnapshot {
 }
 
 export type WorkerInboundMessage =
+  | { type: 'HOME_ACTION'; command: import('../simulation/homeVisit').HomeCommand }
   | { type: 'INIT'; cityName: string; seed?: number; gameMode?: GameMode }
   | { type: 'LOAD_STATE'; state: CitySimState }
   | { type: 'SET_SPEED'; speed: SimSpeed }
@@ -62,6 +63,7 @@ export type WorkerInboundMessage =
   | { type: 'ADVANCE_HOURS_DEBUG'; hours: number };
 
 export type WorkerOutboundMessage =
+  | { type: 'HOME_VIEW'; view: import('../simulation/homeVisit').HomeView | null }
   | { type: 'HUD_SNAPSHOT'; hud: HudSnapshot }
   | { type: 'WORLD_GEOMETRY'; geometry: WorldGeometrySnapshot }
   | { type: 'RENDER_SYNC'; reset: boolean; residents: Float32Array; hour: number; day: number; visualSeason: SeasonId }

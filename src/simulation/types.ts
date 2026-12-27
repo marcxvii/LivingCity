@@ -138,6 +138,7 @@ export interface BuildingInstance {
   /** Optional arbitrary facing angle in degrees (0..359) for free-oriented placement. */
   yawDeg?: number;
   /** Optional player-editable exterior shell, roof, rooms & interior furniture. */
+  homeControls?: { lightsOn: boolean; openWindows: string[] };
   customDesign?: HouseDesign;
   /** Whether residents may spend personal savings to add furniture (`02-09`). Protected when `decorLocked` or `self_use`. */
   allowResidentDecor?: boolean;
