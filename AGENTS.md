@@ -1,15 +1,11 @@
-# Living City《万象之城》— Agent 项目指导规范
+# 《万象之城》开发接手指南
 
-开始任何设计、代码、美术或文档工作前，请先遵循本文档及核心指导文档：
+**先盖房，再让路适应房子。设计能复用，居民能入住，玩家能走回家。** 允许只建一栋房。室内装修是核心玩法，交通与市政默认自动处理，移动建筑引起的自动改路免费。
 
-- **最高纲领**：[docs/PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md)（产品定位、70/30 权重、参考作品、核心红线、第一阶段六个方向的目标）
-- **路线图与当前状态**：[docs/ROADMAP.md](docs/ROADMAP.md)（明确区分 `已达成 / 简化 / 待精修 / 延后`）
-- **产品设计**：[docs/PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md)
-- **技术架构**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **美术规范与精修差距**：[docs/ART_DIRECTION.md](docs/ART_DIRECTION.md)
-- **参考图库（美术/交互评审前查看）**：[docs/references/README.md](docs/references/README.md)（含图 1–8，严禁打入 `public/` 或发行包）
-- **资产许可证**：[docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md)（含 `choir_ave_maria.ogg` 的 **CC BY-SA 3.0** 署名义务）
-- **圣光大教堂迁移说明**：[docs/CATHEDRAL_MIGRATION_PLAN.md](docs/CATHEDRAL_MIGRATION_PLAN.md)
+1. 先读[现行总纲](docs/PROJECT_CHARTER.md)和[当前计划](docs/ROADMAP.md)。用户当前指令优先。收到“继续”时，按计划中最靠前的未完成工作推进，先核对代码和最近实测。
+2. 玩法看[设计](docs/PRODUCT_DESIGN.md)，代码看[架构](docs/ARCHITECTURE.md)。美术和交互评审前查看[美术规范](docs/ART_DIRECTION.md)及[参考图](docs/references/README.md)，参考图严禁进入 public 或发行包。
+3. 资产使用遵守[许可与署名](docs/ASSET_LICENSES.md)，包括 `choir_ave_maria.ogg` 的 CC BY-SA 3.0 要求。教堂遵循[迁移说明](docs/CATHEDRAL_MIGRATION_PLAN.md)。
+4. `docs/archive/` 是第一阶段历史材料。旧阶段编号、权重、装修限制和手动铺路要求不再指导新开发。运行中的旧功能仍须兼容。
 
 ## 1. 绝对红线
 1. **旧项目 `../embercity` 严格只读**：禁止修改、删除或覆盖其中任何文件；禁止重新设计圣光大教堂核心美术（以 `embercity` 原版 `ember_city_cathedral_v2.blend` 与 `ch1_13_cathedral_climax.png` 为验收标杆）。
@@ -29,12 +25,10 @@
 - **Blender**：本机位于 `D:\blender\blender.exe`（5.3.1）；脚本位于 `blender/scripts/`，注意批处理内使用 `if bpy.app.background:` 保护 `read_factory_settings`。
 - **Three.js 注意事项**：遍历 GLB 改色/改材质时必须用 `Set<THREE.Material>` 去重，避免共享材质被重复压暗；WebGPU 下线条必须使用 `LineBasicNodeMaterial`；退出圣光大教堂内景时务必调用 `dispose()` 释放纹理、几何、材质、Mixer、Audio 与 Rapier World。
 
-## 3. 阶段与进度维护
+## 3. 交付
 
-- 目前全部开发归属第一阶段。旧 Phase 1–6 为第一阶段内的六个方向。游戏内里程碑与项目阶段分开。第二阶段尚未启动，须由用户明确开启。
-- 每轮先看 [开发看板与计划](docs/ROADMAP.md)。以用户当前任务为先，保留既有任务编号，区分建议与已经开工的内容。
-- 完成开发后按 [维护说明](docs/PROGRESS_GUIDE.md) 更新受影响的任务、验证记录和看板。执行 `npm run docs:update` 同步首页，再用 `npm run docs:check` 检查。文档或维护类改动无游戏进展时不用调整估分。
-- 玩法、操作、架构、美术或资产许可变化时同步对应专题。保留真实试玩与自动化的区别，不因测试通过自动上调完成度。
+- 按范围验证。用隔离配置的本机外部 Chrome 后台运行，不抢焦点、不占用用户键鼠。变更存档或模拟时用副本验证旧城，禁止覆盖玩家存档。
+- 按[维护说明](docs/PROGRESS_GUIDE.md)同步任务、专题和[验证记录](docs/HISTORY.md)，运行 `npm run docs:update`、`npm run docs:check`、`git diff --check`。当前仅规划的功能不可写成已交付。
 
 ## 4. Git 与自动推送规范
 - **远端仓库**：`origin` → `https://github.com/marcxvii/LivingCity.git`（分支 `main`）。
