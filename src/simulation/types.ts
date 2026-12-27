@@ -9,7 +9,7 @@ import type {
 import type { MilestoneRequirement } from '../content/milestones';
 import type { RngState } from './rng';
 
-export type SimSpeed = 0 | 1 | 2 | 4;
+export type SimSpeed = 0 | 1 | 2 | 4 | 20;
 
 export type BusinessStatus = 'active' | 'no_road' | 'no_staff' | 'struggling' | 'suspended' | 'n_a';
 
@@ -184,6 +184,7 @@ export interface CitySimState {
   day: number;
   hour: number;
   totalHours: number;
+  pendingHours?: number; // Travel already simulated since the last economy tick.
   arrivalCooldownHours?: number;
   speed: SimSpeed;
   treasury: number;

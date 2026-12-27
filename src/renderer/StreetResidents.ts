@@ -81,7 +81,7 @@ export class StreetResidents extends THREE.Group {
     return index === undefined ? undefined : this.owners[index];
   }
 
-  sync(buf: Float32Array) {
+  sync(buf: Float32Array, reset = false) {
     const seen = new Set<number>();
     for (let o = 0; o + RESIDENT_SYNC_STRIDE <= buf.length; o += RESIDENT_SYNC_STRIDE) {
       const id = buf[o]!;
@@ -94,8 +94,10 @@ export class StreetResidents extends THREE.Group {
       };
       seen.add(id);
       const walker = this.walkers.get(id);
-      if (walker) Object.assign(walker, snapshot);
-      else this.walkers.set(id, {
+      if (walker) {
+        Object.assign(walker, snapshot);
+        if (reset) Object.assign(walker, { curX: targetX, curZ: targetZ, heading: targetHeading, stride: 0 });
+      } else this.walkers.set(id, {
         ...snapshot, curX: targetX, curZ: targetZ, heading: targetHeading,
         phase: id * 1.7, stride: 0,
       });

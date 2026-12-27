@@ -32,6 +32,6 @@ export type WorkerInboundMessage =
 export type WorkerOutboundMessage =
   | { type: 'HUD_SNAPSHOT'; hud: HudSnapshot }
   | { type: 'WORLD_GEOMETRY'; geometry: WorldGeometrySnapshot }
-  | { type: 'RENDER_SYNC'; residents: Float32Array; hour: number; day: number }
+  | { type: 'RENDER_SYNC'; reset: boolean; residents: Float32Array; hour: number; day: number }
   | { type: 'COMMAND_RESULT'; requestId: number; result: CommandResult }
   | { type: 'SAVE_READY'; slotId: string; state: CitySimState };

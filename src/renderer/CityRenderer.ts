@@ -1191,9 +1191,9 @@ export class CityRenderer {
     this.selectionRing.visible = true;
   }
 
-  public syncResidents(buf: Float32Array, hour: number): void {
+  public syncResidents(buf: Float32Array, hour: number, reset: boolean): void {
     this.simHour = hour;
-    this.residentGroup.sync(buf);
+    this.residentGroup.sync(buf, reset);
   }
 
   private getRoadLinePreviewCells(x0: number, z0: number, x1: number, z1: number) {

@@ -298,6 +298,6 @@ export const ECONOMY_CONFIG = {
   payrollHour: 18,
   dayHours: 24,
   simStepHours: 0.25,
-  realSecondsPerGameHourAt1x: 1.8,
+  realSecondsPerGameHourAt1x: 36,
   maxResidentsPhase1: 180,
 } as const;

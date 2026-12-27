@@ -7,9 +7,7 @@ let selectedBuildingId: number | null = null;
 let selectedResidentId: number | null = null;
 let lastGeoVersion = -1;
 let lastTickMs = performance.now();
-let simAccumHours = 0;
 let hudAccumMs = 0;
-let renderSyncAccumMs = 0;
 
 function post(msg: WorkerOutboundMessage, transfer?: Transferable[]) {
   if (transfer && transfer.length > 0) {
@@ -42,14 +40,15 @@ function sendHud() {
   });
 }
 
-function sendRenderSync() {
+function sendRenderSync(reset = false) {
   const buf = sim.buildResidentSyncBuffer();
   const st = sim.getState();
   post(
     {
       type: 'RENDER_SYNC',
       residents: buf,
-      hour: st.hour,
+      hour: sim.currentHour,
+      reset,
       day: st.day,
     },
     [buf.buffer],
@@ -63,24 +62,26 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       sim = CitySimulation.createNew(msg.cityName, msg.seed);
       selectedBuildingId = null;
       selectedResidentId = null;
-      simAccumHours = 0;
+      lastTickMs = performance.now();
       lastGeoVersion = -1;
       sendGeometryIfChanged(true);
       sendHud();
-      sendRenderSync();
+      sendRenderSync(true);
       break;
     case 'LOAD_STATE':
       sim = CitySimulation.fromState(msg.state);
       selectedBuildingId = null;
       selectedResidentId = null;
-      simAccumHours = 0;
+      lastTickMs = performance.now();
       lastGeoVersion = -1;
       sendGeometryIfChanged(true);
       sendHud();
-      sendRenderSync();
+      sendRenderSync(true);
       break;
     case 'SET_SPEED':
+      lastTickMs = performance.now();
       sim.setSpeed(msg.speed);
+      sendRenderSync(msg.speed === 0);
       sendHud();
       break;
     case 'SET_CITY_NAME':
@@ -146,7 +147,7 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       sim.advanceHours(msg.hours);
       sendGeometryIfChanged();
       sendHud();
-      sendRenderSync();
+      sendRenderSync(true);
       break;
   }
 };
@@ -160,19 +161,8 @@ setInterval(() => {
   const speed = sim.getState().speed;
   if (speed > 0) {
     const dtHours = (dtMs / 1000 / ECONOMY_CONFIG.realSecondsPerGameHourAt1x) * speed;
-    simAccumHours += dtHours;
-    let steps = 0;
-    while (simAccumHours >= ECONOMY_CONFIG.simStepHours && steps < 12) {
-      sim.step(ECONOMY_CONFIG.simStepHours);
-      simAccumHours -= ECONOMY_CONFIG.simStepHours;
-      steps++;
-    }
-    if (steps > 0) sendGeometryIfChanged();
-  }
-
-  renderSyncAccumMs += dtMs;
-  if (renderSyncAccumMs >= 120) {
-    renderSyncAccumMs = 0;
+    sim.advanceHours(dtHours);
+    sendGeometryIfChanged();
     sendRenderSync();
   }
 

@@ -19,11 +19,11 @@
 | `src/ui/` | `TopHud.tsx`、`BuildToolbar.tsx`、`InspectorDrawer.tsx`、`Modals.tsx`、`FirstPersonHud.tsx` | 只读快照并派发命令 |
 
 ## 2. 状态权威性与同步协议
-1. **唯一权威状态**：`src/simulation/` 在 Web Worker 中以固定步长 `simStepHours = 0.25` 游戏小时运行（`1×` 下 `1` 游戏日 = `43.2` 秒，支持暂停 / `1×` / `2×` / `4×`）。
+1. **唯一权威状态**：`src/simulation/` 在 Web Worker 中每 0.25 游戏小时处理作息与经济。居民按约 50 ms 间隔推进，存档字段 pendingHours 记录上次结算后已走过的游戏时间。1× 下每游戏小时 36 秒，一天 14 分 24 秒。支持暂停、1×、2×、4× 和 20×。
 2. **明确命令**：`INIT`、`PLACE_ROAD_LINE`、`PLACE_BUILDING`、`DEMOLISH`、`UNDO`、`SET_SPEED`、`SET_POLICY`、`LOAD_STATE`、`SELECT_*` 等；所有可变更冷却（如 `arrivalCooldownHours`）同步镜像到 `CitySimState`，保证存档/读档确定性零漂移。
 3. **高低频分离**：
    - `HUD_SNAPSHOT`：低频汇总指标、诊断、6 里程碑、政策、居民列表与选中实体详情。
-   - `RENDER_SYNC`：紧凑定长 `Float32Array`（`RESIDENT_SYNC_STRIDE = 10`：`id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag`）+ `sim.hour`（驱动昼夜光影）。
+   - `RENDER_SYNC`：紧凑定长 `Float32Array`（`RESIDENT_SYNC_STRIDE = 10`：`id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag`）+ `sim.currentHour`（驱动昼夜光影）。
    - 主渲染线程以原生帧率执行位置插值、河水波动、昼夜过渡、车辆巡航与镜头阻尼。
 4. **性能与阴影控制**：
    - 城市主太阳光采用 `2048×2048` 阴影贴图（`shadow.autoUpdate = false`，`bias = -0.0004`，`normalBias = 0.04`），仅在道路/建筑变动时触发更新。

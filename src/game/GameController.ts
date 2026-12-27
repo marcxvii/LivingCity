@@ -239,7 +239,7 @@ class GameController {
         this.renderer?.applyWorldGeometry(msg.geometry);
         break;
       case 'RENDER_SYNC':
-        this.renderer?.syncResidents(msg.residents, msg.hour);
+        this.renderer?.syncResidents(msg.residents, msg.hour, msg.reset);
         break;
       case 'HUD_SNAPSHOT': {
         const unlockedLen = msg.hud.milestone.unlockedIds.length;

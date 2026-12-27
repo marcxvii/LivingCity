@@ -609,11 +609,6 @@ export class CitySimulation {
       if (r) {
         r.workplaceId = null;
         r.income = 0;
-        if (r.activity === 'working' || r.activity === 'commuting_work') {
-          r.activity = 'home_rest';
-          r.targetBuildingId = r.homeBuildingId;
-          r.path = [];
-        }
         this.pushResidentEvent(r, `所在「${def.name}」已拆除，暂时失业`, 'warn');
       }
     }
@@ -629,6 +624,11 @@ export class CitySimulation {
       } else {
         this.removeResident(r.id, `住所「${def.name}」拆除且无替代房源，离开城市`, false);
       }
+    }
+
+    // Route displaced occupants from the old entrance before removing it.
+    for (const r of this.state.residents) {
+      if (r.targetBuildingId === b.id) this.headHome(r);
     }
 
     if (b.businessFund > 0) {
@@ -903,24 +903,35 @@ export class CitySimulation {
   }
 
   private assignPathToBuilding(r: Resident, target: BuildingInstance): void {
-    r.targetBuildingId = target.id;
     const curCell = worldToGrid(r.x, r.z);
-    const home = this.getBuildingById(r.homeBuildingId);
-    const startRoad = this.roadSet.has(cellKey(curCell.x, curCell.z))
-      ? curCell
-      : (home?.accessCell ?? curCell);
+    const key = cellKey(curCell.x, curCell.z);
+    const originId = this.cellToBuildingId.get(key) ?? r.targetBuildingId;
+    const origin = originId === null ? null : this.getBuildingById(originId);
+    r.targetBuildingId = target.id;
+    const startRoad = this.roadSet.has(key) ? curCell : (origin?.accessCell ?? curCell);
     const goalRoad = target.accessCell;
     const [tx, tz] = this.getBuildingWorldCenter(target);
 
     const pts: Array<{ x: number; z: number }> = [];
-    if (goalRoad && this.roadSet.has(cellKey(startRoad.x, startRoad.z))) {
+    if ((origin !== target || this.roadSet.has(key)) && goalRoad && this.roadSet.has(cellKey(startRoad.x, startRoad.z))) {
       const cellPath = this.pathCache.findPath(this.roadSet, startRoad, goalRoad);
       if (cellPath && cellPath.length > 0) {
+        // Keep to the departure side of the street. Intersect the two
+        // offset sidewalks at bends instead of cutting through the road.
+        const first = cellPath[0]!;
+        const next = cellPath[1] ?? first;
+        const [fx, fz] = gridToWorldCenter(first.x, first.z);
+        const side = Math.sign((r.z - fz) * (next.x - first.x) - (r.x - fx) * (next.z - first.z)) || 1;
+        const offset = side * (3 + (r.id % 4) * 0.04);
         for (let i = 0; i < cellPath.length; i++) {
           const cp = cellPath[i]!;
+          const prev = cellPath[i - 1] ?? cp;
+          const after = cellPath[i + 1] ?? cp;
           const [wx, wz] = gridToWorldCenter(cp.x, cp.z);
-          const sideOffset = ((r.id % 5) - 2) * 0.55;
-          pts.push({ x: wx + sideOffset, z: wz + sideOffset * 0.8 });
+          pts.push({
+            x: wx - Math.sign(after.z - prev.z) * offset,
+            z: wz + Math.sign(after.x - prev.x) * offset,
+          });
         }
       }
     }
@@ -929,8 +940,8 @@ export class CitySimulation {
     r.pathIndex = 0;
   }
 
-  private advanceResidentMovement(r: Resident, dtHours: number): boolean {
-    if (r.pathIndex >= r.path.length) return true;
+  private advanceResidentMovement(r: Resident, dtHours: number): void {
+    if (r.pathIndex >= r.path.length) return;
     const speedMult = this.computeTransitMultiplier(r.x, r.z);
     let remaining = r.moveSpeed * speedMult * dtHours;
     while (remaining > 0 && r.pathIndex < r.path.length) {
@@ -938,7 +949,7 @@ export class CitySimulation {
       const dx = wp.x - r.x;
       const dz = wp.z - r.z;
       const d = Math.hypot(dx, dz);
-      if (d <= remaining || d < 0.25) {
+      if (d <= remaining) {
         r.x = wp.x;
         r.z = wp.z;
         remaining -= d;
@@ -949,20 +960,32 @@ export class CitySimulation {
         remaining = 0;
       }
     }
-    return r.pathIndex >= r.path.length;
   }
 
+  get currentHour(): number {
+    return this.state.hour + (this.state.pendingHours ?? 0);
+  }
+
+  // Travel follows elapsed time. Decisions, payroll and RNG keep their fixed cadence.
   advanceHours(totalHours: number): void {
     const step = ECONOMY_CONFIG.simStepHours;
     let left = totalHours;
-    while (left > 1e-6) {
-      const dt = Math.min(step, left);
-      this.step(dt);
+    while (left > 1e-12) {
+      const pending = this.state.pendingHours ?? 0;
+      const dt = Math.min(step - pending, left);
+      for (const r of this.state.residents) {
+        if (r.activity.startsWith('commuting_')) this.advanceResidentMovement(r, dt);
+      }
       left -= dt;
+      this.state.pendingHours = pending + dt;
+      if (this.state.pendingHours >= step - 1e-12) {
+        this.state.pendingHours = 0;
+        this.tickEconomy(step);
+      }
     }
   }
 
-  step(dtHours: number = ECONOMY_CONFIG.simStepHours): void {
+  private tickEconomy(dtHours: number): void {
     const prevHour = this.state.hour;
     this.state.hour += dtHours;
     this.state.totalHours += dtHours;
@@ -1115,7 +1138,7 @@ export class CitySimulation {
       r.health = clamp(r.health - (ageWear + hungerWear) * dtHours * 0.45, 0, 100);
 
       if (r.activity === 'commuting_work') {
-        if (this.advanceResidentMovement(r, dtHours)) {
+        if (r.pathIndex >= r.path.length) {
           r.activity = 'working';
           r.activityTimerHours = 1;
         }
@@ -1126,9 +1149,7 @@ export class CitySimulation {
       if (r.activity === 'working') {
         const wp = r.workplaceId !== null ? this.getBuildingById(r.workplaceId) : null;
         if (!wp || !wp.roadConnected || wp.businessStatus === 'suspended' || !isWorkWindow) {
-          r.activity = 'commuting_home';
-          const home = this.getBuildingById(r.homeBuildingId);
-          if (home) this.assignPathToBuilding(r, home);
+          this.headHome(r);
         } else {
           r.workHoursToday += dtHours;
           const wd = BUILDING_DEFS[wp.defId];
@@ -1146,7 +1167,7 @@ export class CitySimulation {
       }
 
       if (r.activity === 'commuting_shop') {
-        if (this.advanceResidentMovement(r, dtHours)) this.completeShopVisit(r);
+        if (r.pathIndex >= r.path.length) this.completeShopVisit(r);
         this.updateResidentHappiness(r, dtHours);
         continue;
       }
@@ -1166,7 +1187,7 @@ export class CitySimulation {
       }
 
       if (r.activity === 'commuting_leisure') {
-        if (this.advanceResidentMovement(r, dtHours)) {
+        if (r.pathIndex >= r.path.length) {
           r.activity = 'leisure';
           r.activityTimerHours = randRange(this.state.rng, 1.3, 2.4);
           this.trySocializeAtBuilding(r);
@@ -1201,7 +1222,7 @@ export class CitySimulation {
       }
 
       if (r.activity === 'commuting_home') {
-        if (this.advanceResidentMovement(r, dtHours)) {
+        if (r.pathIndex >= r.path.length) {
           r.activity = 'home_rest';
           r.activityTimerHours = randRange(this.state.rng, 0.8, 1.8);
         }
@@ -1378,17 +1399,22 @@ export class CitySimulation {
     return best;
   }
 
+  private headHome(r: Resident): void {
+    const home = this.getBuildingById(r.homeBuildingId);
+    if (!home) return;
+    r.activity = 'commuting_home';
+    this.assignPathToBuilding(r, home);
+  }
+
   private completeShopVisit(r: Resident): void {
     const shop = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
     if (!shop || !shop.roadConnected || shop.businessStatus === 'suspended' || shop.workerIds.length === 0) {
-      r.activity = 'home_rest';
-      r.activityTimerHours = 0.8;
+      this.headHome(r);
       return;
     }
     const sd = BUILDING_DEFS[shop.defId];
     if (r.wealth < sd.itemPrice) {
-      r.activity = 'home_rest';
-      r.activityTimerHours = 0.8;
+      this.headHome(r);
       return;
     }
 
@@ -2011,7 +2037,7 @@ export class CitySimulation {
     return {
       cityName: this.state.cityName,
       day: this.state.day,
-      hour: this.state.hour,
+      hour: this.currentHour,
       speed: this.state.speed,
       treasury: round2(this.state.treasury),
       estimatedDailyNet,

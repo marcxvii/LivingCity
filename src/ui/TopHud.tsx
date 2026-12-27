@@ -53,6 +53,7 @@ export function TopHud() {
     { s: 1, label: '1×', icon: <Play size={14} /> },
     { s: 2, label: '2×', icon: <FastForward size={14} /> },
     { s: 4, label: '4×', icon: <span className="text-[13px] font-semibold">4×</span> },
+    { s: 20, label: '20× 快进', icon: <span className="text-[13px] font-semibold">20×</span> },
   ];
 
   const metCount = hud.milestone.requirements.filter((r) => r.met).length;
