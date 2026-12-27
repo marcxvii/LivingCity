@@ -41,6 +41,10 @@ export type WorkerInboundMessage =
   | { type: 'SET_BUILDING_ENTREPRENEUR_TOGGLE'; requestId: number; buildingId: number; allowed: boolean }
   | { type: 'RECRUIT_ENTREPRENEUR'; requestId: number; buildingId: number }
   | { type: 'PLAYER_INJECT_SHOP_CAPITAL'; requestId: number; buildingId: number; amount?: number }
+  | { type: 'TOGGLE_PIN_FAMILY'; requestId: number; familyId: number }
+  | { type: 'TOGGLE_PIN_RESIDENT'; requestId: number; residentId: number }
+  | { type: 'SET_BUILDING_DECOR_LOCK'; requestId: number; buildingId: number; locked: boolean }
+  | { type: 'SET_BUILDING_PRESERVED'; requestId: number; buildingId: number; preserved: boolean }
   | { type: 'ACQUIRE_PROPERTY'; requestId: number; buildingId: number }
   | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }

@@ -102,6 +102,10 @@ interface GameUiState {
   showPropertyModal: boolean;
   propertyModalTab: 'compare' | 'ledger';
   compareIds: [number | null, number | null];
+  showMemoryAlbum: boolean;
+  memoryAlbumTab: 'families' | 'twins' | 'chronicle';
+  memoryFocusFamilyId: number | null;
+  memoryTwinIds: [number | null, number | null];
   showSettings: boolean;
   showSaves: boolean;
   showPerfHud: boolean;
@@ -144,6 +148,10 @@ interface GameUiState {
   setPropertyModalTab: (tab: 'compare' | 'ledger') => void;
   setCompareIds: (ids: [number | null, number | null]) => void;
   addCompareBuilding: (id: number) => void;
+  setShowMemoryAlbum: (v: boolean, tab?: 'families' | 'twins' | 'chronicle', focusFamilyId?: number | null) => void;
+  setMemoryAlbumTab: (tab: 'families' | 'twins' | 'chronicle') => void;
+  setMemoryTwinIds: (ids: [number | null, number | null]) => void;
+  openTwinComparisonFor: (buildingId: number) => void;
   setShowSettings: (v: boolean) => void;
   setShowSaves: (v: boolean) => void;
   setShowPerfHud: (v: boolean) => void;
@@ -189,6 +197,10 @@ export const useGameStore = create<GameUiState>((set) => ({
   showPropertyModal: false,
   propertyModalTab: 'compare',
   compareIds: [null, null],
+  showMemoryAlbum: false,
+  memoryAlbumTab: 'families',
+  memoryFocusFamilyId: null,
+  memoryTwinIds: [null, null],
   showSettings: false,
   showSaves: false,
   showPerfHud: true,
@@ -280,6 +292,27 @@ export const useGameStore = create<GameUiState>((set) => ({
       if (a === null) return { compareIds: [id, b], showPropertyModal: true, propertyModalTab: 'compare' };
       if (b === null) return { compareIds: [a, id], showPropertyModal: true, propertyModalTab: 'compare' };
       return { compareIds: [b, id], showPropertyModal: true, propertyModalTab: 'compare' };
+    }),
+  setShowMemoryAlbum: (showMemoryAlbum, tab, focusFamilyId) =>
+    set((s) => ({
+      showMemoryAlbum,
+      memoryAlbumTab: tab ?? s.memoryAlbumTab,
+      memoryFocusFamilyId: focusFamilyId !== undefined ? focusFamilyId : s.memoryFocusFamilyId,
+    })),
+  setMemoryAlbumTab: (memoryAlbumTab) => set({ memoryAlbumTab }),
+  setMemoryTwinIds: (memoryTwinIds) => set({ memoryTwinIds }),
+  openTwinComparisonFor: (buildingId) =>
+    set((s) => {
+      const pairs = s.hud?.blueprintTwinPairs ?? [];
+      const hit = pairs.find((p) => p.buildingIds.includes(buildingId));
+      const ids: [number | null, number | null] = hit
+        ? [hit.buildingIds[0] ?? null, hit.buildingIds[1] ?? null]
+        : [buildingId, s.memoryTwinIds[0] === buildingId ? s.memoryTwinIds[1] : s.memoryTwinIds[0]];
+      return {
+        showMemoryAlbum: true,
+        memoryAlbumTab: 'twins',
+        memoryTwinIds: ids,
+      };
     }),
   setShowSettings: (showSettings) => set({ showSettings }),
   setShowSaves: (showSaves) => set({ showSaves }),

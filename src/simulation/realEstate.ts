@@ -188,11 +188,11 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
   commerceBonus = Math.min(60, commerceBonus);
   const locationBonus = schoolBonus + healthBonus + quietBonus + commerceBonus;
 
-  // 5. Building age adjustment (slight depreciation, offset by high comfort/renovation)
+  // 5. Building age adjustment (slight depreciation, offset by high comfort/renovation or heritage preservation)
   const ageDays = Math.max(0, ctx.day - b.builtDay);
   const rawDep = Math.min(48, Math.floor(ageDays / 6) * 6);
   const maintenanceShield = comfortScore >= 82 ? 0.5 : 1.0;
-  const ageAdjustment = -Math.round(rawDep * maintenanceShield);
+  const ageAdjustment = b.isPreserved ? 45 : -Math.round(rawDep * maintenanceShield);
 
   // 6. Supply / demand adjustment based on citywide occupancy ratio
   const occRatio = ctx.totalHousingCapacity > 0 ? ctx.totalPopulation / ctx.totalHousingCapacity : 0.6;
@@ -214,7 +214,7 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
     { key: 'health', label: '医疗可达性', value: healthBonus },
     { key: 'quiet', label: '安静与景观环境', value: quietBonus },
     { key: 'commerce', label: '商业便利度', value: commerceBonus },
-    { key: 'age', label: `房龄折旧 (${ageDays}天)`, value: ageAdjustment },
+    { key: 'age', label: b.isPreserved ? `历史保留老建筑 (${ageDays}天)` : `房龄折旧 (${ageDays}天)`, value: ageAdjustment },
     { key: 'demand', label: `供需修正 (入住率${Math.round(occRatio * 100)}%)`, value: supplyDemandAdjustment },
   ];
 

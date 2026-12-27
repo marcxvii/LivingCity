@@ -11,6 +11,7 @@ import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
 import type { RoadStyleId } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
 import type { CommercialDesign } from '../content/commercial';
+import type { FurnitureDefId } from '../content/furniture';
 import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
@@ -135,6 +136,20 @@ export interface BuildingInstance {
   yawDeg?: number;
   /** Optional player-editable exterior shell, roof, rooms & interior furniture. */
   customDesign?: HouseDesign;
+  /** Whether residents may spend personal savings to add furniture (`02-09`). Protected when `decorLocked` or `self_use`. */
+  allowResidentDecor?: boolean;
+  /** Player lock protecting hand-crafted interior design from autonomous resident purchases (`02-09`). */
+  decorLocked?: boolean;
+  /** Heritage preservation flag protecting old buildings from accidental demolition (`02-09`). */
+  isPreserved?: boolean;
+  /** Day the building was marked as preserved, if any. */
+  preservedDay?: number;
+  /** Count of furniture pieces residents bought themselves inside this house. */
+  residentDecorCount?: number;
+  /** Per-building chronicle of moves, births, upgrades, resident decor, and shop milestones. */
+  houseHistory?: BuildingHistoryEntry[];
+  /** Previous families who lived here and moved on or passed away. */
+  formerFamilies?: FormerFamilyRecord[];
   /** Optional customizable storefront theme, sign, awning & outdoor seating (`02-08`). */
   commercialDesign?: CommercialDesign;
   /** Pure provenance metadata when placed from the commercial blueprint library. */
@@ -244,6 +259,146 @@ export interface Resident {
   events: ResidentEvent[];
 }
 
+export type FamilyWishKind =
+  | 'kids_room'
+  | 'study_corner'
+  | 'dining_warmth'
+  | 'art_decor'
+  | 'cozy_living'
+  | 'marriage'
+  | 'education'
+  | 'start_business'
+  | 'retirement'
+  | 'content';
+
+export interface HouseholdWish {
+  kind: FamilyWishKind;
+  title: string;
+  detail: string;
+  desiredFurniture?: FurnitureDefId;
+  estimatedCost?: number;
+  canAfford: boolean;
+}
+
+export type BuildingHistoryKind =
+  | 'built'
+  | 'move_in'
+  | 'move_out'
+  | 'decor_resident'
+  | 'decor_player'
+  | 'birth'
+  | 'marriage'
+  | 'passing'
+  | 'upgrade'
+  | 'sale'
+  | 'moved'
+  | 'preserve'
+  | 'shop_open'
+  | 'shop_inherit';
+
+export interface BuildingHistoryEntry {
+  id: number;
+  day: number;
+  hour: number;
+  kind: BuildingHistoryKind;
+  summary: string;
+  actorName?: string;
+  cost?: number;
+  furnitureDefId?: FurnitureDefId;
+}
+
+export interface FormerFamilyRecord {
+  familyId: number;
+  familyName: string;
+  fromDay: number;
+  toDay: number;
+  note: string;
+}
+
+export type CityChronicleCategory = 'family' | 'home' | 'shop' | 'city';
+
+export interface CityChronicleEntry {
+  id: number;
+  day: number;
+  hour: number;
+  category: CityChronicleCategory;
+  title: string;
+  detail: string;
+  buildingId?: number;
+  familyId?: number;
+  residentId?: number;
+}
+
+export interface FamilyMemberNode {
+  id: number;
+  name: string;
+  gender: 'male' | 'female';
+  age: number;
+  lifeStage: LifeStage;
+  personality: PersonalityId;
+  education: EducationLevel;
+  spouseId: number | null;
+  parentIds: number[];
+  childrenIds: number[];
+  homeBuildingId: number;
+  workplaceId: number | null;
+  wealth: number;
+  happiness: number;
+  aspiration: string;
+  generation: number;
+  pinned: boolean;
+}
+
+export interface FamilySummary {
+  familyId: number;
+  familyName: string;
+  memberCount: number;
+  generations: number;
+  totalWealth: number;
+  avgHappiness: number;
+  homeBuildingId: number | null;
+  homeLabel: string;
+  sourceBlueprintName?: string;
+  isPreservedHome: boolean;
+  ownedShops: Array<{ id: number; label: string }>;
+  foundedShops: Array<{ id: number; label: string }>;
+  wish: HouseholdWish | null;
+  residentDecorItems: Array<{ name: string; addedBy: string; day: number }>;
+  members: FamilyMemberNode[];
+  recentMemories: BuildingHistoryEntry[];
+  pinned: boolean;
+}
+
+export interface BlueprintTwinComparisonSide {
+  buildingId: number;
+  label: string;
+  defId: BuildingDefId;
+  sourceBlueprintId?: string;
+  sourceBlueprintName?: string;
+  gx: number;
+  gz: number;
+  builtDay: number;
+  isPreserved: boolean;
+  decorLocked: boolean;
+  allowResidentDecor: boolean;
+  familyId: number | null;
+  familyName: string;
+  occupants: Array<{ id: number; name: string; age: number; lifeStage: LifeStage; personality: PersonalityId; wealth: number }>;
+  wish: HouseholdWish | null;
+  bedCapacity: number;
+  comfortScore: number;
+  originalFurnitureCount: number;
+  residentAddedFurniture: Array<{ id: string; name: string; addedBy: string; day: number; note?: string }>;
+  formerFamilies: FormerFamilyRecord[];
+  history: BuildingHistoryEntry[];
+}
+
+export interface BlueprintTwinPair {
+  key: string;
+  blueprintName: string;
+  buildingIds: number[];
+}
+
 export interface CityEventLog {
   id: number;
   day: number;
@@ -343,6 +498,12 @@ export interface CitySimState {
   roadStyles?: Record<number, RoadStyleId>;
   /** Global toggle allowing eligible residents to autonomously invest savings into shops (`02-08`). */
   entrepreneurshipEnabled?: boolean;
+  /** Bookmarked families and residents for the Memory Album (`02-09`). */
+  pinnedFamilyIds?: number[];
+  pinnedResidentIds?: number[];
+  /** Persistent city-wide chronicle of multi-generation milestones (`02-09`). */
+  cityChronicle?: CityChronicleEntry[];
+  nextMemoryId?: number;
   buildings: BuildingInstance[];
   residents: Resident[];
   activePolicies: PolicyId[];
@@ -488,6 +649,14 @@ export interface HudSnapshot {
   selectedBuildingOwnerName: string | null;
   selectedBusinessOwnerName: string | null;
   businessSummaries: BusinessSummary[];
+  /** Multi-generation family summaries, blueprint twins, and chronicle (`02-09`). */
+  familySummaries: FamilySummary[];
+  blueprintTwinPairs: BlueprintTwinPair[];
+  twinHouseSummaries: BlueprintTwinComparisonSide[];
+  cityChronicle: CityChronicleEntry[];
+  pinnedFamilyIds: number[];
+  pinnedResidentIds: number[];
+  selectedBuildingWish: HouseholdWish | null;
   comparePair?: { a: PropertyCompareEntry | null; b: PropertyCompareEntry | null };
   selectedResident: Resident | null;
   selectedResidentHomeName: string | null;

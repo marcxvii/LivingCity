@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Store, Tag, UserPlus, X } from 'lucide-react';
+import { ArrowLeftRight, BookHeart, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Lock, Move, PencilRuler, ShieldCheck, Sparkles, Star, Store, Tag, Unlock, UserPlus, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { isCommercialCustomizable } from '../content/commercial';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
@@ -51,6 +51,8 @@ export function InspectorDrawer() {
   const followId = useGameStore((s) => s.followResidentId);
   const activeCategory = useGameStore((s) => s.activeCategory);
   const addCompareBuilding = useGameStore((s) => s.addCompareBuilding);
+  const openTwinComparisonFor = useGameStore((s) => s.openTwinComparisonFor);
+  const setShowMemoryAlbum = useGameStore((s) => s.setShowMemoryAlbum);
   const [bpOpen, setBpOpen] = useState(false);
   const [bpName, setBpName] = useState('');
   const [rentInput, setRentInput] = useState('');
@@ -97,6 +99,12 @@ export function InspectorDrawer() {
               </button>
             </div>
 
+            {b.isPreserved && (
+              <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-[var(--lc-amber-soft)] px-2.5 py-0.5 text-[12px] font-bold text-[#8a5210]">
+                <ShieldCheck size={12} />
+                历史保留老建筑（防误拆保护中）
+              </div>
+            )}
             {b.sourceBlueprintName && (
               <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]">
                 <BookMarked size={12} />
@@ -560,6 +568,88 @@ export function InspectorDrawer() {
               );
             })()}
 
+            {/* Family wishes, resident furniture provenance & heritage preservation (`02-09`) */}
+            {BUILDING_DEFS[b.defId].housingCapacity > 0 && (() => {
+              const wish = hud.selectedBuildingWish;
+              const addedItems = b.customDesign?.furniture.filter((f) => f.addedByResidentId !== undefined) ?? [];
+              const decorLocked = Boolean(b.decorLocked || b.allowResidentDecor === false);
+              const isPreserved = Boolean(b.isPreserved);
+              return (
+                <div className="mt-3 space-y-2 border-t border-[var(--lc-border)] pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1 text-[13px] font-bold">
+                      <BookHeart size={14} className="text-[var(--lc-amber)]" />
+                      家庭愿望与老宅记忆
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openTwinComparisonFor(b.id)}
+                      className="lc-btn text-[12px] font-semibold text-[var(--lc-accent)] hover:underline"
+                    >
+                      同图对比
+                    </button>
+                  </div>
+
+                  {wish && (
+                    <div className="rounded-xl bg-[var(--lc-accent-soft)] px-2.5 py-1.5 text-[12px]">
+                      <div className="font-bold text-[var(--lc-accent)]">{wish.title}</div>
+                      <div className="mt-0.5 text-[var(--lc-ink-muted)] leading-snug">{wish.detail}</div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => gameController.setBuildingDecorLock(b.id, !decorLocked)}
+                      className={`lc-btn flex items-center justify-center gap-1 rounded-xl border py-1.5 text-[12px] font-semibold ${
+                        decorLocked
+                          ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                          : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink-muted)]'
+                      }`}
+                    >
+                      {decorLocked ? <Lock size={12} /> : <Unlock size={12} />}
+                      {decorLocked ? '已护手工装修' : '住户可添家具'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => gameController.setBuildingPreserved(b.id, !isPreserved)}
+                      className={`lc-btn flex items-center justify-center gap-1 rounded-xl border py-1.5 text-[12px] font-semibold ${
+                        isPreserved
+                          ? 'border-[var(--lc-amber)] bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                          : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink-muted)]'
+                      }`}
+                    >
+                      <ShieldCheck size={12} />
+                      {isPreserved ? '历史保留中' : '保留老建筑'}
+                    </button>
+                  </div>
+
+                  {addedItems.length > 0 && (
+                    <div className="rounded-lg bg-[#fdf6e7] px-2.5 py-1.5 text-[11px] text-[#7c4d14]">
+                      住户亲手添置 {addedItems.length} 件家具：{addedItems.map((it) => `${it.addedByResidentName ?? '住户'}·D${it.addedDay ?? b.builtDay}`).join('、')}
+                    </div>
+                  )}
+
+                  {(b.formerFamilies?.length ?? 0) > 0 && (
+                    <div className="text-[11px] text-[var(--lc-ink-muted)]">
+                      曾居家族：{b.formerFamilies!.slice(0, 3).map((f) => `${f.familyName}(D${f.fromDay}-D${f.toDay})`).join('、')}
+                    </div>
+                  )}
+
+                  {(b.houseHistory?.length ?? 0) > 0 && (
+                    <div className="space-y-1 text-[11px] text-[var(--lc-ink-muted)]">
+                      {b.houseHistory!.slice(0, 4).map((ev) => (
+                        <div key={ev.id} className="border-l-2 border-[var(--lc-amber)] pl-2 leading-snug">
+                          <span className="tabular-nums font-semibold">D{ev.day} </span>
+                          <span>{ev.summary}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {hud.selectedBuildingPeople.length > 0 && (
               <div className="mt-3.5 border-t border-[var(--lc-border)] pt-3">
                 <div className="text-[14px] font-bold">关联居民（点击查看与跟随）</div>
@@ -612,6 +702,29 @@ export function InspectorDrawer() {
               <Eye size={15} />
               {following ? '取消镜头跟随' : '镜头跟随居民'}
             </button>
+
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => gameController.togglePinResident(r.id)}
+                className={`lc-btn flex items-center justify-center gap-1 rounded-xl border py-1 text-[12px] font-semibold ${
+                  hud.pinnedResidentIds.includes(r.id)
+                    ? 'border-[var(--lc-amber)] bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                    : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                <Star size={12} fill={hud.pinnedResidentIds.includes(r.id) ? 'currentColor' : 'none'} />
+                {hud.pinnedResidentIds.includes(r.id) ? '已收藏居民' : '收藏居民'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMemoryAlbum(true, 'families', r.familyId)}
+                className="lc-btn flex items-center justify-center gap-1 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] py-1 text-[12px] font-semibold text-[var(--lc-accent)] hover:border-[var(--lc-accent)]"
+              >
+                <BookHeart size={12} />
+                所属家谱
+              </button>
+            </div>
 
             <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-[var(--lc-surface-soft)] px-2.5 py-1.5 text-[13px]">
               <Sparkles size={14} className="text-[var(--lc-amber)] shrink-0" />

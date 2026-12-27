@@ -212,6 +212,12 @@ class GameController {
       recruitEntrepreneurForShop: (buildingId: number) => this.recruitEntrepreneurForShop(buildingId),
       playerInjectShopCapital: (buildingId: number, amount?: number) =>
         this.playerInjectShopCapital(buildingId, amount),
+      togglePinFamily: (familyId: number) => this.togglePinFamily(familyId),
+      togglePinResident: (residentId: number) => this.togglePinResident(residentId),
+      setBuildingDecorLock: (buildingId: number, locked: boolean) => this.setBuildingDecorLock(buildingId, locked),
+      setBuildingPreserved: (buildingId: number, preserved: boolean) => this.setBuildingPreserved(buildingId, preserved),
+      openMemoryAlbum: (tab?: 'families' | 'twins' | 'chronicle', familyId?: number | null) =>
+        useGameStore.getState().setShowMemoryAlbum(true, tab, familyId),
       getSeatedCustomerCount: () => this.renderer?.getSeatedCustomerCount() ?? 0,
       saveBlueprintFromBuilding: (buildingId: number, name: string) => this.saveBlueprintFromBuilding(buildingId, name),
       duplicateBlueprint: (id: string, newName?: string) => this.duplicateBlueprint(id, newName),
@@ -383,6 +389,11 @@ class GameController {
     }
     if (e.code === 'KeyK') {
       store.setShowBlueprints(!store.showBlueprints);
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyJ') {
+      store.setShowMemoryAlbum(!store.showMemoryAlbum);
       this.audio.playClick();
       return;
     }
@@ -772,6 +783,30 @@ class GameController {
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'property' });
     this.post({ type: 'PLAYER_INJECT_SHOP_CAPITAL', requestId: reqId, buildingId, amount });
+  }
+
+  togglePinFamily(familyId: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'TOGGLE_PIN_FAMILY', requestId: reqId, familyId });
+  }
+
+  togglePinResident(residentId: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'TOGGLE_PIN_RESIDENT', requestId: reqId, residentId });
+  }
+
+  setBuildingDecorLock(buildingId: number, locked: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'SET_BUILDING_DECOR_LOCK', requestId: reqId, buildingId, locked });
+  }
+
+  setBuildingPreserved(buildingId: number, preserved: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'SET_BUILDING_PRESERVED', requestId: reqId, buildingId, preserved });
   }
 
   async saveBlueprintFromDesign(params: {

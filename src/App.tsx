@@ -7,6 +7,7 @@ import { CommercialEditorModal } from './ui/CommercialEditorModal';
 import { FirstPersonHud } from './ui/FirstPersonHud';
 import { HouseEditorModal } from './ui/HouseEditorModal';
 import { InspectorDrawer } from './ui/InspectorDrawer';
+import { MemoryAlbumModal } from './ui/MemoryAlbumModal';
 import { SavesModal, SettingsModal } from './ui/Modals';
 import { PropertyLedgerModal } from './ui/PropertyLedgerModal';
 import { TopHud } from './ui/TopHud';
@@ -113,6 +114,7 @@ export default function App() {
           <BlueprintLibraryModal />
           <CommercialEditorModal />
           <PropertyLedgerModal />
+          <MemoryAlbumModal />
         </>
       )}
 

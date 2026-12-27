@@ -128,6 +128,7 @@ interface BuildingVisual {
   spawnProgress: number;
   alertSprite?: THREE.Mesh;
   upgradeCrown?: THREE.Mesh;
+  heritagePlaque?: THREE.Group;
   houseHandle?: BuiltHouseHandle;
   houseDesignKey?: string;
   patioAddon?: THREE.Group;
@@ -1806,6 +1807,37 @@ export class CityRenderer {
         jewel.position.set(0, b.defId === 'house_detached' ? 7.8 : b.defId === 'house_townhouse' ? 10.5 : 18.5, 0);
         vis.root.add(jewel);
         vis.upgradeCrown = jewel;
+      }
+
+      // Heritage preservation plaque & warm lantern post for protected old buildings (`02-09`)
+      if (b.isPreserved && !vis.heritagePlaque) {
+        const plaqueGroup = new THREE.Group();
+        const stoneMat = new THREE.MeshStandardNodeMaterial({ color: '#ddd2bd', roughness: 0.85 });
+        const brassMat = new THREE.MeshStandardNodeMaterial({ color: '#d4a34a', roughness: 0.35, metalness: 0.72, emissive: '#9b6e22', emissiveIntensity: 0.22 });
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.92, 0.28), stoneMat);
+        base.position.set(0, 0.46, 0);
+        base.castShadow = true;
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.32, 0.08), brassMat);
+        plate.position.set(0, 0.62, 0.14);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.12, 0.4), stoneMat);
+        cap.position.set(0, 0.98, 0);
+        const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), brassMat);
+        emblem.position.set(0, 1.32, 0);
+        plaqueGroup.add(base, plate, cap, emblem);
+        const defP = BUILDING_DEFS[b.defId];
+        plaqueGroup.position.set(defP.width * 3.1, 0, defP.depth * 3.3);
+        vis.root.add(plaqueGroup);
+        vis.heritagePlaque = plaqueGroup;
+      } else if (!b.isPreserved && vis.heritagePlaque) {
+        vis.heritagePlaque.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) m.dispose();
+          }
+        });
+        vis.root.remove(vis.heritagePlaque);
+        vis.heritagePlaque = undefined;
       }
 
       const needsAlert = !b.roadConnected || b.businessStatus === 'suspended';

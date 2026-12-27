@@ -776,6 +776,12 @@ export function HouseEditorModal() {
                         <Trash2 size={14} />
                       </button>
                     </div>
+                    {selectedFurn.addedByResidentName && (
+                      <div className="rounded-lg bg-[#fdf6e7] px-2 py-1 text-[11px] font-semibold text-[#854f0f]">
+                        ★ 由「{selectedFurn.addedByResidentName}」在 D{selectedFurn.addedDay ?? '?'} 用个人积蓄添置
+                        {selectedFurn.memoryNote ? `（${selectedFurn.memoryNote}）` : ''}
+                      </div>
+                    )}
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -982,9 +988,12 @@ export function HouseEditorModal() {
                       x={-fw * 0.5} y={-fd * 0.5} width={fw} height={fd} rx={2}
                       fill={isConf ? 'rgba(217,75,69,0.75)' : def.accentColor}
                       fillOpacity={def.walkable ? 0.45 : 0.88}
-                      stroke={isConf ? '#9e2621' : isSel ? '#1c6d59' : '#3a332a'}
-                      strokeWidth={isSel || isConf ? 2 : 0.8}
+                      stroke={isConf ? '#9e2621' : isSel ? '#1c6d59' : item.addedByResidentId ? '#c8922d' : '#3a332a'}
+                      strokeWidth={isSel || isConf ? 2 : item.addedByResidentId ? 1.6 : 0.8}
                     />
+                    {item.addedByResidentId !== undefined && (
+                      <circle cx={fw * 0.5 - 3} cy={-fd * 0.5 + 3} r={3} fill="#d4a34a" stroke="#6d4710" strokeWidth={0.6} pointerEvents="none" />
+                    )}
                     {!def.wallMounted && !def.walkable && fw >= 26 && fd >= 16 && (
                       <text textAnchor="middle" dominantBaseline="middle" fontSize={8} fontWeight={700} fill="#1f1b16" pointerEvents="none">
                         {def.name.slice(0, 2)}

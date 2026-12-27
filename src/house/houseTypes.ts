@@ -51,6 +51,11 @@ export interface FurnitureItem {
   rotDeg: number;
   /** Optional custom tint hex override. */
   colorOverride?: string;
+  /** Provenance when a resident purchased this item with their own savings (`02-09`). */
+  addedByResidentId?: number;
+  addedByResidentName?: string;
+  addedDay?: number;
+  memoryNote?: string;
 }
 
 export interface HouseDesign {

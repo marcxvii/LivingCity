@@ -2,6 +2,25 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-09：家庭选择与城市记忆
+
+**可见变化**
+- 新增纯领域模块 `src/simulation/familyMemory.ts` 与 `src/house/houseTypes.ts` 可选溯源字段（`addedByResidentId / Name / addedDay / memoryNote`）：依据真实家庭成员、性格与现有家具缺口生成愿望（如儿童床、书架、餐桌、绿植、编织地毯、落地灯）；规划居民用真实个人积蓄添置家具（留 `$45` 生活缓冲，通过 `validateHouseDesign` 校验不重叠、不堵门，`buyer.wealth → totals.imports` 严格守恒），并尊重 `decorLocked` / `allowResidentDecor === false` / `self_use` 私人保护。
+- 升级 `src/simulation/cityEngine.ts`、`src/simulation/realEstate.ts`、Worker 协议与 `GameController`：支持 `togglePinFamily`、`togglePinResident`、`setBuildingDecorLock`、`setBuildingPreserved`（防误拆保护 + `+45` 历史保留估值加成）；接入成年子女（`age >= 20`）搬离独立生活、前居家族记录（`formerFamilies`）、每栋住宅 `houseHistory` 与全城 `cityChronicle`（出生、婚育、搬家、住户添置家具、开店与继承、住宅升级、保留老建筑）。
+- 新增 3D 记忆表达：`HouseMeshBuilder.ts` 为住户添置家具挂载黄铜纪念标，`CityRenderer.ts` 为历史保留建筑挂载门前石座铜牌；`HouseEditorModal.tsx` 在 2D 平面图与选中属性栏展示家具购入者与天数。
+- 新增 `src/ui/MemoryAlbumModal.tsx`（TopHud 书心图标 / 快捷键 `J`），提供「家族与家谱」（多代分层节点、收藏置顶、家族店铺与愿望）、「同图双宅回访」（自动发现同蓝图住宅、并排对比住户/愿望/原装与住户添置家具/曾居家族与老宅时间轴，直达定位或进屋）与「城市编年史」（4 类筛选与定位跳转）。复审截图后补充了多家族合住名称拼接（如 `许家 · 苏家`）及详情抽屉顶部保留老建筑徽章。
+
+**实际验证**
+- `npm test`：13 个套件共 65 项单测通过（含新增 `tests/familyMemory.test.ts` 5 项：真实家庭愿望推导、实资购置守恒与 `decorLocked` 保护、历史保留防误拆与估值加成、同图双宅与多代家谱/收藏存读档往返、旧档无损迁移）。
+- `npm run build`：`tsc --noEmit && vite build` 通过。
+- 后台外部 Chrome WebGPU 两套 E2E 全通过，零控制台错误、零页面异常、零失败请求：
+  - `node tests/e2e_family_memory.mjs`：建造两栋同蓝图「晴岚阳光双卧」住宅（`#1` 设为历史保留且开放自添家具，`#2` 锁定手工装修），推进至第 17 天（10 人，守恒误差 `$0.00`，1 对同图双宅，9 条编年史）：`#1` 陆续由陈闻笛（D3 餐桌）、苏思齐（D7 盆栽）、许明澈（D11 地毯 / D13 落地灯）真实自资添置 4 件家具，舒适度 `68 → 77` 并记录 3 个曾居家族；`#2` 保持零改动（舒适度 `68`）；重载读档后收藏、保留、锁定与 4 件家具完全一致。已复审 `mem_01_inspector.png`、`mem_02_families.png`、`mem_03_twins.png`、`mem_04_chronicle.png` 四张实机截图（实机 `144～150 FPS`）。
+  - `node tests/e2e_full_plan.mjs`：第 42 天解锁全部六级，145 人、127 人就业、30 栋建筑、幸福度 88%、健康度 94%、5 对伴侣、38 人受教育；街道漫游、教堂退出重入与 v2 存读档一致；`2560×1440` NVIDIA WebGPU 单次采样 152 FPS（`6.6 ms`）。
+
+**剩余限制**
+- 居民自主改造目前仅添置单件家具（上限 4 件以防拥挤），暂不自动拆除玩家原有家具或重画隔墙；`formerFamilies` 中的入住起始日目前暂以建筑落成日计（后续可细化为独立 `joinedHomeDay`）。
+- 下一步将进入 `02-10 四季、城市特色与公共活动`。
+
 ## 2026-12-27　第二阶段 02-08：商业蓝图、混合用途与自主创业
 
 **可见变化**

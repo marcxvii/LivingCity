@@ -186,6 +186,32 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }
+    case 'TOGGLE_PIN_FAMILY': {
+      const result = sim.togglePinFamily(msg.familyId);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'TOGGLE_PIN_RESIDENT': {
+      const result = sim.togglePinResident(msg.residentId);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_BUILDING_DECOR_LOCK': {
+      const result = sim.setBuildingDecorLock(msg.buildingId, msg.locked);
+      sendGeometryIfChanged();
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_BUILDING_PRESERVED': {
+      const result = sim.setBuildingPreserved(msg.buildingId, msg.preserved);
+      sendGeometryIfChanged();
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
     case 'ACQUIRE_PROPERTY': {
       const result = sim.acquirePropertyForPlayer(msg.buildingId);
       sendGeometryIfChanged();

@@ -818,10 +818,29 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     addBox(houseGroup, 1.05, 0.03, 1.05, zx, 0.02, zz, zMat, trackGeo, false, false);
   }
 
-  // Furniture items + selection/conflict halos
+  // Furniture items + resident keepsake accents + selection/conflict halos
   for (const item of design.furniture) {
     const fg = buildFurnitureMesh(item, trackGeo, trackMat);
     houseGroup.add(fg);
+
+    // Subtle warm brass keepsake marker on furniture bought by residents (`02-09`)
+    if (item.addedByResidentId !== undefined) {
+      const def = FURNITURE_DEFS[item.defId];
+      const keepMat = makeStd('#d6a84f', 0.32, 0.72, { emissive: '#b5842a', emissiveIntensity: 0.25 });
+      trackMat.push(keepMat);
+      if (def.wallMounted) {
+        const pin = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), keepMat);
+        trackGeo.push(pin.geometry);
+        pin.position.set(item.x, 1.55 + def.heightM * 0.5 + 0.08, item.z);
+        houseGroup.add(pin);
+      } else {
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.09, 0.135, 16), keepMat);
+        trackGeo.push(ring.geometry);
+        ring.rotation.x = -Math.PI * 0.5;
+        ring.position.set(item.x + def.widthM * 0.35, 0.024, item.z + def.depthM * 0.35);
+        houseGroup.add(ring);
+      }
+    }
 
     const isSelected = opts.selectedItemId === item.id;
     const isConflict = opts.conflictItemIds?.has(item.id) ?? false;

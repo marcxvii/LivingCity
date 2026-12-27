@@ -73,6 +73,16 @@ import {
   pickFamilyHeir,
 } from './commerce';
 import {
+  appendBuildingHistory,
+  appendCityChronicle,
+  buildBlueprintTwinPairs,
+  buildBlueprintTwinSide,
+  buildFamilySummaries,
+  deriveHouseholdWish,
+  planResidentFurniturePurchase,
+  recordFormerFamily,
+} from './familyMemory';
+import {
   classifyResidentHousehold,
   evaluateHouseForProfile,
   evaluatePropertyValuation,
@@ -302,6 +312,10 @@ export class CitySimulation {
     cloned.propertyTransactions = Array.isArray(cloned.propertyTransactions) ? cloned.propertyTransactions : [];
     cloned.gameMode = cloned.gameMode === 'creative' ? 'creative' : 'life_economy';
     cloned.entrepreneurshipEnabled = cloned.entrepreneurshipEnabled !== false;
+    cloned.pinnedFamilyIds = Array.isArray(cloned.pinnedFamilyIds) ? cloned.pinnedFamilyIds : [];
+    cloned.pinnedResidentIds = Array.isArray(cloned.pinnedResidentIds) ? cloned.pinnedResidentIds : [];
+    cloned.cityChronicle = Array.isArray(cloned.cityChronicle) ? cloned.cityChronicle : [];
+    cloned.nextMemoryId = cloned.nextMemoryId ?? 1;
     cloned.creativeFreeRoads = Array.isArray(cloned.creativeFreeRoads)
       ? cloned.creativeFreeRoads.filter((rk) => cloned.roads.includes(rk))
       : [];
@@ -333,6 +347,14 @@ export class CitySimulation {
       b.level = b.level ?? 1;
       b.upgradeProgress = b.upgradeProgress ?? 0;
       b.suspendedDays = b.suspendedDays ?? 0;
+      b.allowResidentDecor = b.allowResidentDecor !== false;
+      b.decorLocked = Boolean(b.decorLocked);
+      b.isPreserved = Boolean(b.isPreserved);
+      b.residentDecorCount = b.customDesign
+        ? b.customDesign.furniture.filter((f) => f.addedByResidentId !== undefined).length
+        : (b.residentDecorCount ?? 0);
+      b.houseHistory = Array.isArray(b.houseHistory) ? b.houseHistory : [];
+      b.formerFamilies = Array.isArray(b.formerFamilies) ? b.formerFamilies : [];
       if (isCommercialCustomizable(b.defId) && !b.commercialDesign) {
         b.commercialDesign = getDefaultCommercialDesign(b.defId);
       }
@@ -1087,6 +1109,21 @@ export class CitySimulation {
     this.state.buildings.push(building);
     const cells = getFootprintCells(gx, gz, def.width, def.depth, building.rotation);
     for (const c of cells) this.cellToBuildingId.set(cellKey(c.x, c.z), building.id);
+    if (def.housingCapacity > 0 || def.category === 'commercial' || def.id === 'landmark_cathedral') {
+      const bpTag = options?.sourceBlueprintName ? `（蓝图「${options.sourceBlueprintName}」）` : '';
+      appendBuildingHistory(this.state, building, {
+        kind: 'built',
+        summary: `在第 ${this.state.day} 天落成${bpTag}`,
+      });
+      if (def.id === 'landmark_cathedral' || options?.sourceBlueprintName) {
+        appendCityChronicle(this.state, {
+          category: 'home',
+          title: `新建筑落成：${def.name}`,
+          detail: `「${def.name} #${building.id}」${bpTag}在晴岚湾落成`,
+          buildingId: building.id,
+        });
+      }
+    }
     this.refreshConnectivity();
     this.geometryVersion++;
     this.undoStack.push({
@@ -1309,9 +1346,16 @@ export class CitySimulation {
     }
 
     b.customDesign = design;
+    b.residentDecorCount = design.furniture.filter((f) => f.addedByResidentId !== undefined).length;
     if (yawDeg !== undefined && Number.isFinite(yawDeg)) {
       b.yawDeg = ((yawDeg % 360) + 360) % 360;
     }
+    appendBuildingHistory(this.state, b, {
+      kind: 'decor_player',
+      summary: `重新布置了户型与装修（${ev.bedroomCount}室 / ${ev.bedCapacity}床 / 舒适${ev.comfortScore}）`,
+      actorName: '设计师',
+      cost: treasuryDelta < 0 ? Math.abs(treasuryDelta) : undefined,
+    });
     this.geometryVersion++;
 
     this.undoStack.push({
@@ -1598,10 +1642,100 @@ export class CitySimulation {
     return this.demolishBuilding(bId, true);
   }
 
+  togglePinFamily(familyId: number): CommandResult {
+    const list = this.state.pinnedFamilyIds ?? (this.state.pinnedFamilyIds = []);
+    const idx = list.indexOf(familyId);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      return { ok: true, code: 'family_unpinned', message: `已取消收藏家庭 #${familyId}` };
+    }
+    list.push(familyId);
+    return { ok: true, code: 'family_pinned', message: `已收藏家庭 #${familyId} 至记忆相册` };
+  }
+
+  togglePinResident(residentId: number): CommandResult {
+    const r = this.getResidentById(residentId);
+    const list = this.state.pinnedResidentIds ?? (this.state.pinnedResidentIds = []);
+    const idx = list.indexOf(residentId);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      return { ok: true, code: 'resident_unpinned', message: `已取消收藏居民「${r?.name ?? `#${residentId}`}」` };
+    }
+    list.push(residentId);
+    return { ok: true, code: 'resident_pinned', message: `已收藏居民「${r?.name ?? `#${residentId}`}」至记忆相册` };
+  }
+
+  setBuildingDecorLock(buildingId: number, locked: boolean): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标住宅不存在' };
+    if (BUILDING_DEFS[b.defId].housingCapacity <= 0) {
+      return { ok: false, code: 'not_residential', message: '仅住宅支持设置装修保护' };
+    }
+    b.decorLocked = locked;
+    b.allowResidentDecor = !locked;
+    appendBuildingHistory(this.state, b, {
+      kind: 'decor_player',
+      summary: locked ? '已锁定室内装修，保护手工设计不被改动' : '已允许住户在预算内自行添置生活家具',
+      actorName: '设计师',
+    });
+    return {
+      ok: true,
+      code: locked ? 'decor_locked' : 'decor_unlocked',
+      message: locked ? '已开启装修保护：居民不会擅自添置或改动家具' : '已允许住户在预算内自行添置生活家具',
+    };
+  }
+
+  setBuildingPreserved(buildingId: number, preserved: boolean): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
+    b.isPreserved = preserved;
+    if (preserved) b.preservedDay = this.state.day;
+    else delete b.preservedDay;
+    const def = BUILDING_DEFS[b.defId];
+    appendBuildingHistory(this.state, b, {
+      kind: 'preserve',
+      summary: preserved ? `列为历史保留老建筑（建于第 ${b.builtDay} 天），受防误拆保护` : '取消了历史保留标记',
+    });
+    appendCityChronicle(this.state, {
+      category: 'city',
+      title: preserved ? `老建筑保护：${def.name} #${b.id}` : `取消保护：${def.name} #${b.id}`,
+      detail: preserved
+        ? `「${def.name} #${b.id}」（建于 D${b.builtDay}）被铭记为历史保留建筑，禁止误拆并留存世代记忆`
+        : `「${def.name} #${b.id}」恢复普通建筑状态`,
+      buildingId: b.id,
+    });
+    this.geometryVersion++;
+    this.pushCityEvent(
+      preserved ? `已将「${def.name} #${b.id}」列为历史保留老建筑` : `已取消「${def.name} #${b.id}」的历史保留标记`,
+      preserved ? 'good' : 'info',
+    );
+    return {
+      ok: true,
+      code: preserved ? 'building_preserved' : 'building_unpreserved',
+      message: preserved ? `「${def.name} #${b.id}」已列入历史保留，受防误拆保护` : `已取消「${def.name} #${b.id}」的历史保留标记`,
+    };
+  }
+
+  getBlueprintTwinComparison(idA: number, idB: number) {
+    const a = this.getBuildingById(idA);
+    const b = this.getBuildingById(idB);
+    return {
+      a: a ? buildBlueprintTwinSide(a, this.state) : null,
+      b: b ? buildBlueprintTwinSide(b, this.state) : null,
+    };
+  }
+
   private demolishBuilding(buildingId: number, recordUndo: boolean): CommandResult {
     const idx = this.state.buildings.findIndex((b) => b.id === buildingId);
     if (idx < 0) return { ok: false, code: 'not_found', message: '建筑不存在' };
     const b = this.state.buildings[idx]!;
+    if (recordUndo && b.isPreserved) {
+      return {
+        ok: false,
+        code: 'building_preserved',
+        message: `「${BUILDING_DEFS[b.defId].name} #${b.id}」已列为历史保留老建筑，请先取消保留再拆除`,
+      };
+    }
     const def = BUILDING_DEFS[b.defId];
     const snapshotForUndo = structuredClone(b);
 
@@ -2001,10 +2135,28 @@ export class CitySimulation {
       }
       this.pushResidentEvent(r, `在「${BUILDING_DEFS[home.defId].name}」出生，与父母开始新生活`, 'family');
       this.pushCityEvent(`新生命诞生！「${birthParents[0].name}」与「${birthParents[1].name}」迎来了「${r.name}」`, 'good');
+      appendBuildingHistory(this.state, home, {
+        kind: 'birth',
+        summary: `「${birthParents[0].name}」与「${birthParents[1].name}」迎来新生儿「${r.name}」`,
+        actorName: r.name,
+      });
+      appendCityChronicle(this.state, {
+        category: 'family',
+        title: `新生命诞生：${r.name}`,
+        detail: `「${birthParents[0].name}」与「${birthParents[1].name}」在「${BUILDING_DEFS[home.defId].name} #${home.id}」迎接新成员`,
+        buildingId: home.id,
+        familyId: r.familyId,
+        residentId: r.id,
+      });
     } else {
       this.state.totals.residentArrivals = round2(this.state.totals.residentArrivals + startWealth);
       this.pushResidentEvent(r, `带着 $${Math.round(startWealth)} 积蓄入住「${BUILDING_DEFS[home.defId].name}」`, 'move');
       this.pushCityEvent(`新居民「${r.name}」入住「${BUILDING_DEFS[home.defId].name}」`, 'good');
+      appendBuildingHistory(this.state, home, {
+        kind: 'move_in',
+        summary: `「${r.name}」携积蓄 $${Math.round(startWealth)} 入住此宅`,
+        actorName: r.name,
+      });
     }
     return r;
   }
@@ -2014,7 +2166,18 @@ export class CitySimulation {
     if (idx < 0) return;
     const r = this.state.residents[idx]!;
     const home = this.getBuildingById(r.homeBuildingId);
-    if (home) home.residentIds = home.residentIds.filter((id) => id !== r.id);
+    if (home) {
+      home.residentIds = home.residentIds.filter((id) => id !== r.id);
+      const famLeft = home.residentIds.some((id) => this.getResidentById(id)?.familyId === r.familyId);
+      appendBuildingHistory(this.state, home, {
+        kind: inheritToFamily ? 'passing' : 'move_out',
+        summary: `「${r.name}」${reason}`,
+        actorName: r.name,
+      });
+      if (!famLeft) {
+        recordFormerFamily(home, r.familyId, `${r.name.slice(0, 1)}家`, home.builtDay, this.state.day, reason);
+      }
+    }
     if (r.workplaceId !== null) {
       const work = this.getBuildingById(r.workplaceId);
       if (work) work.workerIds = work.workerIds.filter((id) => id !== r.id);
@@ -2080,6 +2243,20 @@ export class CitySimulation {
             `家族传承：「${heir.name}」接手了「${getShopDisplayLabel(b)}」${invest > 0 ? `（投入个人积蓄 $${Math.round(invest)}）` : ''}`,
             'good',
           );
+          appendBuildingHistory(this.state, b, {
+            kind: 'shop_inherit',
+            summary: `「${heir.name}」接手「${r.name}」留下的「${getShopDisplayLabel(b)}」`,
+            actorName: heir.name,
+            cost: invest > 0 ? invest : undefined,
+          });
+          appendCityChronicle(this.state, {
+            category: 'shop',
+            title: `家族继承老店：${getShopDisplayLabel(b)}`,
+            detail: `「${heir.name}」继承了亲人「${r.name}」的店铺${invest > 0 ? `并投入积蓄 $${Math.round(invest)}` : ''}`,
+            buildingId: b.id,
+            familyId: heir.familyId,
+            residentId: heir.id,
+          });
         } else {
           b.ownerResidentId = null;
           this.pushCityEvent(`「${getShopDisplayLabel(b)}」原店主离开，铺位已开放招募新经营者`, 'warn');
@@ -2756,6 +2933,21 @@ export class CitySimulation {
       this.pushResidentEvent(r, `与「${friend.name}」喜结连理，组建家庭`, 'family');
       this.pushResidentEvent(friend, `与「${r.name}」喜结连理，组建家庭`, 'family');
       this.pushCityEvent(`居民「${r.name}」与「${friend.name}」结成伴侣，开启家庭生活`, 'good');
+      if (hA) {
+        appendBuildingHistory(this.state, hA, {
+          kind: 'marriage',
+          summary: `「${r.name}」与「${friend.name}」结成伴侣，在此组建新家庭`,
+          actorName: r.name,
+        });
+      }
+      appendCityChronicle(this.state, {
+        category: 'family',
+        title: `喜结连理：${r.name} & ${friend.name}`,
+        detail: `两人在晴岚湾组建家庭${hA ? `，安家于「${BUILDING_DEFS[hA.defId].name} #${hA.id}」` : ''}`,
+        buildingId: hA?.id,
+        familyId: r.familyId,
+        residentId: r.id,
+      });
     }
   }
 
@@ -2905,10 +3097,95 @@ export class CitySimulation {
           b.level = (b.level + 1) as 2 | 3;
           this.geometryVersion++;
           this.pushCityEvent(`「${def.name}」居民富裕且环境优美，自主升级为 Lv.${b.level}！`, 'good');
+          appendBuildingHistory(this.state, b, {
+            kind: 'upgrade',
+            summary: `因住户富裕且周边优美，住宅升级为 Lv.${b.level}`,
+          });
+          appendCityChronicle(this.state, {
+            category: 'home',
+            title: `住宅焕新：${def.name} Lv.${b.level}`,
+            detail: `住户齐心经营，「${def.name} #${b.id}」自主提升为 Lv.${b.level}`,
+            buildingId: b.id,
+          });
         }
       } else {
         b.upgradeProgress = Math.max(0, b.upgradeProgress - 10);
       }
+    }
+
+    // 3b. Adult children moving out independently when ready (leaving family memories in the old home!)
+    for (const r of [...this.state.residents]) {
+      if (r.age < 20 || r.parentIds.length === 0 || r.wealth < 35) continue;
+      const curHome = this.getBuildingById(r.homeBuildingId);
+      if (!curHome) continue;
+      const livesWithParent = r.parentIds.some((pid) => curHome.residentIds.includes(pid));
+      if (!livesWithParent) continue;
+      const altHome = this.findFreeHome(curHome.id, true);
+      if (!altHome) continue;
+      if (nextRandom(this.state.rng) < 0.32) {
+        curHome.residentIds = curHome.residentIds.filter((id) => id !== r.id);
+        altHome.residentIds.push(r.id);
+        r.homeBuildingId = altHome.id;
+        appendBuildingHistory(this.state, curHome, {
+          kind: 'move_out',
+          summary: `子女「${r.name}」长大成人，搬往「${BUILDING_DEFS[altHome.defId].name} #${altHome.id}」独立生活`,
+          actorName: r.name,
+        });
+        appendBuildingHistory(this.state, altHome, {
+          kind: 'move_in',
+          summary: `「${r.name}」从父母家中独立迁入，开启新生活`,
+          actorName: r.name,
+        });
+        appendCityChronicle(this.state, {
+          category: 'family',
+          title: `子女独立：${r.name} 搬入新家`,
+          detail: `离开「${BUILDING_DEFS[curHome.defId].name} #${curHome.id}」，在「${BUILDING_DEFS[altHome.defId].name} #${altHome.id}」开启独立生活`,
+          buildingId: altHome.id,
+          familyId: r.familyId,
+          residentId: r.id,
+        });
+        this.pushResidentEvent(r, `长大搬出父母家，迁入「${BUILDING_DEFS[altHome.defId].name}」独立生活`, 'move');
+        this.geometryVersion++;
+      }
+    }
+
+    // 3c. Resident self-decorating (`02-09`): strictly conserved personal savings -> external furniture imports!
+    // Respects `decorLocked`, `allowResidentDecor === false`, and player `self_use` homes.
+    for (const b of this.state.buildings) {
+      if (!b.customDesign || b.residentIds.length === 0) continue;
+      if (b.decorLocked || b.allowResidentDecor === false || b.property?.mode === 'self_use') continue;
+      // Cadence: at most one piece per house every 2 game days so growth feels organic and readable
+      if ((this.state.day + b.id) % 2 !== 0) continue;
+      const occupants = b.residentIds
+        .map((id) => this.getResidentById(id))
+        .filter((x): x is Resident => x !== null);
+      const plan = planResidentFurniturePurchase(b, occupants, this.state.day, this.state.nextMemoryId ?? 1);
+      if (!plan) continue;
+      const buyer = this.getResidentById(plan.buyerId);
+      if (!buyer || buyer.wealth < plan.cost) continue;
+
+      // Exact money conservation: buyer.wealth -> totals.imports (external furniture supplier)
+      buyer.wealth = round2(buyer.wealth - plan.cost);
+      this.state.totals.imports = round2(this.state.totals.imports + plan.cost);
+      b.customDesign = plan.nextDesign;
+      b.residentDecorCount = (b.residentDecorCount ?? 0) + 1;
+      appendBuildingHistory(this.state, b, {
+        kind: 'decor_resident',
+        summary: plan.reason,
+        actorName: plan.buyerName,
+        cost: plan.cost,
+        furnitureDefId: plan.item.defId,
+      });
+      appendCityChronicle(this.state, {
+        category: 'home',
+        title: `住户添置家具：${plan.buyerName}`,
+        detail: `在「${BUILDING_DEFS[b.defId].name} #${b.id}」${plan.reason}`,
+        buildingId: b.id,
+        familyId: buyer.familyId,
+        residentId: buyer.id,
+      });
+      this.pushResidentEvent(buyer, plan.reason, 'money');
+      this.geometryVersion++;
     }
 
     // 4. Autonomous Resident Entrepreneurship, Family Succession & Fallback Franchise Recovery!
@@ -2999,6 +3276,20 @@ export class CitySimulation {
               b.entrepreneurSinceDay = this.state.day;
               this.pushResidentEvent(founder, `投入个人积蓄 $${Math.round(invest)} 成为「${getShopDisplayLabel(b)}」店主`, 'job');
               this.pushCityEvent(`自主创业：「${founder.name}」投入积蓄 $${Math.round(invest)} 入股经营「${getShopDisplayLabel(b)}」`, 'good');
+              appendBuildingHistory(this.state, b, {
+                kind: 'shop_open',
+                summary: `「${founder.name}」投入积蓄 $${Math.round(invest)} 成为店主`,
+                actorName: founder.name,
+                cost: invest,
+              });
+              appendCityChronicle(this.state, {
+                category: 'shop',
+                title: `自主创业：${getShopDisplayLabel(b)}`,
+                detail: `居民「${founder.name}」以个人积蓄 $${Math.round(invest)} 开业经营`,
+                buildingId: b.id,
+                familyId: founder.familyId,
+                residentId: founder.id,
+              });
             }
           }
         }
@@ -3601,6 +3892,15 @@ export class CitySimulation {
           const oldH = this.getBuildingById(m.homeBuildingId);
           if (oldH && oldH.id !== house.id) {
             oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
+            const stillThere = oldH.residentIds.some((id) => this.getResidentById(id)?.familyId === m.familyId);
+            if (!stillThere) {
+              recordFormerFamily(oldH, m.familyId, `${m.name.slice(0, 1)}家`, oldH.builtDay, this.state.day, '购置新宅迁出');
+            }
+            appendBuildingHistory(this.state, oldH, {
+              kind: 'move_out',
+              summary: `「${m.name}」迁往新购入的「${BUILDING_DEFS[house.defId].name} #${house.id}」`,
+              actorName: m.name,
+            });
           }
           if (!house.residentIds.includes(m.id) && house.residentIds.length < getEffectiveHousingCap(house)) {
             house.residentIds.push(m.id);
@@ -3634,6 +3934,12 @@ export class CitySimulation {
         });
         this.pushResidentEvent(buyer, `以 $${price} 购入「${BUILDING_DEFS[house.defId].name}」成为业主`, 'move');
         this.pushCityEvent(`房产成交！「${buyer.name}」以 $${price} 从${sellerLabel}购入「${BUILDING_DEFS[house.defId].name}」`, 'good');
+        appendBuildingHistory(this.state, house, {
+          kind: 'sale',
+          summary: `「${buyer.name}」以 $${price} 购入此宅成为私人业主`,
+          actorName: buyer.name,
+          cost: price,
+        });
         this.geometryVersion++;
       } else {
         prop.lastDecisionNote = bestRejection;
@@ -3949,6 +4255,21 @@ export class CitySimulation {
       selB && selB.ownerResidentId
         ? (this.getResidentById(selB.ownerResidentId)?.name ?? '前店主')
         : null;
+    const selectedBuildingWish =
+      selB && BUILDING_DEFS[selB.defId].housingCapacity > 0
+        ? deriveHouseholdWish(
+            selB,
+            selB.residentIds
+              .map((id) => this.getResidentById(id))
+              .filter((x): x is Resident => x !== null),
+          )
+        : null;
+    const familySummaries = buildFamilySummaries(this.state);
+    const blueprintTwinPairs = buildBlueprintTwinPairs(this.state);
+    const twinHouseSummaries = this.state.buildings
+      .filter((b) => BUILDING_DEFS[b.defId].housingCapacity > 0)
+      .slice(0, 32)
+      .map((b) => buildBlueprintTwinSide(b, this.state));
     const businessSummaries: BusinessSummary[] = this.state.buildings
       .filter((b) => isCommercialLot(b))
       .map((b) => ({
@@ -4083,6 +4404,13 @@ export class CitySimulation {
       selectedBuildingOwnerName,
       selectedBusinessOwnerName,
       businessSummaries,
+      familySummaries,
+      blueprintTwinPairs,
+      twinHouseSummaries,
+      cityChronicle: (this.state.cityChronicle ?? []).slice(0, 80),
+      pinnedFamilyIds: [...(this.state.pinnedFamilyIds ?? [])],
+      pinnedResidentIds: [...(this.state.pinnedResidentIds ?? [])],
+      selectedBuildingWish,
       comparePair,
       selectedResident: selR ? structuredClone(selR) : null,
       selectedResidentHomeName: selR

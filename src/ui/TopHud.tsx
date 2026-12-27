@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Award,
+  BookHeart,
   BookMarked,
   FastForward,
   FolderOpen,
@@ -39,6 +40,7 @@ export function TopHud() {
   const showPolicies = useGameStore((s) => s.showPolicies);
   const showDirectory = useGameStore((s) => s.showDirectory);
   const showBlueprints = useGameStore((s) => s.showBlueprints);
+  const showMemoryAlbum = useGameStore((s) => s.showMemoryAlbum);
   const blueprintCount = useGameStore((s) => s.blueprints.length);
   const setShowGuide = useGameStore((s) => s.setShowGuide);
   const setShowMilestones = useGameStore((s) => s.setShowMilestones);
@@ -46,6 +48,7 @@ export function TopHud() {
   const setShowPolicies = useGameStore((s) => s.setShowPolicies);
   const setShowDirectory = useGameStore((s) => s.setShowDirectory);
   const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
+  const setShowMemoryAlbum = useGameStore((s) => s.setShowMemoryAlbum);
   const setShowSettings = useGameStore((s) => s.setShowSettings);
   const setShowSaves = useGameStore((s) => s.setShowSaves);
   const setShowPropertyModal = useGameStore((s) => s.setShowPropertyModal);
@@ -282,6 +285,18 @@ export function TopHud() {
                   {blueprintCount}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMemoryAlbum(!showMemoryAlbum)}
+              title="家庭选择与城市记忆 (J)"
+              className={`lc-btn flex h-8 w-8 items-center justify-center rounded-xl ${
+                showMemoryAlbum
+                  ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                  : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+              }`}
+            >
+              <BookHeart size={15} />
             </button>
             <button type="button" onClick={() => setShowSaves(true)} title="存档与读档" className="lc-btn flex h-8 w-8 items-center justify-center rounded-xl text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]">
               <FolderOpen size={15} />
