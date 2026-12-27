@@ -1,28 +1,46 @@
 # Living City《万象之城》— 技术架构文档
 
-## 1. 模块职责划分
-| 目录 | 职责 | 依赖约束 |
+> 本文档与当前代码库（提交 `e7577a9`）严格对齐。总体愿景与红线见 [PROJECT_CHARTER.md](PROJECT_CHARTER.md)。
+
+## 1. 模块职责划分（实际目录）
+
+| 目录 / 文件 | 职责 | 依赖约束 |
 | --- | --- | --- |
-| `src/content/` | 数据驱动的建筑、居民姓名、性格、经济参数与里程碑配置 | 纯 TypeScript，零渲染/DOM 依赖 |
-| `src/world/` | 地图尺寸、地形高程、河流边界、道路连通 BFS、带缓存的 A* 寻路 | 纯 TypeScript |
-| `src/simulation/` | 唯一权威状态 `CitySimState`、确定性 PRNG、四账本经济、居民 Utility AI、事件日志、里程碑、问题诊断 | 纯 TypeScript，可在 Node/Vitest 中脱离 Three.js/React 独立运行 |
-| `src/workers/` | Web Worker 模拟入口与消息协议（命令下发、低频 HUD 快照、紧凑 `Float32Array` 渲染同步） | 仅桥接 `simulation` |
-| `src/renderer/` | Three.js `WebGPURenderer` + TSL `NodeMaterial` 场景、阳光阴影、河水、程序化/Blender 建筑渲染、InstancedMesh 植被与居民插值表现、阻尼俯视摄像机、射线拾取与建设预览 | 不维护独立城市状态 |
-| `src/persistence/` | IndexedDB 版本化存档（`schemaVersion: 1`，自动回退 localStorage）、快照校验与迁移 | 仅存取 `CitySimState` + 相机位姿 |
-| `src/audio/` | 轻量 Web Audio 建设/点击/达成音效（Phase 1 合成，Phase 5 与教堂空间音频隔离） | 纯浏览器 API |
-| `src/game/` | 游戏控制器、Zustand UI 镜像 store、命令撤销栈、Worker 调度与渲染同步协调 | 协调层 |
-| `src/ui/` | React 游戏界面（标题覆层、顶部状态栏、底部工具栏、引导条、右侧建筑/居民面板、存档/设置） | 仅读快照并派发命令 |
-| `src/features/cathedral/` | Phase 5 教堂第一人称模块接入契约与预留目录 | Phase 1 仅提供接口边界 |
+| `src/content/` | 数据驱动配置：`buildings.ts`（24 种建筑与 `ECONOMY_CONFIG`）、`residents.ts`（姓名/6 性格/生命阶段/教育/关系标签）、`milestones.ts`（6 里程碑）、`policies.ts`（4 政策） | 纯 TypeScript，零渲染/DOM 依赖 |
+| `src/world/` | `mapConfig.ts`（512×512m 网格、地形高程、晴岚河边界、自然林带允许区）、`roadNetwork.ts`（道路掩码、外部连通 BFS、带缓存的 A* 寻路） | 纯 TypeScript |
+| `src/simulation/` | `cityEngine.ts`（唯一权威 `CitySimulation`、`RESIDENT_SYNC_STRIDE = 10`）、`types.ts`（`CitySimState`、`schemaVersion: 2`）、`rng.ts`（确定性 PRNG） | 纯 TypeScript，可在 Node/Vitest 脱离 Three.js/React 独立运行 |
+| `src/workers/` | `simWorker.ts` 与 `protocol.ts`（命令桥接、`SET_POLICY`、`ADVANCE_HOURS_DEBUG`、低频 `HUD_SNAPSHOT`、定长 `Float32Array` `RENDER_SYNC` 附带 `hour`） | 仅桥接 `simulation` |
+| `src/renderer/` | `CityRenderer.ts`（Three.js `0.188.0` `WebGPURenderer`、阻尼俯视摄像机含左键拖拽平移、道路与路灯 `InstancedMesh` 合批、24 建筑 GLB 渲染、通勤车辆、居民插值、视图切换）、`shaders.ts`（TSL 动态昼夜天空穹顶、晴岚河、草地）、`textures.ts`（程序化道路/草地/接触阴影） | 不维护独立城市权威状态 |
+| `src/features/firstPerson/` | `CityWalkPhysics.ts`（基于 `@dimforge/rapier3d-compat` 由 `WorldGeometrySnapshot` 动态生成街道建筑碰撞体） | 共享主渲染与世界坐标 |
+| `src/features/cathedral/` | 解耦的圣光大教堂完整内景模块：`CathedralInteriorScene.ts`、`CathedralNPCs.ts`（Rocketbox 动画 + `syncCityVisitors` 映射真实居民）、`CathedralAudio.ts`（HRTF 空间音频与 5.2s 混响）、`CathedralPhysics.ts`（Rapier 3D）、`cathedralShaders.ts`、`cathedralTextures.ts`、`cathedralConstants.ts`、`types.ts` | 与旧 `embercity` 剧情/公寓彻底解耦，退出必须完整 `dispose()` |
+| `src/persistence/` | `saveStore.ts`（IndexedDB 多槽位存取与 `localStorage` 回退；注：外层封套 `SaveSlotEnvelope.schemaVersion` 当前仍写 `1`，内层权威 `CitySimState.schemaVersion` 为 `2` 且在 `CitySimulation.fromState` 内完成 `v1 → v2` 自动迁移） | 仅存取 `CitySimState` + 相机位姿 |
+| `src/audio/` | `GameAudio.ts`（Web Audio 合成的建设/拆除/点击/里程碑音效，与教堂空间音频独立） | 浏览器 API |
+| `src/game/` | `GameController.ts`（协调 Worker、渲染、存档、视图切换与 `window.__livingCity` 调试接口，含 StrictMode 异步双挂载 `mountToken` 防护）、`useGameStore.ts`（Zustand UI 镜像） | 协调层 |
+| `src/ui/` | `TopHud.tsx`、`BuildToolbar.tsx`、`InspectorDrawer.tsx`、`Modals.tsx`、`FirstPersonHud.tsx` | 只读快照并派发命令 |
 
-## 2. 状态权威性与同步原则
-1. `src/simulation/` 拥有唯一权威状态，运行于独立 Web Worker 中，固定模拟步长 `0.25` 游戏小时（`1×` 速度下 `1` 游戏日 = `48` 秒）。
-2. UI 与渲染通过明确命令（`placeRoadLine`、`placeBuilding`、`demolish`、`undo`、`setSpeed`、`newCity`、`loadState`）修改状态。
-3. 同步频率解耦：
-   - `HUD_SNAPSHOT`：低频（~4 Hz 或命令变更时即时推送），仅包含汇总指标、诊断、里程碑、当前选中实体详情。
-   - `RENDER_SYNC`：紧凑定长 `Float32Array` 居民位姿/状态与增量建筑清单（~8 Hz）。
-   - Three.js 主循环以显示器刷新率（60+ FPS）执行本地位置插值、河水波动、喷泉/树叶微摆与摄像机阻尼。
-4. 建筑与道路变更时按需刷新静态 `DirectionalLight` 阴影贴图（`shadow.autoUpdate = false`），避免每帧重建 2048 阴影造成视角旋转卡顿。
+## 2. 状态权威性与同步协议
+1. **唯一权威状态**：`src/simulation/` 在 Web Worker 中以固定步长 `simStepHours = 0.25` 游戏小时运行（`1×` 下 `1` 游戏日 = `43.2` 秒，支持暂停 / `1×` / `2×` / `4×`）。
+2. **明确命令**：`INIT`、`PLACE_ROAD_LINE`、`PLACE_BUILDING`、`DEMOLISH`、`UNDO`、`SET_SPEED`、`SET_POLICY`、`LOAD_STATE`、`SELECT_*` 等；所有可变更冷却（如 `arrivalCooldownHours`）同步镜像到 `CitySimState`，保证存档/读档确定性零漂移。
+3. **高低频分离**：
+   - `HUD_SNAPSHOT`：低频汇总指标、诊断、6 里程碑、政策、居民列表与选中实体详情。
+   - `RENDER_SYNC`：紧凑定长 `Float32Array`（`RESIDENT_SYNC_STRIDE = 10`：`id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag`）+ `sim.hour`（驱动昼夜光影）。
+   - 主渲染线程以原生帧率执行位置插值、河水波动、昼夜过渡、车辆巡航与镜头阻尼。
+4. **性能与阴影控制**：
+   - 城市主太阳光采用 `2048×2048` 阴影贴图（`shadow.autoUpdate = false`，`bias = -0.0004`，`normalBias = 0.04`），仅在道路/建筑变动时触发更新。
+   - 道路瓦片、断路提示条、路灯杆与灯泡全部通过 `InstancedMesh` 合批渲染。
+   - `vite.config.ts` 排除 `@dimforge/rapier3d-compat` 预打包，确保 WASM 正确加载（主包体积提示后续可按需 code-split 优化）。
 
-## 3. 未来第一人称与教堂接入设计（Phase 5）
-- `src/renderer/` 与 `src/world/` 使用统一的世界坐标（米制 Y-up，道路表面 `Y = 0.08m`，建筑基座接地 `Y = 0.0m`）。
-- 切换第一人称模式时，只需共享同一 `CitySimState` 与建筑布局，隐藏俯视摄像机控制并挂载 Rapier 碰撞体与玩家控制器；当玩家步入 `landmark_cathedral` 门厅范围时，可平滑切入或流式加载教堂内部模块（`src/features/cathedral/`），彻底避免与剧情或旧公寓耦合。
+## 3. 三重视角共享状态与教堂生命周期
+- **统一坐标**：米制 Y-up（道路表面 `Y = 0.08m`，建筑基座接地 `Y = 0.0m`）。
+- **视图模式**：`city`（俯视建设）↔ `first_person_city`（街道 Rapier 漫游）↔ `cathedral_interior`（独立 `THREE.Scene` 加载 `cathedral_full.glb` 与真实城市访客）。
+- **严格资源释放**：离开 `cathedral_interior` 时调用 `CathedralInteriorScene.dispose()`，按顺序释放 `audio`（AudioContext/节点）、`npcs`（`mixer.stopAllAction()` / `uncacheRoot()`，含 `visitorNPCs`）、`physics`（`world.free()`）、场景几何与材质及追踪的贴图列表。
+
+## 4. 自动化测试入口
+- `npm test` → `tests/simulation.test.ts`（11 项 Vitest 纯模拟测试，脱离浏览器运行）。
+- `node tests/e2e_full_plan.mjs` → 真实硬件 WebGPU 外部 Chrome 全流程 E2E + 昼夜 + 婚育/唯一伴侣 + 街道漫游 + 教堂进出生命周期 + v2 存档/读档 + `2560×1440` 帧率核验。
+- `tests/e2e_verify.mjs` / `tests/verify_dev_ui.mjs` → Phase 1 基础核验与 `npm run dev` StrictMode 交互冒烟。
+
+## 5. 已知技术债（供后续迭代）
+- 统一 `saveStore.ts` 外层封套 `schemaVersion` 与内层 `CitySimState.schemaVersion`（当前分别为 `1` / `2`）。
+- 评估将 Rapier 与教堂模块改为动态 `import()` 按需拆分主包体积（当前 `index-*.js` 约 5.66 MB）。
+- `drawCalls` 在 `2560×1440` 满城时为 `575`（实测 `65 FPS`），进一步合并建筑材质/阴影体可继续抬高帧率余量。

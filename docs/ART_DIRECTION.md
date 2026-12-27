@@ -1,23 +1,36 @@
-# Living City《万象之城》— 美术方向与资产规范
+# Living City《万象之城》— 美术方向、资产规范与精修差距清单
 
-## 1. 视觉基调
+> 本文档与当前代码库（提交 `e7577a9`）对齐。参考作品与总体美术定位见 [PROJECT_CHARTER.md](PROJECT_CHARTER.md)。
+
+## 1. 视觉基调与动态昼夜色盘
 **阳光梦幻微缩都市（Sunlit Dreamlike Modern-Classical Diorama）**
-参考《Town to City》的柔和陶土/蓝灰街区色盘、《Tiny Glade》的精致屋檐/石拱/圆润柔光与《Foundation》《Fabledom》的空间层次与自然地形。
+参考《Town to City》柔和陶土/蓝灰街区、《Tiny Glade》精致屋檐/石拱/圆润柔光与《Foundation》《Fabledom》的空间层次。严禁回到暗雨夜赛博朋克主基调，严禁基础方块城市与高饱和卡通。
 
-- **光影polarity**：明亮清透的晴朗上午黄金光线（严禁回到旧项目暗雨夜基调）。
-  - 天穹顶：`#5ca2dc` → `#a8d4f0` → `#f6e8d2` 地平线柔雾。
-  - 主太阳光：`#ffe6bc`（柔和阴影偏暖灰蓝，避免死黑）。
-  - 晴岚河：`#3e96b8` 深水与 `#7ec6d6` 浅滩泡沫，TSL 动态波纹与高光反射。
-- **建筑材质色盘**：
-  - 墙面：象牙石灰石 `#f2ead9`、暖杏灰泥 `#f0d8be`、淡玫瑰粉灰 `#e5c3ba`、雾蓝灰 `#c7d8e2`、鼠尾草绿 `#cfdbc8`、现代石材 `#dfe5ea`。
-  - 屋顶：陶土红 `#c96b4b`、赭石瓦 `#d99a54`、石板蓝 `#5e738c`、铜绿尖顶 `#63a393`、柔鼠尾草 `#7ca07f`。
-  - 细节：深核桃木门窗框、遮阳篷条纹、花箱、烟囱、老虎窗、露台绿植、暖黄橱窗玻璃。
-- **植被系统**：由 Blender 制作的圆润多簇有机树冠（橄榄绿、草甸绿、秋金、柔粉樱花），搭配 `InstancedMesh` 大规模渲染，禁止单圆锥树与硬棱立方体街景。
+- **昼（Day）**：清透上午黄金光线，天穹顶 `#478fdc` → `#9ccce8` → 地平线柔雾 `#f2e8d1`；主太阳光 `#ffdca0`，远山指数雾（`FogExp2`，密度 `0.00105`）。
+- **暮（Dusk）**：暖橘琥珀斜阳（`#ff9b54`），地平线染柔粉橘（`#f5a375`），建筑橱窗与教堂彩窗柔和泛光。
+- **夜（Night）**：宁静宝石蓝夜空（`#080f29` → `#122147`），月光冷蓝补光（`#6f91d8`），路灯泛暖（`#ffe092`）；**窗玻璃严格防过爆**（办公幕墙低反射灰蓝基底 `#526f86`，夜间 `emissiveIntensity` 限 `0.34`；普通住宅窗 `#6f7f8c`，夜间限 `0.54`；教堂彩窗 `0.66–0.82`）。
+- **晴岚河**：TSL 动态波纹水面，深水青蓝与浅滩柔光，石拱桥连接两岸。
+- **建筑主色盘**：暖象牙石灰石、暖杏灰泥、淡玫瑰粉灰、雾蓝灰、鼠尾草绿墙面；陶土红 `#c85f40`、赭石瓦 `#d69448`、石板蓝 `#526980`、铜绿 `#4d9988`、鼠尾草 `#6b916c` 屋顶。
 
-## 2. 统一尺度与命名（Blender Z-up → glTF/Three.js Y-up）
-- `1 cell = 8.0 × 8.0 m`。
-- 导出 GLB 均以**底面中心 `(0, 0, 0)`** 为原点，正面朝向 `+Z (Three.js)` / `-Y (Blender)`，便于网格旋转（`0° / 90° / 180° / 270°`）与贴合地面。
-- 每个模型导出前执行 Scale Apply、合理 Bevel / Weighted Normal 平滑倒角，并按材质命名区分石墙/瓦顶/木构/玻璃/金属/绿植，以便 Three.js 端统一升级为柔和 TSL/PBR 材质。
+## 2. 资产管线与尺度规范（Blender 5.3.1 → glTF Y-up）
+- `1 cell = 8.0 × 8.0 m`；底面中心 `(0, 0, 0)` 为原点，正面朝向 `+Z`（Three.js）/ `-Y`（Blender）。
+- **现有 28 个导出 GLB**：
+  - `blender/living_city_assets.blend`（Phase 1 基础 12 建筑/植被 + 3 种多簇树木 `tree_olive` / `tree_blossom` / `tree_gold` + `decor_tree`）。
+  - `blender/living_city_expansion.blend`（Phase 3–4 扩展 12 建筑：`house_luxury`、`apartment_highrise`、`shop_restaurant`、`shop_bookstore`、`shop_supermarket`、`work_tech`、`work_service`、`civic_school`、`civic_library`、`civic_hospital`、`civic_sports`、`transit_stop`）。
+  - `public/models/cathedral_exterior.glb`（由 `ember_city_cathedral_v2.blend` 重新导出之 30 网格 360° 封闭外观，`DoubleSide` + 石质台基）。
+  - `public/models/cathedral_full.glb`（完整可进入教堂内景）及配套 Poly Haven 道具、Quaternius 白桦树、Rocketbox NPC。
+- **Three.js 端材质规范**：所有 GLB 遍历改色必须使用 `Set<THREE.Material>` 去重，避免共享材质被反复压暗；所有玻璃材质由 `windowMats` 表统一按昼/暮/夜权重插值。
 
-## 3. 圣光大教堂美术标准
-直接继承同级旧项目 `embercity` 的圣光大教堂（`gothic_cathedral.glb` 与 `cathedral_full.glb`）既有比例与双钟楼/玫瑰花窗/飞扶壁造型，不在第一阶段重新设计。俯视城市中作为可解锁地标「圣光大教堂」呈现暖白阳光洗礼下的古典地标质感，并在 Phase 5 完整还原其内部彩窗光影、管风琴、圣咏、烛光与长椅静坐体验。
+## 3. 圣光大教堂验收标准
+- 直接以旧项目 `embercity` 的 `ember_city_cathedral_v2.blend` 与实机截图 `ch1_13_cathedral_climax.png` 为验收基准，不重新设计建筑比例。
+- **当前已还原项**：双钟楼/飞扶壁/尖顶封闭外观；完整中殿与胡桃木长椅；5 座玫瑰彩窗与地面彩色投影；穹顶与祭坛上空柔和金色圣光柱；56 支祈愿烛台；守灯人瑟琳与 Rocketbox 访客（含真实城市居民入内映射，已移除早期圆柱+球体简模）；巴赫 BWV 639 管风琴、圣母颂与 5.2s 混响。
+
+## 4. 与参考图（图 1–6）的诚实差距清单（供下轮美术精修聚焦）
+| 维度 | 当前现状 | 距离商业级参考图的差距（待精修） |
+| --- | --- | --- |
+| **建筑立面与屋瓦细节** | 24 栋风格化基础体量，配色和谐干净 | 缺乏 *Tiny Glade* / *Town to City* 级别的立体屋瓦肌理、精细窗楣/百叶/雕花檐口、雨棚褶皱、屋顶阳台植栽与多变体色差 |
+| **街区与道路自然感** | 直线网格 + 自动路口贴图 | 缺乏曲线林荫道、街角小广场铺装融合、路缘花坛、遮阳伞桌椅与街边生活小品密度 |
+| **高层与公共设施造型** | `work_office`、`work_tech`、`civic_hospital` 等已可清晰辨识 | 体量仍偏规整简洁，可增加退台绿化、玻璃反射层次、屋顶设备与门厅雨棚细节 |
+| **俯视街道居民表现** | 轻量化彩色人形 pawn（教堂内为 Rocketbox 骨骼人物） | 缺乏街道层面的多服饰/发型变化与流畅行走骨骼动画（可评估 LOD 切换或低模骨骼角色） |
+| **自然地形与远景** | 河谷起伏、石拱桥、多色圆润树林与远山雾效 | 远端河流收口与丘陵过渡仍较素，缺少花草灌木地被层次、田野/麦浪色块、河岸石滩细节与飞鸟/微风粒子 |
+| **街景第一人称路面细节** | 出生正对教堂双塔正立面与主干道，无穿模 | 街道贴图与近景阴影偏像素锯齿，路灯杆与街面道具在 1.8m 视角下可进一步精细化 |

@@ -39,10 +39,12 @@ node tests/e2e_full_plan.mjs
 - **建设与时间**：`1–6` 切换分类，`R` 旋转建筑，`B` 拆除，`Space` 暂停/继续，`Ctrl+Z` 撤销，`Esc` 退出当前工具或第一人称模式；`E` 在圣光大教堂内交互（静坐/点烛/拜访瑟琳）。
 
 ## 文档索引
-- [ROADMAP.md](docs/ROADMAP.md) — Phases 1–6 完整开发路线图与交付状态
-- [PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md) — 产品定位与核心原则
+- [PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md) — 项目总纲（产品定位、70/30 权重、参考作品、红线、Phases 1–6 验收标准）
+- [AGENTS.md](AGENTS.md) — Agent 项目常驻指导规范
+- [ROADMAP.md](docs/ROADMAP.md) — Phases 1–6 开发路线图与当前状态台账（已达成 / 简化 / 待精修 / 延后）
+- [PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md) — 产品设计与实现现状矩阵
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — 技术架构与 Worker 同步协议
-- [ART_DIRECTION.md](docs/ART_DIRECTION.md) — 阳光微缩都市美术规范
+- [ART_DIRECTION.md](docs/ART_DIRECTION.md) — 阳光微缩都市美术规范与精修差距
 - [ASSET_LICENSES.md](docs/ASSET_LICENSES.md) — 全部原创与第三方资产许可证清单（含 CC BY-SA 3.0）
 - [CATHEDRAL_MIGRATION_PLAN.md](docs/CATHEDRAL_MIGRATION_PLAN.md) — 圣光大教堂依赖与解耦迁移说明
 
