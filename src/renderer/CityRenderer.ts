@@ -362,6 +362,9 @@ export class CityRenderer {
   private edgeX = 0;
   private edgeZ = 0;
   private overCanvas = false;
+  private lastPointerType = 'mouse';
+  private static readonly EDGE_BAND_PX = 32;
+  private static readonly VIEWPORT_EXIT_TOL_PX = 4;
   private isPanningDrag = false;
   private lastPointer = { x: 0, y: 0 };
   private pointerDownPos = { x: 0, y: 0 };
@@ -2693,6 +2696,56 @@ export class CityRenderer {
     return this.raycaster.ray.intersectPlane(this.groundPlane, hit) ? hit : null;
   }
 
+  private canEdgeScroll(buttons: number): boolean {
+    if (this.viewMode !== 'city' || this.titleOrbit) return false;
+    if (this.lastPointerType !== 'mouse') return false;
+    if (this.isRotating || this.leftRotated || this.isPanningDrag) return false;
+    if (
+      buttons &&
+      !this.roadDragStart &&
+      this.freehandTrail.length === 0 &&
+      this.stylePaintTrail.length === 0
+    ) {
+      return false;
+    }
+    return !document.querySelector('.fixed.inset-0.z-40');
+  }
+
+  private computeEdgeAxis(pos: number, size: number): number {
+    const band = CityRenderer.EDGE_BAND_PX;
+    const hi = Math.max(0, Math.min(1, 1 - (size - 1 - pos) / band));
+    const lo = Math.max(0, Math.min(1, 1 - pos / band));
+    return hi - lo;
+  }
+
+  private applyViewportExitEdge(e: MouseEvent): boolean {
+    if (!this.canEdgeScroll(e.buttons)) return false;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const band = CityRenderer.EDGE_BAND_PX;
+    const tol = CityRenderer.VIEWPORT_EXIT_TOL_PX;
+    const exitX =
+      e.clientX <= tol
+        ? -1
+        : e.clientX >= w - 1 - tol
+          ? 1
+          : this.edgeX !== 0 && (e.clientX <= band || e.clientX >= w - 1 - band)
+            ? Math.sign(this.edgeX)
+            : 0;
+    const exitY =
+      e.clientY <= tol
+        ? -1
+        : e.clientY >= h - 1 - tol
+          ? 1
+          : this.edgeZ !== 0 && (e.clientY <= band || e.clientY >= h - 1 - band)
+            ? Math.sign(this.edgeZ)
+            : 0;
+    if (exitX === 0 && exitY === 0) return false;
+    this.edgeX = exitX;
+    this.edgeZ = exitY;
+    return true;
+  }
+
   private bindEvents(): void {
     const dom = this.renderer.domElement;
     const sig = this.eventAbort.signal;
@@ -2722,12 +2775,37 @@ export class CityRenderer {
         this.rebuildPreview();
       }
     };
-    dom.addEventListener('pointerleave', stopEdge, { signal: sig });
+    dom.addEventListener('pointerleave', (e) => {
+      this.overCanvas = false;
+      // In non-fullscreen windows, leaving the viewport at an edge (e.g. up into browser chrome or down to taskbar)
+      // should keep edge scrolling active until the pointer re-enters or the window loses focus.
+      if (e.relatedTarget !== null || !this.applyViewportExitEdge(e)) {
+        this.edgeX = this.edgeZ = 0;
+      }
+    }, { signal: sig });
+    document.documentElement.addEventListener('mouseleave', (e) => {
+      this.overCanvas = false;
+      if (e.relatedTarget !== null || !this.applyViewportExitEdge(e)) {
+        this.edgeX = this.edgeZ = 0;
+      }
+    }, { signal: sig });
+    window.addEventListener('pointermove', (e) => {
+      this.lastPointerType = e.pointerType;
+      if (e.target !== dom) {
+        this.overCanvas = false;
+        if (!this.roadDragStart && this.freehandTrail.length === 0 && this.stylePaintTrail.length === 0) {
+          this.edgeX = this.edgeZ = 0;
+        }
+      } else if (!this.canEdgeScroll(e.buttons)) {
+        this.edgeX = this.edgeZ = 0;
+      }
+    }, { signal: sig });
     window.addEventListener('blur', cancelGesture, { signal: sig });
     window.addEventListener('pointercancel', cancelGesture, { signal: sig });
     document.addEventListener('visibilitychange', cancelGesture, { signal: sig });
 
     dom.addEventListener('pointerdown', (e) => {
+      this.lastPointerType = e.pointerType;
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
 
@@ -2776,6 +2854,7 @@ export class CityRenderer {
     }, { signal: sig });
 
     dom.addEventListener('pointermove', (e) => {
+      this.lastPointerType = e.pointerType;
       const dx = e.clientX - this.lastPointer.x;
       const dy = e.clientY - this.lastPointer.y;
       this.lastPointer = { x: e.clientX, y: e.clientY };
@@ -2829,12 +2908,12 @@ export class CityRenderer {
         return;
       }
 
-      if (!this.titleOrbit && e.pointerType === 'mouse' && (!e.buttons || this.roadDragStart || this.freehandTrail.length > 0 || this.stylePaintTrail.length > 0)) {
-        // Full speed at the outermost pixel, easing in across the last 18 CSS pixels.
-        const edge = (v: number, size: number) =>
-          Math.max(0, 1 - (size - 1 - v) / 18) - Math.max(0, 1 - v / 18);
-        this.edgeX = edge(e.clientX, window.innerWidth);
-        this.edgeZ = edge(e.clientY, window.innerHeight);
+      if (this.canEdgeScroll(e.buttons)) {
+        // Full speed at the outermost pixel, easing in across EDGE_BAND_PX.
+        this.edgeX = this.computeEdgeAxis(e.clientX, window.innerWidth);
+        this.edgeZ = this.computeEdgeAxis(e.clientY, window.innerHeight);
+      } else {
+        this.edgeX = this.edgeZ = 0;
       }
       this.refreshHover();
       if (this.leftDown && this.activeTool.kind === 'build' && this.activeTool.defId === 'road' && this.hoverCell) {
