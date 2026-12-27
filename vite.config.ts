@@ -10,7 +10,10 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
-    chunkSizeWarningLimit: 3500,
+    chunkSizeWarningLimit: 4000,
+  },
+  optimizeDeps: {
+    exclude: ['@dimforge/rapier3d-compat'],
   },
   worker: {
     format: 'es',

@@ -1,8 +1,9 @@
-import { Briefcase, Eye, Home, HeartHandshake, X } from 'lucide-react';
+import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Sparkles, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
-import { PERSONALITIES } from '../content/residents';
+import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
+import { getEffectiveHousingCap } from '../simulation/cityEngine';
 import type { BusinessStatus, ResidentActivity } from '../simulation/types';
 
 const ACTIVITY_LABELS: Record<ResidentActivity, string> = {
@@ -11,8 +12,8 @@ const ACTIVITY_LABELS: Record<ResidentActivity, string> = {
   working: '正在工作',
   commuting_shop: '前往商铺消费',
   shopping: '正在消费',
-  commuting_leisure: '前往休闲场所',
-  leisure: '散步社交中',
+  commuting_leisure: '前往公共场所',
+  leisure: '休闲/进修/社交',
   commuting_home: '返回家中',
 };
 
@@ -21,7 +22,7 @@ const BIZ_STATUS: Record<BusinessStatus, { label: string; cls: string }> = {
   no_road: { label: '未连通街道', cls: 'text-[var(--lc-danger)] bg-[var(--lc-danger-soft)]' },
   no_staff: { label: '等待招工', cls: 'text-[#8a5210] bg-[var(--lc-amber-soft)]' },
   struggling: { label: '经营吃紧', cls: 'text-[#8a5210] bg-[var(--lc-amber-soft)]' },
-  suspended: { label: '停业中', cls: 'text-[var(--lc-danger)] bg-[var(--lc-danger-soft)]' },
+  suspended: { label: '停业待接手', cls: 'text-[var(--lc-danger)] bg-[var(--lc-danger-soft)]' },
   n_a: { label: '正常开放', cls: 'text-[var(--lc-accent)] bg-[var(--lc-accent-soft)]' },
 };
 
@@ -51,94 +52,89 @@ export function InspectorDrawer() {
   if (!b && !r) return null;
 
   return (
-    <aside className="lc-panel lc-scroll fixed right-3.5 top-[106px] bottom-[106px] z-20 w-[312px] overflow-y-auto rounded-2xl p-4">
+    <aside className="lc-panel lc-scroll fixed right-3 top-[102px] bottom-[104px] z-20 w-[316px] overflow-y-auto rounded-2xl p-4">
       {b && (() => {
         const def = BUILDING_DEFS[b.defId];
         const status = BIZ_STATUS[b.businessStatus];
+        const effCap = getEffectiveHousingCap(b);
         return (
           <div>
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-[18px] font-bold text-[var(--lc-ink)]">{def.name}</h2>
+                <h2 className="text-[18px] font-bold">
+                  {def.name}
+                  {def.housingCapacity > 0 && <span className="ml-1.5 text-[13px] font-semibold text-[var(--lc-amber)]">Lv.{b.level}</span>}
+                </h2>
                 <div className="mt-1 flex items-center gap-2">
-                  <span className={`rounded-full px-2 py-0.5 text-[13px] font-semibold ${status.cls}`}>
-                    {status.label}
-                  </span>
-                  <span className="tabular-nums text-[13px] text-[var(--lc-ink-muted)]">
-                    建于第 {b.builtDay} 天
-                  </span>
+                  <span className={`rounded-full px-2 py-0.5 text-[13px] font-semibold ${status.cls}`}>{status.label}</span>
+                  <span className="tabular-nums text-[13px] text-[var(--lc-ink-muted)]">建于第 {b.builtDay} 天</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => gameController.selectBuilding(null)}
-                className="lc-btn rounded-lg p-1 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
-              >
+              <button type="button" onClick={() => gameController.selectBuilding(null)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
                 <X size={16} />
               </button>
             </div>
 
-            <p className="mt-2.5 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">{def.shortDesc}</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">{def.shortDesc}</p>
 
-            {/* Causal Warning Block */}
-            {!b.roadConnected && (
-              <div className="mt-3 rounded-xl bg-[var(--lc-danger-soft)] p-2.5 text-[13px] leading-snug text-[var(--lc-danger)]">
-                原因：周围街道尚未连通西侧主干道。<br />
-                建议：铺设街道连接即可恢复入住与营业。
-              </div>
-            )}
             {b.defId === 'landmark_cathedral' && (
-              <div className="mt-3 rounded-xl bg-[var(--lc-amber-soft)] p-2.5 text-[13px] leading-snug text-[#7c4c10]">
-                圣光大教堂第一阶段已作为俯视地标开放，每日带来观光收入 ${def.touristRevenuePerDay}。完整内部彩窗、管风琴、长椅静坐与第一人称步入将在 Phase 5 接入。
+              <button
+                type="button"
+                onClick={() => gameController.enterCathedralInterior()}
+                className="lc-btn mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lc-accent)] py-2 text-[14px] font-bold text-white hover:bg-[var(--lc-accent-hover)]"
+              >
+                <Landmark size={16} />
+                步入圣光大教堂（第一人称）
+              </button>
+            )}
+
+            {!b.roadConnected && (
+              <div className="mt-3 rounded-xl bg-[var(--lc-danger-soft)] p-2.5 text-[13px] text-[var(--lc-danger)]">
+                未连通西侧主干道，铺设街道相连即可恢复运行。
               </div>
             )}
 
-            <div className="mt-3 space-y-2 border-t border-[var(--lc-border)] pt-3 text-[14px]">
-              {def.housingCapacity > 0 && (
+            {def.housingCapacity > 0 && b.level < 3 && (
+              <div className="mt-3 rounded-xl bg-[var(--lc-surface-soft)] p-2.5 text-[13px]">
                 <div className="flex justify-between">
-                  <span className="text-[var(--lc-ink-muted)]">入住人口</span>
-                  <span className="tabular-nums font-bold">{b.residentIds.length} / {def.housingCapacity}</span>
+                  <span>自主升级进度（富裕与环境）</span>
+                  <span className="tabular-nums font-semibold">{Math.round(b.upgradeProgress)}%</span>
                 </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/10">
+                  <div className="h-full bg-[var(--lc-amber)]" style={{ width: `${Math.min(100, b.upgradeProgress)}%` }} />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3 space-y-1.5 border-t border-[var(--lc-border)] pt-3 text-[14px]">
+              {def.housingCapacity > 0 && (
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">入住人口</span><span className="tabular-nums font-bold">{b.residentIds.length} / {effCap}</span></div>
               )}
               {def.jobCapacity > 0 && (
                 <>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--lc-ink-muted)]">在岗人数</span>
-                    <span className="tabular-nums font-bold">{b.workerIds.length} / {def.jobCapacity}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--lc-ink-muted)]">经营资金</span>
-                    <span className="tabular-nums font-bold">${Math.round(b.businessFund)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--lc-ink-muted)]">今日 / 昨日营收</span>
-                    <span className="tabular-nums font-semibold">
-                      ${Math.round(b.todayRevenue)} / ${Math.round(b.lastDayRevenue)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--lc-ink-muted)]">日薪支出</span>
-                    <span className="tabular-nums">${def.wagePerDay} × {b.workerIds.length}</span>
-                  </div>
+                  <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">在岗人数</span><span className="tabular-nums font-bold">{b.workerIds.length} / {def.jobCapacity}</span></div>
+                  <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">经营资金</span><span className="tabular-nums font-bold">${Math.round(b.businessFund)}</span></div>
+                  <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">今日 / 昨日营收</span><span className="tabular-nums font-semibold">${Math.round(b.todayRevenue)} / ${Math.round(b.lastDayRevenue)}</span></div>
                 </>
               )}
               {def.itemPrice > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-[var(--lc-ink-muted)]">今日 / 昨日客流</span>
-                  <span className="tabular-nums font-semibold">{b.todayCustomers} / {b.lastDayCustomers}</span>
-                </div>
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">今日 / 昨日客流</span><span className="tabular-nums font-semibold">{b.todayCustomers} / {b.lastDayCustomers}</span></div>
               )}
-              <div className="flex justify-between">
-                <span className="text-[var(--lc-ink-muted)]">每日维护费</span>
-                <span className="tabular-nums">${def.dailyUpkeep}</span>
-              </div>
+              {def.healthBonus > 0 && (
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">健康加成</span><span className="tabular-nums font-semibold text-[var(--lc-accent)]">+{def.healthBonus}</span></div>
+              )}
+              {def.educationBonus > 0 && (
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">教育进修</span><span className="tabular-nums font-semibold text-[var(--lc-accent)]">+{def.educationBonus}</span></div>
+              )}
+              {def.touristRevenuePerDay > 0 && (
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">观光收入</span><span className="tabular-nums font-semibold text-[var(--lc-amber)]">+${def.touristRevenuePerDay}/日</span></div>
+              )}
+              <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">每日维护费</span><span className="tabular-nums">${def.dailyUpkeep}</span></div>
             </div>
 
             {hud.selectedBuildingPeople.length > 0 && (
-              <div className="mt-4 border-t border-[var(--lc-border)] pt-3">
-                <div className="text-[14px] font-bold text-[var(--lc-ink)]">
-                  关联居民（点击查看与跟随）
-                </div>
+              <div className="mt-3.5 border-t border-[var(--lc-border)] pt-3">
+                <div className="text-[14px] font-bold">关联居民（点击查看与跟随）</div>
                 <div className="mt-2 space-y-1.5">
                   {hud.selectedBuildingPeople.map((p) => (
                     <button
@@ -148,14 +144,10 @@ export function InspectorDrawer() {
                       className="lc-btn flex w-full items-center justify-between rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] px-2.5 py-1.5 text-left hover:border-[var(--lc-accent)]"
                     >
                       <div>
-                        <div className="text-[14px] font-semibold text-[var(--lc-ink)]">{p.name}</div>
-                        <div className="text-[13px] text-[var(--lc-ink-muted)]">
-                          {p.role} · {ACTIVITY_LABELS[p.activity]}
-                        </div>
+                        <div className="text-[14px] font-semibold">{p.name}</div>
+                        <div className="text-[13px] text-[var(--lc-ink-muted)]">{p.role} · {ACTIVITY_LABELS[p.activity]}</div>
                       </div>
-                      <span className="tabular-nums text-[13px] font-semibold text-[var(--lc-accent)]">
-                        {p.happiness}%
-                      </span>
+                      <span className="tabular-nums text-[13px] font-semibold text-[var(--lc-accent)]">{p.happiness}%</span>
                     </button>
                   ))}
                 </div>
@@ -172,16 +164,12 @@ export function InspectorDrawer() {
           <div>
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-[18px] font-bold text-[var(--lc-ink)]">{r.name}</h2>
+                <h2 className="text-[18px] font-bold">{r.name}</h2>
                 <div className="mt-0.5 text-[13px] text-[var(--lc-ink-muted)]">
-                  {r.age} 岁 · {pers.label} · 幸福度 {Math.round(r.happiness)}%
+                  {r.gender === 'female' ? '女' : '男'} · {r.age}岁（{LIFE_STAGE_LABELS[r.lifeStage]}）· {pers.label}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => gameController.selectResident(null)}
-                className="lc-btn rounded-lg p-1 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
-              >
+              <button type="button" onClick={() => gameController.selectResident(null)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
                 <X size={16} />
               </button>
             </div>
@@ -189,53 +177,30 @@ export function InspectorDrawer() {
             <button
               type="button"
               onClick={() => gameController.toggleFollowResident(r.id)}
-              className={`lc-btn mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-[14px] font-semibold ${
-                following
-                  ? 'bg-[var(--lc-accent)] text-white'
-                  : 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+              className={`lc-btn mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-[14px] font-semibold ${
+                following ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
               }`}
             >
               <Eye size={15} />
               {following ? '取消镜头跟随' : '镜头跟随居民'}
             </button>
 
-            <div className="mt-3 space-y-2 border-t border-[var(--lc-border)] pt-3 text-[13px]">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-[var(--lc-ink-muted)]"><Home size={14} />住所</span>
-                <button
-                  type="button"
-                  onClick={() => gameController.selectBuilding(r.homeBuildingId)}
-                  className="font-semibold text-[var(--lc-accent)] hover:underline"
-                >
-                  {hud.selectedResidentHomeName}
-                </button>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-[var(--lc-ink-muted)]"><Briefcase size={14} />职业</span>
-                {r.workplaceId !== null && hud.selectedResidentJobName ? (
-                  <button
-                    type="button"
-                    onClick={() => gameController.selectBuilding(r.workplaceId)}
-                    className="font-semibold text-[var(--lc-accent)] hover:underline"
-                  >
-                    {hud.selectedResidentJobName}
-                  </button>
-                ) : (
-                  <span className="font-semibold text-[var(--lc-danger)]">待业中</span>
-                )}
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--lc-ink-muted)]">个人积蓄</span>
-                <span className="tabular-nums font-bold">${Math.round(r.wealth)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--lc-ink-muted)]">当前行为</span>
-                <span className="font-semibold text-[var(--lc-ink)]">{ACTIVITY_LABELS[r.activity]}</span>
-              </div>
-              <div className="text-[var(--lc-ink-muted)] leading-snug">性格：{pers.desc}</div>
+            <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-[var(--lc-surface-soft)] px-2.5 py-1.5 text-[13px]">
+              <Sparkles size={14} className="text-[var(--lc-amber)] shrink-0" />
+              <span>愿望：{r.aspiration}</span>
             </div>
 
-            <div className="mt-3 space-y-2 border-t border-[var(--lc-border)] pt-3">
+            <div className="mt-3 space-y-1.5 border-t border-[var(--lc-border)] pt-2.5 text-[13px]">
+              <div className="flex justify-between"><span className="flex items-center gap-1 text-[var(--lc-ink-muted)]"><Home size={13} />住所</span><button type="button" onClick={() => gameController.selectBuilding(r.homeBuildingId)} className="font-semibold text-[var(--lc-accent)] hover:underline">{hud.selectedResidentHomeName}</button></div>
+              <div className="flex justify-between"><span className="flex items-center gap-1 text-[var(--lc-ink-muted)]"><Briefcase size={13} />职业</span>{r.workplaceId !== null && hud.selectedResidentJobName ? <button type="button" onClick={() => gameController.selectBuilding(r.workplaceId)} className="font-semibold text-[var(--lc-accent)] hover:underline">{hud.selectedResidentJobName} · Lv.{r.jobLevel}</button> : <span className="text-[var(--lc-ink-muted)]">{r.lifeStage === 'child' ? '在读少年' : '待业中'}</span>}</div>
+              <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">学历</span><span className="font-semibold">{EDUCATION_LABELS[r.education]}{r.education !== 'graduate' ? ` (${Math.round(r.educationProgress)}%)` : ''}</span></div>
+              <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">家庭</span><span>家庭 #{r.familyId}{hud.selectedResidentSpouseName ? ` · 配偶：${hud.selectedResidentSpouseName}` : ''}{r.childrenIds.length > 0 ? ` · ${r.childrenIds.length} 子女` : ''}</span></div>
+              <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">财富 / 日薪</span><span className="tabular-nums font-bold">${Math.round(r.wealth)} / ${Math.round(r.income)}</span></div>
+              <div className="flex justify-between"><span className="flex items-center gap-1 text-[var(--lc-ink-muted)]"><Heart size={13} />健康 / 幸福</span><span className="tabular-nums font-semibold">{Math.round(r.health)}% / {Math.round(r.happiness)}%</span></div>
+              <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">当前行为</span><span className="font-semibold">{ACTIVITY_LABELS[r.activity]}</span></div>
+            </div>
+
+            <div className="mt-3 space-y-1.5 border-t border-[var(--lc-border)] pt-2.5">
               <NeedBar label="精力" value={r.needs.energy} />
               <NeedBar label="温饱" value={r.needs.hunger} />
               <NeedBar label="社交" value={r.needs.social} />
@@ -243,34 +208,31 @@ export function InspectorDrawer() {
             </div>
 
             {hud.selectedResidentRelations.length > 0 && (
-              <div className="mt-3 border-t border-[var(--lc-border)] pt-3">
-                <div className="flex items-center gap-1.5 text-[14px] font-bold text-[var(--lc-ink)]">
-                  <HeartHandshake size={15} className="text-[var(--lc-accent)]" />
-                  社交关系
-                </div>
-                <div className="mt-1.5 space-y-1">
-                  {hud.selectedResidentRelations.slice(0, 5).map((rel) => (
+              <div className="mt-3 border-t border-[var(--lc-border)] pt-2.5">
+                <div className="flex items-center gap-1.5 text-[14px] font-bold"><HeartHandshake size={14} className="text-[var(--lc-accent)]" />社交关系</div>
+                <div className="mt-1 space-y-1">
+                  {hud.selectedResidentRelations.slice(0, 6).map((rel) => (
                     <button
                       key={rel.id}
                       type="button"
                       onClick={() => gameController.selectResident(rel.id, false)}
                       className="lc-btn flex w-full justify-between rounded-lg px-2 py-1 text-[13px] hover:bg-[var(--lc-surface-soft)]"
                     >
-                      <span className="font-medium">{rel.name}</span>
-                      <span className="tabular-nums text-[var(--lc-accent)]">好感 {rel.score}</span>
+                      <span>{rel.name} <span className="text-[var(--lc-ink-muted)]">({RELATION_LABELS[rel.type]})</span></span>
+                      <span className="tabular-nums text-[var(--lc-accent)]">{rel.score}</span>
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="mt-3 border-t border-[var(--lc-border)] pt-3">
-              <div className="text-[14px] font-bold text-[var(--lc-ink)]">人生事件记录</div>
-              <div className="mt-2 space-y-2 text-[13px] leading-snug">
-                {r.events.map((ev) => (
-                  <div key={ev.id} className="border-l-2 border-[var(--lc-accent)] pl-2.5">
-                    <span className="tabular-nums text-[var(--lc-ink-muted)]">第 {ev.day} 天 </span>
-                    <span className="text-[var(--lc-ink)]">{ev.text}</span>
+            <div className="mt-3 border-t border-[var(--lc-border)] pt-2.5">
+              <div className="text-[14px] font-bold">人生事件记录</div>
+              <div className="mt-1.5 space-y-1.5 text-[13px] leading-snug">
+                {r.events.slice(0, 12).map((ev) => (
+                  <div key={ev.id} className="border-l-2 border-[var(--lc-accent)] pl-2">
+                    <span className="tabular-nums text-[var(--lc-ink-muted)]">D{ev.day} </span>
+                    <span>{ev.text}</span>
                   </div>
                 ))}
               </div>

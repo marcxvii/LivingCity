@@ -1,5 +1,11 @@
 import type { BuildingDefId } from '../content/buildings';
-import type { PersonalityId } from '../content/residents';
+import type { PolicyId } from '../content/policies';
+import type {
+  EducationLevel,
+  LifeStage,
+  PersonalityId,
+  RelationshipType,
+} from '../content/residents';
 import type { MilestoneRequirement } from '../content/milestones';
 import type { RngState } from './rng';
 
@@ -23,13 +29,15 @@ export interface BuildingInstance {
   gx: number;
   gz: number;
   rotation: number; // 0, 1, 2, 3 (×90°)
-  roadConnected: boolean; // adjacent to a road connected to the external highway
+  level: 1 | 2 | 3; // autonomous residential upgrade tier!
+  upgradeProgress: number; // 0..100
+  roadConnected: boolean;
   hasAnyAdjacentRoad: boolean;
   builtDay: number;
-  // Economy (for commercial & employment)
   businessFund: number;
   businessStatus: BusinessStatus;
   daysUnprofitable: number;
+  suspendedDays: number;
   todayRevenue: number;
   todayPayroll: number;
   todayImports: number;
@@ -37,12 +45,9 @@ export interface BuildingInstance {
   lastDayRevenue: number;
   lastDayPayroll: number;
   lastDayCustomers: number;
-  // Cached occupancy IDs (kept in sync with resident records)
   residentIds: number[];
   workerIds: number[];
-  // Aesthetic variant index (0..2) derived deterministically
   variant: number;
-  // Cached door/access world XZ
   accessCell: { x: number; z: number } | null;
 }
 
@@ -51,44 +56,59 @@ export interface ResidentEvent {
   day: number;
   hour: number;
   text: string;
-  kind: 'move' | 'job' | 'money' | 'social' | 'civic' | 'warn';
+  kind: 'move' | 'job' | 'money' | 'social' | 'civic' | 'warn' | 'family' | 'edu';
 }
 
 export interface ResidentNeeds {
-  energy: number; // 0..100
-  hunger: number; // 0..100
-  social: number; // 0..100
-  fun: number; // 0..100
+  energy: number;
+  hunger: number;
+  social: number;
+  fun: number;
 }
 
 export interface Resident {
   id: number;
   name: string;
+  gender: 'male' | 'female';
   age: number;
+  ageDaysAccum: number;
+  lifeStage: LifeStage;
   personality: PersonalityId;
   outfitColor: number;
   hairColor: number;
+  // Family & lineage
+  familyId: number;
+  spouseId: number | null;
+  parentIds: number[];
+  childrenIds: number[];
+  // Career & education
   homeBuildingId: number;
   workplaceId: number | null;
+  jobLevel: 1 | 2 | 3;
+  education: EducationLevel;
+  educationProgress: number; // 0..100
+  // Life metrics
   wealth: number;
+  income: number; // latest effective daily wage
+  health: number; // 0..100
   happiness: number; // 0..100
+  aspiration: string;
   needs: ResidentNeeds;
   activity: ResidentActivity;
   targetBuildingId: number | null;
-  // World position + smooth waypoint path (authoritative for sync & interpolation)
+  // Spatial motion
   x: number;
   z: number;
   path: Array<{ x: number; z: number }>;
   pathIndex: number;
-  moveSpeed: number; // meters per game-hour
-  // Timers & state trackers
+  moveSpeed: number;
+  // Trackers
   activityTimerHours: number;
   unhappyHours: number;
   workHoursToday: number;
   lastWagePaid: number;
-  // Social relationships: residentId -> score (0..100)
   relationships: Record<number, number>;
-  // Real chronological simulation events
+  relationshipTypes: Record<number, RelationshipType>;
   events: ResidentEvent[];
 }
 
@@ -127,6 +147,7 @@ export interface DailyLedgerSnapshot {
   netTreasury: number;
   population: number;
   avgHappiness: number;
+  avgHealth: number;
 }
 
 export interface TodayLedger {
@@ -160,38 +181,51 @@ export interface CitySimState {
   schemaVersion: number;
   cityName: string;
   rng: RngState;
-  day: number; // starts at 1
-  hour: number; // 0..24
+  day: number;
+  hour: number;
   totalHours: number;
+  arrivalCooldownHours?: number;
   speed: SimSpeed;
   treasury: number;
-  // Map occupancy
-  roads: number[]; // sorted cellKey array (serialized cleanly)
-  connectedRoads: number[]; // BFS-connected cellKey array
+  roads: number[];
+  connectedRoads: number[];
   buildings: BuildingInstance[];
-  // Entities
   residents: Resident[];
-  // ID sequences
+  activePolicies: PolicyId[];
   nextBuildingId: number;
   nextResidentId: number;
+  nextFamilyId: number;
   nextEventId: number;
-  // Economy
   totals: FinancialTotals;
   today: TodayLedger;
   history: DailyLedgerSnapshot[];
-  // Progression
   unlockedMilestones: number[];
-  // Recent city feed
   cityEvents: CityEventLog[];
 }
 
 export interface HudMilestoneInfo {
-  currentMilestoneId: number | null; // null = all unlocked
+  currentMilestoneId: number | null;
   name: string;
   subtitle: string;
   requirements: MilestoneRequirement[];
   unlockedIds: number[];
   allCompleted: boolean;
+}
+
+export interface ResidentListItem {
+  id: number;
+  name: string;
+  age: number;
+  lifeStage: LifeStage;
+  personality: PersonalityId;
+  education: EducationLevel;
+  happiness: number;
+  health: number;
+  wealth: number;
+  activity: ResidentActivity;
+  hasJob: boolean;
+  familyId: number;
+  spouseId: number | null;
 }
 
 export interface HudSnapshot {
@@ -208,10 +242,16 @@ export interface HudSnapshot {
   jobCapacity: number;
   unemploymentRate: number;
   avgHappiness: number;
+  avgHealth: number;
+  marriedPairs: number;
+  educatedCount: number;
   activeShops: number;
   strugglingBusinesses: number;
   buildingCount: number;
   roadCount: number;
+  hasCathedral: boolean;
+  cathedralBuildingId: number | null;
+  activePolicies: PolicyId[];
   milestone: HudMilestoneInfo;
   diagnostics: CityDiagnostic[];
   onboarding: OnboardingStep[];
@@ -219,11 +259,14 @@ export interface HudSnapshot {
   today: TodayLedger;
   totals: FinancialTotals;
   history: DailyLedgerSnapshot[];
+  residentList: ResidentListItem[];
+  cathedralVisitors: Array<{ id: number; name: string; outfitColor: number; activity: 'visiting' | 'praying' }>;
   selectedBuilding: BuildingInstance | null;
   selectedResident: Resident | null;
   selectedResidentHomeName: string | null;
   selectedResidentJobName: string | null;
-  selectedResidentRelations: Array<{ id: number; name: string; score: number }>;
+  selectedResidentSpouseName: string | null;
+  selectedResidentRelations: Array<{ id: number; name: string; score: number; type: RelationshipType }>;
   selectedBuildingPeople: Array<{ id: number; name: string; role: '住户' | '员工'; happiness: number; activity: ResidentActivity }>;
 }
 

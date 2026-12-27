@@ -15,35 +15,47 @@ import {
   normalize,
   pow,
   max,
+  uniform,
 } from 'three/tsl';
 
+export interface SkyUniforms {
+  zenith: { value: THREE.Color };
+  midSky: { value: THREE.Color };
+  horizon: { value: THREE.Color };
+  sunDir: { value: THREE.Vector3 };
+  sunColor: { value: THREE.Color };
+  sunStrength: { value: number };
+  cloudColor: { value: THREE.Color };
+}
+
 /**
- * Bright, airy sunlit morning sky dome inspired by Town to City / Tiny Glade / Foundation.
- * Clear cerulean zenith -> powder blue mid-sky -> warm ivory-apricot horizon haze + drifting sunlit clouds!
+ * Dynamic Day-Night Sky Dome driven by TSL uniforms synchronized to simulation hour (0..24)!
  */
-export function createDaylightSkyMaterial() {
+export function createDaylightSkyMaterial(): { mat: THREE.MeshBasicNodeMaterial; uniforms: SkyUniforms } {
   const mat = new THREE.MeshBasicNodeMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
   });
+
+  const zenith = uniform(new THREE.Color(0.28, 0.56, 0.86));
+  const midSky = uniform(new THREE.Color(0.61, 0.80, 0.94));
+  const horizon = uniform(new THREE.Color(0.95, 0.91, 0.82));
+  const sunDir = uniform(new THREE.Vector3(-0.56, 0.52, 0.64).normalize());
+  const sunColor = uniform(new THREE.Color(1.0, 0.94, 0.78));
+  const sunStrength = uniform(0.9);
+  const cloudColor = uniform(new THREE.Color(0.98, 0.97, 0.94));
+
   const dir = normalize(positionWorld);
   const elev = clamp(dir.y.mul(1.05).add(0.05), 0.0, 1.0);
-
-  const zenith = vec3(0.28, 0.56, 0.86);
-  const midSky = vec3(0.61, 0.80, 0.94);
-  const horizon = vec3(0.95, 0.91, 0.82);
 
   let col = mix(horizon, midSky, smoothstep(0.02, 0.34, elev));
   col = mix(col, zenith, smoothstep(0.28, 0.88, elev));
 
-  // Warm sunlit glow aligned toward southwest sun direction
-  const sunDir = normalize(vec3(-0.56, 0.52, 0.64));
-  const sunDot = max(float(0.0), dot(dir, sunDir));
-  col = col.add(vec3(1.0, 0.92, 0.72).mul(pow(sunDot, float(6.0)).mul(0.32)));
-  col = col.add(vec3(1.0, 0.97, 0.88).mul(pow(sunDot, float(96.0)).mul(0.9)));
+  const sunDot = max(float(0.0), dot(dir, normalize(sunDir)));
+  col = col.add(sunColor.mul(pow(sunDot, float(6.0)).mul(0.32).mul(sunStrength)));
+  col = col.add(sunColor.mul(pow(sunDot, float(96.0)).mul(0.9).mul(sunStrength)));
 
-  // Soft painterly drifting cumulus cloud ribbons
   const t = time.mul(0.008);
   const cloudUV = vec2(
     dir.x.mul(2.1).div(max(float(0.24), elev.add(0.18))).add(t),
@@ -54,15 +66,14 @@ export function createDaylightSkyMaterial() {
   const cloudMask = smoothstep(0.46, 0.86, c1.mul(0.58).add(c2.mul(0.42)))
     .mul(smoothstep(0.05, 0.24, elev))
     .mul(smoothstep(0.92, 0.35, elev));
-  col = mix(col, vec3(0.98, 0.97, 0.94), cloudMask.mul(0.48));
+  col = mix(col, cloudColor, cloudMask.mul(0.46));
 
   mat.colorNode = col;
-  return mat;
+  return { mat, uniforms: { zenith, midSky, horizon, sunDir, sunColor, sunStrength, cloudColor } };
 }
 
 /**
- * Shimmering sunlit Azure River (`晴岚河`) TSL NodeMaterial with layered gentle ripples,
- * sky/depth turquoise gradient, and subtle shoreline brightness!
+ * Shimmering sunlit Azure River (`晴岚河`) TSL NodeMaterial.
  */
 export function createRiverWaterMaterial() {
   const mat = new THREE.MeshPhysicalNodeMaterial({
@@ -91,7 +102,6 @@ export function createRiverWaterMaterial() {
 
 /**
  * Painterly meadow & hillside terrain material driven by world-space elevation & soft multi-octave noise.
- * Rich sunlit emerald-olive hues inspired by Town to City & Tiny Glade!
  */
 export function createTerrainMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({
@@ -108,20 +118,17 @@ export function createTerrainMaterial() {
   const n3 = cos(wp.x.mul(0.16).sub(wp.y.mul(0.14))).mul(0.5).add(0.5);
   const meadowMix = n1.mul(0.54).add(n2.mul(0.30)).add(n3.mul(0.16));
 
-  // Rich linear-space greens (warm golden sunlit meadow vs cool sage shade patches)
   const meadowCool = vec3(0.19, 0.36, 0.13);
   const meadowBase = vec3(0.26, 0.45, 0.16);
   const meadowSun = vec3(0.39, 0.56, 0.20);
   let grass = mix(meadowCool, meadowBase, smoothstep(0.18, 0.58, meadowMix));
   grass = mix(grass, meadowSun, smoothstep(0.60, 0.90, meadowMix));
 
-  // Soft golden shoreline sand & pebble riverbanks below Y = 0.0
   const sand = vec3(0.76, 0.65, 0.45);
   const riverBed = vec3(0.26, 0.42, 0.40);
   let col = mix(riverBed, sand, smoothstep(-2.4, -0.35, wy));
   col = mix(col, grass, smoothstep(-0.30, 0.18, wy));
 
-  // Gentle distant limestone slope variation + soft sage-blue rolling hills
   const stone = vec3(0.50, 0.48, 0.43);
   col = mix(col, stone, smoothstep(0.14, 0.42, slope).mul(smoothstep(1.2, 6.0, wy)));
   const ridge = vec3(0.28, 0.42, 0.29);

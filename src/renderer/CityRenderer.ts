@@ -19,11 +19,21 @@ import { cellKey, getRoadBitmask } from '../world/roadNetwork';
 import type { ActiveTool, PerfStats } from '../game/useGameStore';
 import type { WorldGeometrySnapshot } from '../workers/protocol';
 import {
+  CathedralInteriorScene,
+  type CathedralInteractionState,
+} from '../features/cathedral/CathedralInteriorScene';
+import { SISTER_SERENE_DIALOGUE } from '../features/cathedral/cathedralConstants';
+import { CityWalkPhysics } from '../features/firstPerson/CityWalkPhysics';
+import {
   createDaylightSkyMaterial,
   createRiverWaterMaterial,
   createTerrainMaterial,
+  type SkyUniforms,
 } from './shaders';
 import { createContactShadowTexture, createRoadTextures } from './textures';
+
+export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior';
+export type LightingMode = 'auto' | 'day' | 'dusk' | 'night';
 
 export interface RendererCallbacks {
   onCellHover?: (gx: number | null, gz: number | null, previewCost?: number, warning?: string) => void;
@@ -33,6 +43,9 @@ export interface RendererCallbacks {
   onSelectBuilding?: (id: number | null) => void;
   onSelectResident?: (id: number | null) => void;
   onPerfUpdate?: (perf: PerfStats) => void;
+  onCathedralState?: (state: CathedralInteractionState | null) => void;
+  onDialogueChange?: (node: { speaker: string; text: string; replies: Array<{ label: string; next?: number }> } | null) => void;
+  onNearCityCathedral?: (near: boolean) => void;
 }
 
 interface ResidentVisual {
@@ -49,6 +62,7 @@ interface ResidentVisual {
   heading: number;
   targetHeading: number;
   activityCode: number;
+  scale: number;
   phase: number;
 }
 
@@ -57,6 +71,15 @@ interface BuildingVisual {
   root: THREE.Group;
   spawnProgress: number;
   alertSprite?: THREE.Mesh;
+  upgradeCrown?: THREE.Mesh;
+}
+
+interface CommuterCar {
+  mesh: THREE.Group;
+  a: { x: number; z: number };
+  b: { x: number; z: number };
+  t: number;
+  speed: number;
 }
 
 function mulberry32(seed: number) {
@@ -70,13 +93,6 @@ function mulberry32(seed: number) {
 }
 
 function selectRoadTextureAndRot(mask: number): { key: 'straight' | 'corner' | 'tJunction' | 'cross' | 'deadEnd' | 'isolated'; rotY: number } {
-  // Texture base orientations:
-  // straight: N+S (1|4=5)
-  // corner: N+E (1|2=3)
-  // tJunction: N+E+S (1|2|4=7)
-  // cross: N+E+S+W (15)
-  // deadEnd: S (4)
-  // Three.js Y rotation rotates +Z->+X counterclockwise: +PI/2 turns N(-Z) to W(-X), -PI/2 turns N(-Z) to E(+X).
   const n = (mask & 1) !== 0;
   const e = (mask & 2) !== 0;
   const s = (mask & 4) !== 0;
@@ -96,16 +112,45 @@ function selectRoadTextureAndRot(mask: number): { key: 'straight' | 'corner' | '
     if (n && e) return { key: 'corner', rotY: 0 };
     if (e && s) return { key: 'corner', rotY: -Math.PI * 0.5 };
     if (s && w) return { key: 'corner', rotY: Math.PI };
-    return { key: 'corner', rotY: Math.PI * 0.5 }; // w && n
+    return { key: 'corner', rotY: Math.PI * 0.5 };
   }
   if (cnt === 1) {
     if (s) return { key: 'deadEnd', rotY: 0 };
     if (e) return { key: 'deadEnd', rotY: Math.PI * 0.5 };
     if (n) return { key: 'deadEnd', rotY: Math.PI };
-    return { key: 'deadEnd', rotY: -Math.PI * 0.5 }; // w
+    return { key: 'deadEnd', rotY: -Math.PI * 0.5 };
   }
   return { key: 'isolated', rotY: 0 };
 }
+
+const ALL_MODEL_KEYS = [
+  'house_detached',
+  'house_townhouse',
+  'apartment_small',
+  'house_luxury',
+  'apartment_highrise',
+  'shop_convenience',
+  'shop_cafe',
+  'shop_bookstore',
+  'shop_restaurant',
+  'shop_supermarket',
+  'work_workshop',
+  'work_service',
+  'work_office',
+  'work_tech',
+  'park_small',
+  'plaza_fountain',
+  'civic_school',
+  'civic_library',
+  'civic_hospital',
+  'civic_sports',
+  'transit_stop',
+  'decor_tree',
+  'tree_olive',
+  'tree_blossom',
+  'tree_gold',
+  'cathedral_exterior',
+] as const;
 
 export class CityRenderer {
   private container: HTMLElement;
@@ -114,23 +159,27 @@ export class CityRenderer {
   private scene = new THREE.Scene();
   private camera!: THREE.PerspectiveCamera;
   private sunLight!: THREE.DirectionalLight;
+  private hemiLight!: THREE.HemisphereLight;
+  private rimLight!: THREE.DirectionalLight;
+  private skyUniforms!: SkyUniforms;
+  private windowMats: Array<{ mat: { emissiveIntensity: number }; day: number; dusk: number; night: number }> = [];
+  private lampBulbMat = new THREE.MeshBasicNodeMaterial({ color: 0xfff0c8 });
 
-  // Model template library
   private templates = new Map<string, THREE.Object3D>();
   private roadTextures!: ReturnType<typeof createRoadTextures>;
   private contactShadowTex!: THREE.CanvasTexture;
 
-  // Scene groups
   private roadGroup = new THREE.Group();
   private buildingGroup = new THREE.Group();
   private residentGroup = new THREE.Group();
+  private carGroup = new THREE.Group();
   private previewGroup = new THREE.Group();
   private gridOverlay!: THREE.LineSegments;
   private selectionRing!: THREE.Mesh;
   private starterBeacon!: THREE.Group;
   private eventAbort = new AbortController();
 
-  // Shared geometries & materials for residents
+  // Shared geometries & materials
   private resBodyGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.88, 10);
   private resHeadGeo = new THREE.SphereGeometry(0.23, 12, 10);
   private resHairGeo = new THREE.SphereGeometry(0.245, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
@@ -139,6 +188,7 @@ export class CityRenderer {
   private alertGeo = new THREE.OctahedronGeometry(0.95, 0);
   private alertRedMat = new THREE.MeshBasicNodeMaterial({ color: 0xd94b45 });
   private alertAmberMat = new THREE.MeshBasicNodeMaterial({ color: 0xe39b2e });
+  private crownMat = new THREE.MeshStandardNodeMaterial({ color: 0xe6bc5c, roughness: 0.35, metalness: 0.6 });
   private residentBodyMats = new Map<number, THREE.MeshStandardNodeMaterial>();
   private residentHairMats = new Map<number, THREE.MeshStandardNodeMaterial>();
 
@@ -148,12 +198,29 @@ export class CityRenderer {
   private connectedRoadSet = new Set<number>();
   private buildingVisuals = new Map<number, BuildingVisual>();
   private residentVisuals = new Map<number, ResidentVisual>();
+  private cars: CommuterCar[] = [];
+  private populationCount = 0;
+  private simHour = 9.5;
+  private lightingMode: LightingMode = 'auto';
   private selectedBuildingId: number | null = null;
   private followResidentId: number | null = null;
   private activeTool: ActiveTool = { kind: 'select' };
   private titleOrbit = true;
   private treasurySnapshot = 3800;
   private unlockedMilestones = new Set<number>();
+
+  // View modes & First-Person / Cathedral state
+  private viewMode: ViewMode = 'city';
+  private cityWalkPhysics = new CityWalkPhysics();
+  private cathedralScene: CathedralInteriorScene | null = null;
+  private fpYaw = 0;
+  private fpPitch = 0;
+  private fpPos = new THREE.Vector3(-72, 1.9, -4);
+  private cathSeated = false;
+  private cathSavedPos = new THREE.Vector3();
+  private cathTalking = false;
+  private isFPLooking = false;
+  private lastCathHudPush = 0;
 
   // Interaction state
   private raycaster = new THREE.Raycaster();
@@ -167,17 +234,17 @@ export class CityRenderer {
   private pointerDownPos = { x: 0, y: 0 };
   private keys = new Set<string>();
 
-  // Camera rig (damped spherical orbit framing starter meadow, Azure River & arched stone bridge!)
-  private camTarget = new THREE.Vector3(-42, 0, -6);
-  private camTargetDesired = new THREE.Vector3(-42, 0, -6);
-  private camDistance = 128;
-  private camDistanceDesired = 128;
-  private camYaw = -0.92;
-  private camYawDesired = -0.92;
-  private camPitch = 0.44; // graceful panoramic tilt toward river & hills
-  private camPitchDesired = 0.44;
+  // Camera rig (damped spherical orbit)
+  private camTarget = new THREE.Vector3(-72, 0, -4);
+  private camTargetDesired = new THREE.Vector3(-72, 0, -4);
+  private camDistance = 122;
+  private camDistanceDesired = 122;
+  private camYaw = -0.52;
+  private camYawDesired = -0.52;
+  private camPitch = 0.50;
+  private camPitchDesired = 0.50;
 
-  // Performance & lifecycle
+  // Perf & lifecycle
   private rafId: number | null = null;
   private disposed = false;
   private lastFrameMs = performance.now();
@@ -204,11 +271,8 @@ export class CityRenderer {
   }
 
   private async init(onProgress?: (label: string, pct: number) => void): Promise<void> {
-    onProgress?.('正在初始化 WebGPU 渲染管线…', 18);
-    this.renderer = new THREE.WebGPURenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
+    onProgress?.('正在初始化 WebGPU 渲染管线…', 15);
+    this.renderer = new THREE.WebGPURenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.container.clientWidth || window.innerWidth, this.container.clientHeight || window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -224,33 +288,34 @@ export class CityRenderer {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.container.innerHTML = '';
     this.container.appendChild(this.renderer.domElement);
 
-    // Camera
     const aspect = (this.container.clientWidth || window.innerWidth) / Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(44, aspect, 1.0, 1400);
+    this.camera = new THREE.PerspectiveCamera(46, aspect, 0.25, 1600);
 
-    // Scene atmosphere (airy horizon haze without washing out mid-ground meadow!)
+    const sky = createDaylightSkyMaterial();
+    this.skyUniforms = sky.uniforms;
     this.scene.background = new THREE.Color(0x8ec4ea);
-    this.scene.fog = new THREE.FogExp2(0xd6e6f0, 0.00088);
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(950, 32, 20), createDaylightSkyMaterial()));
+    this.scene.fog = new THREE.FogExp2(0xd6e6f0, 0.00105);
+    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(1050, 32, 20), sky.mat));
 
     this.setupLighting();
     this.roadTextures = createRoadTextures();
     this.contactShadowTex = createContactShadowTexture();
 
-    onProgress?.('正在生成晴岚河谷与自然地貌…', 38);
+    onProgress?.('正在生成晴岚河谷与自然地貌…', 35);
     this.buildTerrainAndRiver();
     this.buildSubtleGridOverlay();
     this.buildSelectionRing();
     this.buildStarterBeacon();
 
-    this.scene.add(this.roadGroup, this.buildingGroup, this.residentGroup, this.previewGroup);
+    this.scene.add(this.roadGroup, this.buildingGroup, this.residentGroup, this.carGroup, this.previewGroup);
 
-    onProgress?.('正在加载建筑模型与圣光大教堂外观…', 62);
+    onProgress?.('正在加载全部 24 种建筑与圣光大教堂模型…', 58);
     await this.loadModels();
 
-    onProgress?.('正在种植河谷林木与远景细节…', 85);
+    onProgress?.('正在种植河谷林木与石拱桥…', 86);
     this.buildScenicGroves();
     this.buildRiverFootbridge();
 
@@ -263,11 +328,9 @@ export class CityRenderer {
   }
 
   private setupLighting(): void {
-    // Cool cerulean sky vs warm earthy meadow bounce — crisp readable shadow sides!
-    const hemi = new THREE.HemisphereLight(0x98c8f2, 0x7c6744, 0.58);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x98c8f2, 0x7c6744, 0.58);
+    this.scene.add(this.hemiLight);
 
-    // Rich golden morning directional key with static-refreshed 2048 shadow map
     this.sunLight = new THREE.DirectionalLight(0xffdca0, 2.25);
     this.sunLight.position.set(-145, 165, 155);
     this.sunLight.castShadow = true;
@@ -278,16 +341,67 @@ export class CityRenderer {
     this.sunLight.shadow.camera.right = 225;
     this.sunLight.shadow.camera.top = 225;
     this.sunLight.shadow.camera.bottom = -225;
-    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.04;
     this.sunLight.shadow.radius = 2.6;
     this.sunLight.shadow.autoUpdate = false;
     this.sunLight.shadow.needsUpdate = true;
     this.scene.add(this.sunLight);
 
-    // Soft cool northeast fill rim for architectural crispness
-    const rim = new THREE.DirectionalLight(0x88b8e8, 0.42);
-    rim.position.set(140, 88, -145);
-    this.scene.add(rim);
+    this.rimLight = new THREE.DirectionalLight(0x88b8e8, 0.42);
+    this.rimLight.position.set(140, 88, -145);
+    this.scene.add(this.rimLight);
+  }
+
+  private applyDayNightLighting(): void {
+    const h =
+      this.lightingMode === 'day'
+        ? 11.5
+        : this.lightingMode === 'dusk'
+          ? 18.2
+          : this.lightingMode === 'night'
+            ? 22.8
+            : this.simHour;
+
+    // 0 = midnight, 1 = bright noon
+    const daylight = Math.max(0, Math.min(1, Math.sin(((h - 5.5) / 13.5) * Math.PI)));
+    const duskFactor = Math.max(0, 1 - Math.abs(h - 18.0) / 2.2) + Math.max(0, 1 - Math.abs(h - 6.2) / 1.8);
+    const dusk = Math.min(1, duskFactor);
+    const night = Math.max(0, Math.min(1, 1 - daylight * 1.4));
+
+    const zDay = new THREE.Color(0.28, 0.56, 0.86);
+    const zNight = new THREE.Color(0.03, 0.06, 0.16);
+    const zDusk = new THREE.Color(0.18, 0.24, 0.46);
+    const mDay = new THREE.Color(0.61, 0.80, 0.94);
+    const mNight = new THREE.Color(0.07, 0.13, 0.28);
+    const hDay = new THREE.Color(0.95, 0.91, 0.82);
+    const hDusk = new THREE.Color(0.96, 0.64, 0.46);
+    const hNight = new THREE.Color(0.14, 0.20, 0.34);
+
+    this.skyUniforms.zenith.value.copy(zNight).lerp(zDay, daylight).lerp(zDusk, dusk * 0.65);
+    this.skyUniforms.midSky.value.copy(mNight).lerp(mDay, daylight).lerp(hDusk, dusk * 0.35);
+    this.skyUniforms.horizon.value.copy(hNight).lerp(hDay, daylight).lerp(hDusk, dusk * 0.82);
+    this.skyUniforms.cloudColor.value.setRGB(0.22, 0.27, 0.40).lerp(new THREE.Color(0.98, 0.97, 0.94), daylight).lerp(new THREE.Color(1.0, 0.78, 0.64), dusk * 0.5);
+    this.skyUniforms.sunStrength.value = 0.15 + daylight * 0.75 + dusk * 0.35;
+
+    const ang = ((h - 6) / 12) * Math.PI;
+    const sy = Math.max(0.12, Math.sin(ang));
+    this.skyUniforms.sunDir.value.set(-Math.cos(ang), sy, 0.52).normalize();
+
+    (this.scene.fog as THREE.FogExp2).color.copy(this.skyUniforms.horizon.value);
+    (this.scene.background as THREE.Color).copy(this.skyUniforms.midSky.value);
+
+    this.sunLight.intensity = 0.36 + daylight * 1.88 + dusk * 0.42;
+    this.sunLight.color.setHex(0x6f91d8).lerp(new THREE.Color(0xffdca0), Math.max(daylight, dusk * 0.8)).lerp(new THREE.Color(0xff9b54), dusk * 0.72);
+    this.hemiLight.intensity = 0.24 + daylight * 0.36;
+    this.rimLight.intensity = 0.26 + night * 0.22;
+    this.renderer.toneMappingExposure = this.viewMode === 'cathedral_interior' ? 1.0 : 0.88 + daylight * 0.08 + night * 0.10;
+
+    // Warm subtle window glow & streetlamp tint at dusk/night (no blinding blown-out white slabs!)
+    for (const w of this.windowMats) {
+      w.mat.emissiveIntensity = w.day * daylight + w.dusk * dusk + w.night * night;
+    }
+    this.lampBulbMat.color.setHex(night > 0.35 || dusk > 0.35 ? 0xffe092 : 0xfff4d8);
   }
 
   private buildTerrainAndRiver(): void {
@@ -297,24 +411,18 @@ export class CityRenderer {
     geo.rotateX(-Math.PI * 0.5);
     const pos = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
-      const wx = pos.getX(i);
-      const wz = pos.getZ(i);
-      pos.setY(i, getTerrainHeight(wx, wz));
+      pos.setY(i, getTerrainHeight(pos.getX(i), pos.getZ(i)));
     }
     geo.computeVertexNormals();
     const terrain = new THREE.Mesh(geo, createTerrainMaterial());
     terrain.receiveShadow = true;
-    terrain.name = 'terrain';
     this.scene.add(terrain);
 
-    // Azure River (`晴岚河`) flat animated ribbon spanning full valley length
     const waterGeo = new THREE.PlaneGeometry(160, size, 16, 48);
     waterGeo.rotateX(-Math.PI * 0.5);
     const waterPos = waterGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < waterPos.count; i++) {
-      const localX = waterPos.getX(i);
-      const wz = waterPos.getZ(i);
-      waterPos.setX(i, getRiverCenterX(wz) + localX);
+      waterPos.setX(i, getRiverCenterX(waterPos.getZ(i)) + waterPos.getX(i));
     }
     waterGeo.computeVertexNormals();
     const water = new THREE.Mesh(waterGeo, createRiverWaterMaterial());
@@ -345,8 +453,19 @@ export class CityRenderer {
     this.scene.add(this.gridOverlay);
   }
 
+  private buildSelectionRing(): void {
+    const geo = new THREE.RingGeometry(0.92, 1.08, 32);
+    geo.rotateX(-Math.PI * 0.5);
+    this.selectionRing = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicNodeMaterial({ color: 0x2c7a6b, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.selectionRing.position.y = 0.24;
+    this.selectionRing.visible = false;
+    this.scene.add(this.selectionRing);
+  }
+
   private buildStarterBeacon(): void {
-    // Gentle pulsing teal anchor at the end of the pre-built west main avenue so players instantly see where to build!
     const [wx, wz] = gridToWorldCenter(MAP_CONFIG.starterRoadEndX, MAP_CONFIG.externalEntryCell.z);
     const g = new THREE.Group();
     const ring = new THREE.Mesh(
@@ -355,10 +474,7 @@ export class CityRenderer {
     );
     ring.rotation.x = -Math.PI * 0.5;
     ring.position.y = 0.28;
-    const pin = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.4, 0),
-      new THREE.MeshBasicNodeMaterial({ color: 0x2c9e82 }),
-    );
+    const pin = new THREE.Mesh(new THREE.OctahedronGeometry(1.4, 0), new THREE.MeshBasicNodeMaterial({ color: 0x2c9e82 }));
     pin.position.y = 5.5;
     g.add(ring, pin);
     g.position.set(wx + MAP_CONFIG.cellSize, 0, wz);
@@ -366,24 +482,7 @@ export class CityRenderer {
     this.scene.add(g);
   }
 
-  private buildSelectionRing(): void {
-    const geo = new THREE.RingGeometry(0.92, 1.08, 32);
-    geo.rotateX(-Math.PI * 0.5);
-    const mat = new THREE.MeshBasicNodeMaterial({
-      color: 0x2c7a6b,
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.selectionRing = new THREE.Mesh(geo, mat);
-    this.selectionRing.position.y = 0.24;
-    this.selectionRing.visible = false;
-    this.scene.add(this.selectionRing);
-  }
-
   private buildRiverFootbridge(): void {
-    // Charming stone-arched scenic bridge across the Azure River on the eastern vista
     const bz = -36;
     const cx = getRiverCenterX(bz);
     const span = getRiverHalfWidth(bz) * 2 + 18;
@@ -412,26 +511,10 @@ export class CityRenderer {
 
   private async loadModels(): Promise<void> {
     const loader = new GLTFLoader();
-    const keys = [
-      'house_detached',
-      'house_townhouse',
-      'apartment_small',
-      'shop_convenience',
-      'shop_cafe',
-      'work_workshop',
-      'work_office',
-      'park_small',
-      'plaza_fountain',
-      'decor_tree',
-      'tree_olive',
-      'tree_blossom',
-      'tree_gold',
-      'cathedral_exterior',
-    ];
-
     const seenMats = new Set<THREE.Material>();
+
     await Promise.all(
-      keys.map(async (key) => {
+      ALL_MODEL_KEYS.map(async (key) => {
         try {
           const gltf = await loader.loadAsync(`/models/${key}.glb`);
           const root = gltf.scene;
@@ -445,79 +528,34 @@ export class CityRenderer {
               if (mat) {
                 const nm = mat.name || '';
                 if (nm.includes('GlassRose') || nm.includes('GlassApse')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0xe8b578,
-                    emissive: new THREE.Color(0xf2c588),
-                    emissiveIntensity: 0.35,
-                    roughness: 0.28,
-                    metalness: 0.08,
-                    side: THREE.DoubleSide,
-                  });
+                  const gMat = new THREE.MeshStandardNodeMaterial({ color: 0xe8b578, emissive: new THREE.Color(0xf2c588), emissiveIntensity: 0.28, roughness: 0.28, metalness: 0.08, side: THREE.DoubleSide });
+                  this.windowMats.push({ mat: gMat, day: 0.26, dusk: 0.56, night: 0.82 });
+                  m.material = gMat;
                 } else if (nm.includes('GlassCool')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0x7ab4db,
-                    emissive: new THREE.Color(0x88c4ea),
-                    emissiveIntensity: 0.22,
-                    roughness: 0.26,
-                    side: THREE.DoubleSide,
-                  });
+                  const gMat = new THREE.MeshStandardNodeMaterial({ color: 0x7ab4db, emissive: new THREE.Color(0x88c4ea), emissiveIntensity: 0.22, roughness: 0.26, side: THREE.DoubleSide });
+                  this.windowMats.push({ mat: gMat, day: 0.20, dusk: 0.44, night: 0.66 });
+                  m.material = gMat;
                 } else if (nm.includes('GlassWarm') || nm.includes('Lancet') || nm.includes('GlowWarm')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0xebb972,
-                    emissive: new THREE.Color(0xf2c47e),
-                    emissiveIntensity: 0.28,
-                    roughness: 0.28,
-                    side: THREE.DoubleSide,
-                  });
+                  const gMat = new THREE.MeshStandardNodeMaterial({ color: 0xebb972, emissive: new THREE.Color(0xf2c47e), emissiveIntensity: 0.25, roughness: 0.28, side: THREE.DoubleSide });
+                  this.windowMats.push({ mat: gMat, day: 0.22, dusk: 0.50, night: 0.72 });
+                  m.material = gMat;
                 } else if (nm.includes('RoofSlate')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0x4b5f78,
-                    roughness: 0.62,
-                    metalness: 0.06,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0x4b5f78, roughness: 0.62, metalness: 0.06, side: THREE.DoubleSide });
                 } else if (nm.includes('Gold')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0xd4aa5a,
-                    roughness: 0.32,
-                    metalness: 0.80,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0xd4aa5a, roughness: 0.32, metalness: 0.80, side: THREE.DoubleSide });
                 } else if (nm.includes('Iron')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0x3b434d,
-                    roughness: 0.50,
-                    metalness: 0.60,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0x3b434d, roughness: 0.50, metalness: 0.60, side: THREE.DoubleSide });
                 } else if (nm.includes('Walnut')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0x6b4730,
-                    roughness: 0.66,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0x6b4730, roughness: 0.66, side: THREE.DoubleSide });
                 } else if (nm.includes('SlateFloor')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0x8b95a3,
-                    roughness: 0.65,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0x8b95a3, roughness: 0.65, side: THREE.DoubleSide });
                 } else if (nm.includes('Ivory')) {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0xeee4d2,
-                    roughness: 0.72,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0xeee4d2, roughness: 0.72, side: THREE.DoubleSide });
                 } else {
-                  m.material = new THREE.MeshStandardNodeMaterial({
-                    color: 0xe2d3ba,
-                    roughness: 0.78,
-                    side: THREE.DoubleSide,
-                  });
+                  m.material = new THREE.MeshStandardNodeMaterial({ color: 0xe2d3ba, roughness: 0.78, side: THREE.DoubleSide });
                 }
               }
             } else {
-              // Apply explicit harmonious Town-to-City / Tiny-Glade palette ONCE per unique material!
               const mat = m.material as THREE.MeshStandardMaterial;
               if (mat && !seenMats.has(mat)) {
                 seenMats.add(mat);
@@ -535,11 +573,24 @@ export class CityRenderer {
                 else if (nm === 'LC_Grass_Lawn') { mat.color.setHex(0x639949); }
                 else if (nm === 'LC_Grass_Bright') { mat.color.setHex(0x78ad56); }
                 else if (nm === 'LC_Wall_Brick') { mat.color.setHex(0xb86e52); mat.roughness = 0.82; }
+                else if (nm.includes('LC_Glass_')) {
+                  const isCurtain = key.includes('office') || key.includes('tech') || nm.toLowerCase().includes('blue') || nm.toLowerCase().includes('day') || nm.toLowerCase().includes('curtain');
+                  mat.color.setHex(isCurtain ? 0x526f86 : 0x6f7f8c);
+                  mat.roughness = 0.24;
+                  mat.metalness = 0.16;
+                  mat.emissive = new THREE.Color(isCurtain ? 0xe0b26c : 0xffbe68);
+                  mat.emissiveIntensity = 0.05;
+                  this.windowMats.push({
+                    mat,
+                    day: 0.04,
+                    dusk: isCurtain ? 0.24 : 0.36,
+                    night: isCurtain ? 0.34 : 0.54,
+                  });
+                }
               }
             }
           });
 
-          // Normalize cathedral exterior to fit cleanly on 4×7 cell lot (~30×54m) + stone courtyard plinth!
           if (key === 'cathedral_exterior') {
             root.updateMatrixWorld(true);
             const box = new THREE.Box3().setFromObject(root);
@@ -570,7 +621,6 @@ export class CityRenderer {
   }
 
   private buildScenicGroves(): void {
-    // Use InstancedMesh per mesh part inside each tree template for fast 60 FPS valley forests!
     const rand = mulberry32(42026);
     const treeKeys = ['tree_olive', 'tree_olive', 'tree_blossom', 'tree_gold'] as const;
     const placements: Record<string, Array<{ x: number; y: number; z: number; s: number; rot: number }>> = {
@@ -578,13 +628,11 @@ export class CityRenderer {
       tree_blossom: [],
       tree_gold: [],
     };
-
     for (let i = 0; i < 1250; i++) {
       const gx = Math.floor(rand() * MAP_CONFIG.gridSize);
       const gz = Math.floor(rand() * MAP_CONFIG.gridSize);
       if (!isScenicGroveAllowed(gx, gz)) continue;
       const [wx, wz] = gridToWorldCenter(gx, gz);
-      // Lush groves hugging the curving Azure River, gentle foothills & scenic valley edges!
       const nearRiver = Math.abs(wx - getRiverCenterX(wz)) < getRiverHalfWidth(wz) + 34;
       const nearEdge = Math.abs(wx) > 142 || Math.abs(wz) > 136;
       if (!nearRiver && !nearEdge && rand() > 0.16) continue;
@@ -593,27 +641,18 @@ export class CityRenderer {
       const h = getTerrainHeight(jx, jz);
       if (h < -0.05) continue;
       const pick = treeKeys[Math.floor(rand() * treeKeys.length)]!;
-      placements[pick]!.push({
-        x: jx,
-        y: h - 0.1,
-        z: jz,
-        s: 0.88 + rand() * 0.92,
-        rot: rand() * Math.PI * 2,
-      });
+      placements[pick]!.push({ x: jx, y: h - 0.1, z: jz, s: 0.88 + rand() * 0.92, rot: rand() * Math.PI * 2 });
     }
 
-    // Add gentle limestone riverbank boulders for Tiny Glade grounding!
     const rockGeo = new THREE.DodecahedronGeometry(1.3, 1);
     const rockMat = new THREE.MeshStandardNodeMaterial({ color: 0xc2bcb0, roughness: 0.92 });
-    const rockCount = 72;
-    const rockIm = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    const rockIm = new THREE.InstancedMesh(rockGeo, rockMat, 72);
     const rDummy = new THREE.Object3D();
-    for (let i = 0; i < rockCount; i++) {
+    for (let i = 0; i < 72; i++) {
       const wz = (rand() - 0.5) * 440;
       const side = rand() > 0.5 ? 1 : -1;
       const wx = getRiverCenterX(wz) + side * (getRiverHalfWidth(wz) + 2.5 + rand() * 6.5);
-      const y = getTerrainHeight(wx, wz);
-      rDummy.position.set(wx, y + 0.15, wz);
+      rDummy.position.set(wx, getTerrainHeight(wx, wz) + 0.15, wz);
       rDummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
       rDummy.scale.set(0.8 + rand() * 1.4, 0.45 + rand() * 0.55, 0.8 + rand() * 1.4);
       rDummy.updateMatrix();
@@ -650,14 +689,73 @@ export class CityRenderer {
     this.sunLight.shadow.needsUpdate = true;
   }
 
+  private rebuildCommuterCars(): void {
+    this.carGroup.clear();
+    this.cars = [];
+    const targetCars = Math.min(18, Math.floor(this.populationCount / 4));
+    if (targetCars <= 0 || this.connectedRoadSet.size < 4) return;
+
+    const g = MAP_CONFIG.gridSize;
+    const roadCells = Array.from(this.connectedRoadSet);
+    const carColors = [0xd46a52, 0x5c96ab, 0xf0e6d2, 0x6ba17c, 0xd9a84c, 0x526578];
+    const wheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.18, 8);
+    wheelGeo.rotateZ(Math.PI * 0.5);
+    const wheelMat = new THREE.MeshStandardNodeMaterial({ color: 0x383d42, roughness: 0.85 });
+    const glassMat = new THREE.MeshStandardNodeMaterial({ color: 0x9ec4dc, roughness: 0.2, metalness: 0.2 });
+
+    const edges: Array<{ a: { x: number; z: number }; b: { x: number; z: number } }> = [];
+    for (const k of roadCells) {
+      const gx = k % g;
+      const gz = Math.floor(k / g);
+      for (const [dx, dz] of [[1, 0], [0, 1]] as const) {
+        const nk = cellKey(gx + dx, gz + dz);
+        if (this.connectedRoadSet.has(nk)) {
+          const [ax, az] = gridToWorldCenter(gx, gz);
+          const [bx, bz] = gridToWorldCenter(gx + dx, gz + dz);
+          edges.push({ a: { x: ax, z: az }, b: { x: bx, z: bz } });
+        }
+      }
+    }
+    if (edges.length === 0) return;
+
+    for (let i = 0; i < targetCars; i++) {
+      const edge = edges[(i * 7) % edges.length]!;
+      const grp = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardNodeMaterial({ color: carColors[i % carColors.length]!, roughness: 0.48, metalness: 0.12 });
+      const lower = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.55, 2.75), bodyMat);
+      lower.position.y = 0.52;
+      lower.castShadow = true;
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.48, 1.45), glassMat);
+      cab.position.set(0, 0.96, -0.15);
+      const w1 = new THREE.Mesh(wheelGeo, wheelMat); w1.position.set(-0.72, 0.28, 0.82);
+      const w2 = new THREE.Mesh(wheelGeo, wheelMat); w2.position.set(0.72, 0.28, 0.82);
+      const w3 = new THREE.Mesh(wheelGeo, wheelMat); w3.position.set(-0.72, 0.28, -0.82);
+      const w4 = new THREE.Mesh(wheelGeo, wheelMat); w4.position.set(0.72, 0.28, -0.82);
+      grp.add(lower, cab, w1, w2, w3, w4);
+      this.carGroup.add(grp);
+      this.cars.push({
+        mesh: grp,
+        a: edge.a,
+        b: edge.b,
+        t: (i * 0.37) % 1,
+        speed: 0.55 + (i % 3) * 0.18,
+      });
+    }
+  }
+
   public setTitleOrbit(active: boolean): void {
     this.titleOrbit = active;
+  }
+
+  public setLightingMode(mode: LightingMode): void {
+    this.lightingMode = mode;
+    this.applyDayNightLighting();
   }
 
   public setTool(tool: ActiveTool): void {
     this.activeTool = tool;
     this.roadDragStart = null;
-    this.gridOverlay.visible = tool.kind !== 'select';
+    this.gridOverlay.visible = this.viewMode === 'city' && tool.kind !== 'select';
     this.rebuildPreview();
   }
 
@@ -673,9 +771,15 @@ export class CityRenderer {
     if (dist !== undefined) this.camDistanceDesired = dist;
   }
 
-  public setEconomyContext(treasury: number, unlockedIds: number[]): void {
+  public setEconomyContext(treasury: number, unlockedIds: number[], population?: number): void {
     this.treasurySnapshot = treasury;
     this.unlockedMilestones = new Set(unlockedIds);
+    if (population !== undefined && Math.floor(population / 4) !== Math.floor(this.populationCount / 4)) {
+      this.populationCount = population;
+      this.rebuildCommuterCars();
+    } else if (population !== undefined) {
+      this.populationCount = population;
+    }
   }
 
   public getCameraPose() {
@@ -695,33 +799,207 @@ export class CityRenderer {
     this.camPitchDesired = pose.pitch;
   }
 
+  public getViewMode(): ViewMode {
+    return this.viewMode;
+  }
+
+  public async enterFirstPersonCity(): Promise<void> {
+    this.leaveCathedralIfMounted();
+    this.viewMode = 'first_person_city';
+    this.gridOverlay.visible = false;
+    this.previewGroup.clear();
+    // Spawn right on a central avenue facing the heart of the city (or Cathedral spire if built)!
+    const g = MAP_CONFIG.gridSize;
+    const buildings = this.geometry.buildings;
+    let aimX = 0;
+    let aimZ = 0;
+    const cathedral = buildings.find((b) => b.defId === 'landmark_cathedral');
+    if (cathedral) {
+      const def = BUILDING_DEFS[cathedral.defId];
+      const { w, d } = getFootprintSize(def.width, def.depth, cathedral.rotation);
+      const [bx, bz] = gridToWorldCenter(cathedral.gx, cathedral.gz);
+      aimX = bx + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+      aimZ = bz + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+    } else if (buildings.length > 0) {
+      for (const b of buildings) {
+        const [bx, bz] = gridToWorldCenter(b.gx, b.gz);
+        aimX += bx;
+        aimZ += bz;
+      }
+      aimX /= buildings.length;
+      aimZ /= buildings.length;
+    }
+
+    // Pick a connected road cell facing the Cathedral's twin-tower rose-window front facade (+Z side) or vibrant downtown avenue!
+    let sx = -40;
+    let sz = -4;
+    let bestScore = Infinity;
+    for (const rk of this.connectedRoadSet) {
+      const gx = rk % g;
+      const gz = Math.floor(rk / g);
+      const [rx, rz] = gridToWorldCenter(gx, gz);
+      const dist = Math.hypot(rx - aimX, rz - aimZ);
+      const desired = cathedral ? 58 : 34;
+      const behindCathedralPenalty = cathedral ? (rz < aimZ + 12 ? 90 : 0) : 0;
+      const score = Math.abs(dist - desired) + behindCathedralPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        sx = rx;
+        sz = rz;
+      }
+    }
+    await this.cityWalkPhysics.init(this.geometry, sx, sz);
+    this.fpPos.set(sx, 2.0, sz);
+    this.fpYaw = Math.atan2(-(aimX - sx), -(aimZ - sz));
+    this.fpPitch = cathedral ? 0.08 : 0.01;
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.callbacks.onCathedralState?.(null);
+    this.callbacks.onDialogueChange?.(null);
+  }
+
+  public async enterCathedralInterior(
+    cityVisitors: Array<{ id: number; name: string; outfitColor: number }>,
+    onProgress?: (label: string, pct: number) => void,
+  ): Promise<void> {
+    this.leaveCathedralIfMounted();
+    this.cityWalkPhysics.dispose();
+    const cath = new CathedralInteriorScene();
+    await cath.load(cityVisitors, onProgress);
+    this.cathedralScene = cath;
+    this.viewMode = 'cathedral_interior';
+    this.cathSeated = false;
+    this.cathTalking = false;
+    // Enter right inside the dramatic grand nave entrance revealing stained glass, rose windows & angel altar!
+    this.fpPos.set(0.0, 3.05, 16.5);
+    this.fpYaw = 0.0; // looking straight down -Z toward sanctuary angel altar!
+    this.fpPitch = 0.08;
+    cath.physics.teleport(0.0, 3.05, 16.5);
+    cath.audio.init().catch(() => {});
+    cath.audio.setActive(true);
+    cath.requestShadowRefresh();
+    this.camera.fov = 58;
+    this.camera.updateProjectionMatrix();
+    this.callbacks.onDialogueChange?.(null);
+    this.callbacks.onCathedralState?.(cath.getInteractionState(this.fpPos, false, false));
+  }
+
+  public jumpCathedralPreset(presetId: string): void {
+    if (!this.cathedralScene) return;
+    const p = this.cathedralScene.getPresets().find((x) => x.id === presetId);
+    if (!p) return;
+    this.cathSeated = Boolean(p.seated);
+    this.fpPos.set(...p.pos);
+    const dir = new THREE.Vector3(...p.target).sub(this.fpPos).normalize();
+    this.fpYaw = Math.atan2(-dir.x, -dir.z);
+    this.fpPitch = Math.asin(Math.max(-0.95, Math.min(0.95, dir.y)));
+    if (!p.seated) this.cathedralScene.physics.teleport(p.pos[0], p.pos[1], p.pos[2]);
+    this.camera.fov = p.fov ?? 58;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public handleCathedralInteract(): void {
+    const cath = this.cathedralScene;
+    if (!cath || this.viewMode !== 'cathedral_interior') return;
+    if (this.cathSeated) {
+      this.cathSeated = false;
+      this.fpPos.copy(this.cathSavedPos);
+      cath.physics.teleport(this.fpPos.x, this.fpPos.y, this.fpPos.z);
+      return;
+    }
+    const st = cath.getInteractionState(this.fpPos, false, this.cathTalking);
+    if (st.nearSister) {
+      this.cathTalking = true;
+      this.callbacks.onDialogueChange?.(SISTER_SERENE_DIALOGUE[0]!);
+      return;
+    }
+    if (st.nearCandle) {
+      cath.lightNearestCandle(this.fpPos);
+      this.callbacks.onCathedralState?.(cath.getInteractionState(this.fpPos, false, this.cathTalking));
+      return;
+    }
+    if (st.nearPew) {
+      const idx = cath.getNearestFreePewSeat(this.fpPos);
+      const seat = cath.meta.pewSeats[idx];
+      if (seat) {
+        this.cathSavedPos.copy(this.fpPos);
+        this.fpPos.set(...seat.eyePos);
+        this.fpYaw = 0;
+        this.fpPitch = 0.08;
+        this.cathSeated = true;
+        cath.audio.playPewCreak();
+      }
+    }
+  }
+
+  public advanceDialogue(nextIdx?: number): void {
+    if (nextIdx === undefined || !SISTER_SERENE_DIALOGUE[nextIdx]) {
+      this.cathTalking = false;
+      this.callbacks.onDialogueChange?.(null);
+      return;
+    }
+    this.callbacks.onDialogueChange?.(SISTER_SERENE_DIALOGUE[nextIdx]!);
+  }
+
+  public returnToCityMode(): void {
+    this.leaveCathedralIfMounted();
+    this.cityWalkPhysics.dispose();
+    this.viewMode = 'city';
+    this.camera.fov = 46;
+    this.camera.updateProjectionMatrix();
+    this.gridOverlay.visible = this.activeTool.kind !== 'select';
+    this.callbacks.onCathedralState?.(null);
+    this.callbacks.onDialogueChange?.(null);
+    this.callbacks.onNearCityCathedral?.(false);
+    this.applyDayNightLighting();
+  }
+
+  private leaveCathedralIfMounted(): void {
+    if (this.cathedralScene) {
+      this.cathedralScene.dispose();
+      this.cathedralScene = null;
+    }
+    this.cathSeated = false;
+    this.cathTalking = false;
+  }
+
   public applyWorldGeometry(geo: WorldGeometrySnapshot): void {
     this.geometry = geo;
     this.roadSet = new Set(geo.roads);
     this.connectedRoadSet = new Set(geo.connectedRoads);
     this.rebuildRoads();
     this.rebuildBuildings();
+    this.rebuildCommuterCars();
     this.updateSelectionRing();
     this.sunLight.shadow.needsUpdate = true;
     this.rebuildPreview();
   }
 
   private rebuildRoads(): void {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
     while (this.roadGroup.children.length > 0) {
-      const c = this.roadGroup.children.pop()!;
-      if ((c as THREE.Mesh).geometry) (c as THREE.Mesh).geometry.dispose();
+      const c = this.roadGroup.children.pop()! as THREE.Mesh;
+      if (c.geometry && !disposedGeos.has(c.geometry)) {
+        disposedGeos.add(c.geometry);
+        c.geometry.dispose();
+      }
+      if (c.material && !Array.isArray(c.material) && c.material !== this.lampBulbMat && !disposedMats.has(c.material)) {
+        disposedMats.add(c.material);
+        c.material.dispose();
+      }
     }
+    if (this.roadSet.size === 0) return;
 
     const tileGeo = new THREE.BoxGeometry(MAP_CONFIG.cellSize, 0.16, MAP_CONFIG.cellSize);
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.11, 3.0, 6);
-    const lampMat = new THREE.MeshStandardNodeMaterial({ color: 0x3a4046, roughness: 0.5, metalness: 0.6 });
     const bulbGeo = new THREE.SphereGeometry(0.22, 8, 6);
-    const bulbMat = new THREE.MeshBasicNodeMaterial({ color: 0xfff0c8 });
+    const stripeGeo = new THREE.PlaneGeometry(MAP_CONFIG.cellSize * 0.86, MAP_CONFIG.cellSize * 0.86);
+    stripeGeo.rotateX(-Math.PI * 0.5);
 
-    const mats: Record<string, THREE.MeshStandardNodeMaterial> = {};
-    for (const [k, tex] of Object.entries(this.roadTextures)) {
-      mats[k] = new THREE.MeshStandardNodeMaterial({ map: tex, roughness: 0.88, metalness: 0.0 });
-    }
+    const byKey = new Map<string, Array<{ wx: number; wz: number; rotY: number }>>();
+    const lamps: Array<{ wx: number; wz: number }> = [];
+    const disconnected: Array<{ wx: number; wz: number }> = [];
 
     const g = MAP_CONFIG.gridSize;
     for (const rk of this.roadSet) {
@@ -730,37 +1008,69 @@ export class CityRenderer {
       const [wx, wz] = gridToWorldCenter(gx, gz);
       const mask = getRoadBitmask(this.roadSet, gx, gz);
       const { key, rotY } = selectRoadTextureAndRot(mask);
-
-      const tile = new THREE.Mesh(tileGeo, mats[key]);
-      tile.position.set(wx, 0.08, wz);
-      tile.rotation.y = rotY;
-      tile.receiveShadow = true;
-      tile.userData = { gx, gz, isRoad: true };
-      this.roadGroup.add(tile);
-
-      // Subtle disconnected road amber marker tint
-      if (!this.connectedRoadSet.has(rk)) {
-        const stripe = new THREE.Mesh(
-          new THREE.PlaneGeometry(MAP_CONFIG.cellSize * 0.86, MAP_CONFIG.cellSize * 0.86),
-          new THREE.MeshBasicNodeMaterial({ color: 0xe39b2e, transparent: true, opacity: 0.24, depthWrite: false }),
-        );
-        stripe.rotation.x = -Math.PI * 0.5;
-        stripe.position.set(wx, 0.18, wz);
-        this.roadGroup.add(stripe);
+      let list = byKey.get(key);
+      if (!list) {
+        list = [];
+        byKey.set(key, list);
       }
+      list.push({ wx, wz, rotY });
+      if (!this.connectedRoadSet.has(rk)) disconnected.push({ wx, wz });
+      if ((gx + gz) % 3 === 0) lamps.push({ wx, wz });
+    }
 
-      // Alternating charming streetlamps along roads
-      if ((gx + gz) % 3 === 0) {
-        const lx = wx + 3.45;
-        const lz = wz + 3.45;
-        const pole = new THREE.Mesh(poleGeo, lampMat);
-        pole.position.set(lx, 1.58, lz);
-        pole.castShadow = true;
-        this.roadGroup.add(pole);
-        const bulb = new THREE.Mesh(bulbGeo, bulbMat);
-        bulb.position.set(lx, 3.16, lz);
-        this.roadGroup.add(bulb);
-      }
+    const dummy = new THREE.Object3D();
+    for (const [key, list] of byKey) {
+      const mat = new THREE.MeshStandardNodeMaterial({ map: this.roadTextures[key as keyof typeof this.roadTextures], roughness: 0.88, metalness: 0.0 });
+      const inst = new THREE.InstancedMesh(tileGeo, mat, list.length);
+      inst.receiveShadow = true;
+      list.forEach((it, i) => {
+        dummy.position.set(it.wx, 0.08, it.wz);
+        dummy.rotation.set(0, it.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(inst);
+    }
+
+    if (disconnected.length > 0) {
+      const mat = new THREE.MeshBasicNodeMaterial({ color: 0xe39b2e, transparent: true, opacity: 0.28, depthWrite: false });
+      const inst = new THREE.InstancedMesh(stripeGeo, mat, disconnected.length);
+      disconnected.forEach((it, i) => {
+        dummy.position.set(it.wx, 0.18, it.wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(inst);
+    } else {
+      stripeGeo.dispose();
+    }
+
+    if (lamps.length > 0) {
+      const lampMat = new THREE.MeshStandardNodeMaterial({ color: 0x3a4046, roughness: 0.5, metalness: 0.6 });
+      const poleInst = new THREE.InstancedMesh(poleGeo, lampMat, lamps.length);
+      poleInst.castShadow = true;
+      const bulbInst = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, lamps.length);
+      lamps.forEach((it, i) => {
+        dummy.position.set(it.wx + 3.45, 1.58, it.wz + 3.45);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(it.wx + 3.45, 3.16, it.wz + 3.45);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(i, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(poleInst, bulbInst);
+    } else {
+      poleGeo.dispose();
+      bulbGeo.dispose();
     }
   }
 
@@ -779,45 +1089,43 @@ export class CityRenderer {
       const [x0, z0] = gridToWorldCenter(b.gx, b.gz);
       const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
       const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+      const tierY = b.level === 3 ? 1.24 : b.level === 2 ? 1.12 : 1.0;
 
       let vis = this.buildingVisuals.get(b.id);
       if (!vis) {
         const root = new THREE.Group();
         const modelKey = b.defId === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
         const tmpl = this.templates.get(modelKey);
-        if (tmpl) {
-          const clone = tmpl.clone(true);
-          root.add(clone);
-        } else {
-          // Safe fallback box if model failed
-          const fb = new THREE.Mesh(
-            new THREE.BoxGeometry(def.width * 7, 5, def.depth * 7),
-            new THREE.MeshStandardNodeMaterial({ color: def.swatchColor, roughness: 0.78 }),
-          );
+        if (tmpl) root.add(tmpl.clone(true));
+        else {
+          const fb = new THREE.Mesh(new THREE.BoxGeometry(def.width * 7, 5, def.depth * 7), new THREE.MeshStandardNodeMaterial({ color: def.swatchColor }));
           fb.position.y = 2.5;
           root.add(fb);
         }
         root.position.set(cx, 0, cz);
         root.rotation.y = b.rotation * (Math.PI * 0.5);
-        root.scale.setScalar(0.01);
-        root.traverse((o) => {
-          o.userData = { ...o.userData, buildingId: b.id };
-        });
+        root.scale.set(0.01, 0.01, 0.01);
+        root.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
         this.buildingGroup.add(root);
         vis = { instance: b, root, spawnProgress: 0 };
         this.buildingVisuals.set(b.id, vis);
       } else {
         vis.instance = b;
+        if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
 
-      // Floating status diamond above disconnected or suspended buildings
+      // Autonomous residential upgrade golden roof jewel!
+      if (b.level > 1 && !vis.upgradeCrown) {
+        const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), this.crownMat);
+        jewel.position.set(0, b.defId === 'house_detached' ? 7.8 : b.defId === 'house_townhouse' ? 10.5 : 18.5, 0);
+        vis.root.add(jewel);
+        vis.upgradeCrown = jewel;
+      }
+
       const needsAlert = !b.roadConnected || b.businessStatus === 'suspended';
       if (needsAlert && !vis.alertSprite) {
-        const diamond = new THREE.Mesh(
-          this.alertGeo,
-          !b.roadConnected ? this.alertAmberMat : this.alertRedMat,
-        );
-        const h = b.defId === 'landmark_cathedral' ? 42 : b.defId === 'work_office' ? 24 : b.defId === 'apartment_small' ? 20 : 11;
+        const diamond = new THREE.Mesh(this.alertGeo, !b.roadConnected ? this.alertAmberMat : this.alertRedMat);
+        const h = b.defId === 'landmark_cathedral' ? 42 : b.defId === 'apartment_highrise' ? 34 : b.defId === 'work_office' ? 24 : b.defId === 'apartment_small' ? 20 : 11;
         diamond.position.set(0, h, 0);
         vis.root.add(diamond);
         vis.alertSprite = diamond;
@@ -841,16 +1149,15 @@ export class CityRenderer {
       return;
     }
     const def = BUILDING_DEFS[vis.instance.defId];
-    const r = Math.max(def.width, def.depth) * MAP_CONFIG.cellSize * 0.62;
     this.selectionRing.position.set(vis.root.position.x, 0.24, vis.root.position.z);
-    this.selectionRing.scale.setScalar(r);
+    this.selectionRing.scale.setScalar(Math.max(def.width, def.depth) * MAP_CONFIG.cellSize * 0.62);
     this.selectionRing.visible = true;
   }
 
-  public syncResidents(buf: Float32Array): void {
+  public syncResidents(buf: Float32Array, hour: number): void {
+    this.simHour = hour;
     const count = Math.floor(buf.length / RESIDENT_SYNC_STRIDE);
     const seen = new Set<number>();
-
     for (let i = 0; i < count; i++) {
       const o = i * RESIDENT_SYNC_STRIDE;
       const id = buf[o]!;
@@ -860,6 +1167,7 @@ export class CityRenderer {
       const actCode = buf[o + 4]!;
       const heading = buf[o + 5]!;
       const hair = buf[o + 7]!;
+      const hScale = buf[o + 8] || 1.0;
       seen.add(id);
 
       let rv = this.residentVisuals.get(id);
@@ -880,50 +1188,33 @@ export class CityRenderer {
         bodyMesh.castShadow = true;
         const headMesh = new THREE.Mesh(this.resHeadGeo, this.resSkinMat);
         headMesh.position.y = 1.32;
-        headMesh.castShadow = true;
         const hairMesh = new THREE.Mesh(this.resHairGeo, hairMat);
         hairMesh.position.y = 1.35;
         const shadowDisc = new THREE.Mesh(
           this.resShadowGeo,
-          new THREE.MeshBasicNodeMaterial({
-            map: this.contactShadowTex,
-            transparent: true,
-            depthWrite: false,
-            opacity: 0.8,
-          }),
+          new THREE.MeshBasicNodeMaterial({ map: this.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.75 }),
         );
         shadowDisc.rotation.x = -Math.PI * 0.5;
         shadowDisc.position.y = 0.19;
 
         group.add(shadowDisc, bodyMesh, headMesh, hairMesh);
         group.position.set(x, 0, z);
+        group.scale.setScalar(hScale);
         group.traverse((c) => { c.userData = { residentId: id }; });
         this.residentGroup.add(group);
-        rv = {
-          id,
-          group,
-          bodyMesh,
-          headMesh,
-          hairMesh,
-          shadowDisc,
-          targetX: x,
-          targetZ: z,
-          curX: x,
-          curZ: z,
-          heading,
-          targetHeading: heading,
-          activityCode: actCode,
-          phase: (id * 1.7) % (Math.PI * 2),
-        };
+        rv = { id, group, bodyMesh, headMesh, hairMesh, shadowDisc, targetX: x, targetZ: z, curX: x, curZ: z, heading, targetHeading: heading, activityCode: actCode, scale: hScale, phase: (id * 1.7) % (Math.PI * 2) };
         this.residentVisuals.set(id, rv);
       } else {
         rv.targetX = x;
         rv.targetZ = z;
         rv.targetHeading = heading;
         rv.activityCode = actCode;
+        if (Math.abs(rv.scale - hScale) > 0.01) {
+          rv.scale = hScale;
+          rv.group.scale.setScalar(hScale);
+        }
       }
     }
-
     for (const [id, rv] of this.residentVisuals) {
       if (!seen.has(id)) {
         this.residentGroup.remove(rv.group);
@@ -951,19 +1242,15 @@ export class CityRenderer {
         for (let x = x0 + sx; x !== x1 + sx; x += sx) raw.push({ x, z: z1 });
       }
     }
-
     const occupied = new Set<number>();
     for (const b of this.geometry.buildings) {
       const def = BUILDING_DEFS[b.defId];
       const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
       for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
     }
-
     return raw.map((c) => {
       const k = cellKey(c.x, c.z);
-      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z) || occupied.has(k)) {
-        return { ...c, status: 'blocked' as const };
-      }
+      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z) || occupied.has(k)) return { ...c, status: 'blocked' as const };
       if (this.roadSet.has(k)) return { ...c, status: 'exists' as const };
       return { ...c, status: 'new' as const };
     });
@@ -974,19 +1261,15 @@ export class CityRenderer {
       const c = this.previewGroup.children.pop()!;
       if ((c as THREE.Mesh).geometry) (c as THREE.Mesh).geometry.dispose();
     }
-    if (!this.hoverCell || this.activeTool.kind === 'select') {
+    if (this.viewMode !== 'city' || !this.hoverCell || this.activeTool.kind === 'select') {
       this.callbacks.onCellHover?.(this.hoverCell?.x ?? null, this.hoverCell?.z ?? null);
       return;
     }
 
     const { x: gx, z: gz } = this.hoverCell;
-
     if (this.activeTool.kind === 'demolish') {
       const [wx, wz] = gridToWorldCenter(gx, gz);
-      const pad = new THREE.Mesh(
-        new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.96, 0.35, MAP_CONFIG.cellSize * 0.96),
-        new THREE.MeshBasicNodeMaterial({ color: 0xd94b45, transparent: true, opacity: 0.45, depthWrite: false }),
-      );
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.96, 0.35, MAP_CONFIG.cellSize * 0.96), new THREE.MeshBasicNodeMaterial({ color: 0xd94b45, transparent: true, opacity: 0.45, depthWrite: false }));
       pad.position.set(wx, 0.25, wz);
       this.previewGroup.add(pad);
       this.callbacks.onCellHover?.(gx, gz);
@@ -996,16 +1279,11 @@ export class CityRenderer {
     if (this.activeTool.defId === 'road') {
       const s = this.roadDragStart ?? { x: gx, z: gz };
       const cells = this.getRoadLinePreviewCells(s.x, s.z, gx, gz);
-      const newCount = cells.filter((c) => c.status === 'new').length;
-      const cost = newCount * BUILDING_DEFS.road.cost;
+      const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
       for (const c of cells) {
         const [wx, wz] = gridToWorldCenter(c.x, c.z);
-        const col =
-          c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : cost <= this.treasurySnapshot ? 0x2e94bd : 0xd94b45;
-        const m = new THREE.Mesh(
-          new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.94, 0.32, MAP_CONFIG.cellSize * 0.94),
-          new THREE.MeshBasicNodeMaterial({ color: col, transparent: true, opacity: 0.56, depthWrite: false }),
-        );
+        const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : cost <= this.treasurySnapshot ? 0x2e94bd : 0xd94b45;
+        const m = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.94, 0.32, MAP_CONFIG.cellSize * 0.94), new THREE.MeshBasicNodeMaterial({ color: col, transparent: true, opacity: 0.56, depthWrite: false }));
         m.position.set(wx, 0.24, wz);
         this.previewGroup.add(m);
       }
@@ -1013,7 +1291,6 @@ export class CityRenderer {
       return;
     }
 
-    // Building ghost preview
     const def = BUILDING_DEFS[this.activeTool.defId];
     const rot = this.activeTool.rotation;
     const { w, d } = getFootprintSize(def.width, def.depth, rot);
@@ -1027,36 +1304,18 @@ export class CityRenderer {
       const sz = getFootprintSize(bd.width, bd.depth, b.rotation);
       for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
     }
-
-    let blocked = false;
+    let blocked = (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < def.cost;
     let adjConnected = !def.requiresRoad;
-    if (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) blocked = true;
-    if (this.treasurySnapshot < def.cost) blocked = true;
-
-    for (let ix = 0; ix < w; ix++) {
-      for (let iz = 0; iz < d; iz++) {
-        const cxCell = gx + ix;
-        const czCell = gz + iz;
-        const k = cellKey(cxCell, czCell);
-        if (!isInsideGrid(cxCell, czCell) || isWaterCell(cxCell, czCell) || this.roadSet.has(k) || occupied.has(k)) {
-          blocked = true;
-        }
-      }
+    for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
+      const k = cellKey(gx + ix, gz + iz);
+      if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
     }
     if (def.requiresRoad) {
-      for (let ix = 0; ix < w; ix++) {
-        if (this.connectedRoadSet.has(cellKey(gx + ix, gz - 1)) || this.connectedRoadSet.has(cellKey(gx + ix, gz + d))) adjConnected = true;
-      }
-      for (let iz = 0; iz < d; iz++) {
-        if (this.connectedRoadSet.has(cellKey(gx - 1, gz + iz)) || this.connectedRoadSet.has(cellKey(gx + w, gz + iz))) adjConnected = true;
-      }
+      for (let ix = 0; ix < w; ix++) if (this.connectedRoadSet.has(cellKey(gx + ix, gz - 1)) || this.connectedRoadSet.has(cellKey(gx + ix, gz + d))) adjConnected = true;
+      for (let iz = 0; iz < d; iz++) if (this.connectedRoadSet.has(cellKey(gx - 1, gz + iz)) || this.connectedRoadSet.has(cellKey(gx + w, gz + iz))) adjConnected = true;
     }
-
     const baseColor = blocked ? 0xd94b45 : !adjConnected ? 0xe39b2e : 0x2c9e82;
-    const pad = new THREE.Mesh(
-      new THREE.BoxGeometry(w * MAP_CONFIG.cellSize * 0.96, 0.34, d * MAP_CONFIG.cellSize * 0.96),
-      new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.44, depthWrite: false }),
-    );
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(w * MAP_CONFIG.cellSize * 0.96, 0.34, d * MAP_CONFIG.cellSize * 0.96), new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.44, depthWrite: false }));
     pad.position.set(cx, 0.20, cz);
     this.previewGroup.add(pad);
 
@@ -1067,10 +1326,7 @@ export class CityRenderer {
       const gm = new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.55, depthWrite: false });
       ghost.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.material = gm;
-          m.castShadow = false;
-        }
+        if (m.isMesh) { m.material = gm; m.castShadow = false; }
       });
       ghost.position.set(cx, 0.08, cz);
       ghost.rotation.y = rot * (Math.PI * 0.5);
@@ -1095,24 +1351,30 @@ export class CityRenderer {
     const dom = this.renderer.domElement;
     const sig = this.eventAbort.signal;
 
-    const onResize = () => {
+    window.addEventListener('resize', () => {
       if (this.disposed) return;
       const w = this.container.clientWidth || window.innerWidth;
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
-    };
-    window.addEventListener('resize', onResize, { signal: sig });
+    }, { signal: sig });
 
     dom.addEventListener('contextmenu', (e) => e.preventDefault(), { signal: sig });
 
     dom.addEventListener('pointerdown', (e) => {
       this.lastPointer = { x: e.clientX, y: e.clientY };
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
-      if (e.button === 2) {
-        this.isRotating = true;
-      } else if (e.button === 1) {
+
+      if (this.viewMode !== 'city') {
+        this.isFPLooking = true;
+        return;
+      }
+
+      if (e.button === 2) this.isRotating = true;
+      else if (e.button === 1) this.isPanningDrag = true;
+      else if (e.button === 0 && this.activeTool.kind === 'select') {
+        // Trackpad-friendly left-click drag panning in select mode!
         this.isPanningDrag = true;
       } else if (e.button === 0 && this.activeTool.kind === 'build' && this.activeTool.defId === 'road') {
         this.updatePointerNDC(e);
@@ -1133,14 +1395,24 @@ export class CityRenderer {
       const dy = e.clientY - this.lastPointer.y;
       this.lastPointer = { x: e.clientX, y: e.clientY };
 
-      if (this.isRotating) {
-        this.camYawDesired -= dx * 0.0065;
-        this.camPitchDesired = Math.max(0.32, Math.min(1.26, this.camPitchDesired + dy * 0.0055));
+      if (this.viewMode !== 'city') {
+        if (this.isFPLooking || document.pointerLockElement === dom) {
+          const mx = document.pointerLockElement === dom ? e.movementX : dx;
+          const my = document.pointerLockElement === dom ? e.movementY : dy;
+          this.fpYaw -= mx * 0.004;
+          this.fpPitch = Math.max(-1.15, Math.min(1.22, this.fpPitch - my * 0.004));
+        }
         return;
       }
-      if (this.isPanningDrag) {
+
+      if (this.isRotating) {
+        this.camYawDesired -= dx * 0.0065;
+        this.camPitchDesired = Math.max(0.28, Math.min(1.28, this.camPitchDesired + dy * 0.0055));
+        return;
+      }
+      if (this.isPanningDrag && (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 4 || e.button === 1)) {
         this.followResidentId = null;
-        const speed = this.camDistance * 0.0014;
+        const speed = this.camDistance * 0.00145;
         const cos = Math.cos(this.camYaw);
         const sin = Math.sin(this.camYaw);
         this.camTargetDesired.x -= (dx * cos - dy * sin) * speed;
@@ -1168,9 +1440,10 @@ export class CityRenderer {
     window.addEventListener('pointerup', (e) => {
       if (e.button === 2) { this.isRotating = false; return; }
       if (e.button === 1) { this.isPanningDrag = false; return; }
-      if (e.button !== 0) return;
+      this.isFPLooking = false;
+      this.isPanningDrag = false;
+      if (e.button !== 0 || this.viewMode !== 'city') return;
 
-      // Ignore clicks/releases that land on HTML UI buttons instead of the 3D canvas!
       if (e.target !== dom) {
         this.roadDragStart = null;
         return;
@@ -1202,7 +1475,6 @@ export class CityRenderer {
         return;
       }
 
-      // Select resident or building!
       this.raycaster.setFromCamera(this.pointerNDC, this.camera);
       const resHits = this.raycaster.intersectObjects(this.residentGroup.children, true);
       const visResHit = resHits.find((h) => h.object.parent?.visible && h.object.userData.residentId !== undefined);
@@ -1220,22 +1492,27 @@ export class CityRenderer {
       this.callbacks.onSelectResident?.(null);
     }, { signal: sig });
 
-    dom.addEventListener(
-      'wheel',
-      (e) => {
-        e.preventDefault();
-        this.camDistanceDesired = Math.max(24, Math.min(265, this.camDistanceDesired * (e.deltaY > 0 ? 1.12 : 0.89)));
-      },
-      { passive: false, signal: sig },
-    );
+    dom.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (this.viewMode === 'city') {
+        this.camDistanceDesired = Math.max(24, Math.min(280, this.camDistanceDesired * (e.deltaY > 0 ? 1.12 : 0.89)));
+      }
+    }, { passive: false, signal: sig });
 
     window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
       this.keys.add(e.code);
+      if (e.code === 'Space' && this.viewMode !== 'city') {
+        e.preventDefault();
+        if (this.viewMode === 'first_person_city') this.cityWalkPhysics.jump();
+        else if (this.viewMode === 'cathedral_interior' && !this.cathSeated) this.cathedralScene?.physics.requestJump();
+      }
+      if (e.code === 'KeyE' && this.viewMode === 'cathedral_interior') {
+        this.handleCathedralInteract();
+      }
     }, { signal: sig });
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-    }, { signal: sig });
+
+    window.addEventListener('keyup', (e) => { this.keys.delete(e.code); }, { signal: sig });
   }
 
   private clampTarget(): void {
@@ -1257,6 +1534,61 @@ export class CityRenderer {
     this.camera.lookAt(this.camTarget);
   }
 
+  private updateFirstPersonMovement(dt: number): void {
+    let fwd = 0;
+    let side = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) side -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) side += 1;
+    if (this.keys.has('KeyQ')) this.fpYaw += dt * 1.4;
+    if (this.keys.has('KeyE') && this.viewMode === 'first_person_city') this.fpYaw -= dt * 1.4;
+
+    const speed = (this.keys.has('ShiftLeft') ? 10.5 : 5.6) * dt;
+    const sinY = Math.sin(this.fpYaw);
+    const cosY = Math.cos(this.fpYaw);
+    const dx = (-sinY * fwd + cosY * side) * speed;
+    const dz = (-cosY * fwd - sinY * side) * speed;
+
+    if (this.viewMode === 'first_person_city') {
+      const next = this.cityWalkPhysics.move(dx, dz, dt);
+      this.fpPos.set(next.x, next.y, next.z);
+      // Detect proximity to placed Cathedral
+      const cath = this.geometry.buildings.find((b) => b.defId === 'landmark_cathedral');
+      if (cath) {
+        const def = BUILDING_DEFS[cath.defId];
+        const { w, d } = getFootprintSize(def.width, def.depth, cath.rotation);
+        const [x0, z0] = gridToWorldCenter(cath.gx, cath.gz);
+        const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+        const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+        this.callbacks.onNearCityCathedral?.(Math.hypot(this.fpPos.x - cx, this.fpPos.z - cz) < 42);
+      } else {
+        this.callbacks.onNearCityCathedral?.(false);
+      }
+    } else if (this.viewMode === 'cathedral_interior' && this.cathedralScene) {
+      if (!this.cathSeated && !this.cathTalking) {
+        const next = this.cathedralScene.physics.move(dx * 0.85, dz * 0.85, dt);
+        this.fpPos.set(next.x, next.y, next.z);
+      }
+      const fwdVec = new THREE.Vector3(-sinY, 0, -cosY);
+      this.cathedralScene.update(this.elapsedSec, dt, this.fpPos, fwdVec, this.cathTalking);
+      if (this.elapsedSec - this.lastCathHudPush > 0.25) {
+        this.lastCathHudPush = this.elapsedSec;
+        this.callbacks.onCathedralState?.(
+          this.cathedralScene.getInteractionState(this.fpPos, this.cathSeated, this.cathTalking),
+        );
+      }
+    }
+
+    const lookDir = new THREE.Vector3(
+      -Math.sin(this.fpYaw) * Math.cos(this.fpPitch),
+      Math.sin(this.fpPitch),
+      -Math.cos(this.fpYaw) * Math.cos(this.fpPitch),
+    );
+    this.camera.position.copy(this.fpPos);
+    this.camera.lookAt(this.fpPos.clone().add(lookDir));
+  }
+
   private loop = (nowMs: number): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
@@ -1265,115 +1597,137 @@ export class CityRenderer {
     this.lastFrameMs = nowMs;
     this.elapsedSec += dt;
 
-    // 1. Camera input / gentle title screen panorama framing starter road, valley & Azure River!
-    if (this.titleOrbit) {
-      this.camYawDesired = -0.52 + Math.sin(this.elapsedSec * 0.14) * 0.14;
-      this.camTargetDesired.set(-72, 0, -4);
-      this.camDistanceDesired = 122;
-      this.camPitchDesired = 0.50;
+    if (this.viewMode === 'cathedral_interior' && this.cathedralScene) {
+      this.updateFirstPersonMovement(dt);
+      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.render(this.cathedralScene.scene, this.camera);
     } else {
-      const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
-      let fx = 0;
-      let fz = 0;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fz -= 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fz += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) fx -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) fx += 1;
-      if (fx !== 0 || fz !== 0) {
-        this.followResidentId = null;
-        const len = Math.hypot(fx, fz);
-        fx /= len;
-        fz /= len;
-        const cos = Math.cos(this.camYaw);
-        const sin = Math.sin(this.camYaw);
-        this.camTargetDesired.x += (fx * cos + fz * sin) * moveSpeed * dt;
-        this.camTargetDesired.z += (-fx * sin + fz * cos) * moveSpeed * dt;
-        this.clampTarget();
+      this.applyDayNightLighting();
+      if (this.viewMode === 'first_person_city') {
+        this.updateFirstPersonMovement(dt);
+      } else {
+        if (this.titleOrbit) {
+          this.camYawDesired = -0.52 + Math.sin(this.elapsedSec * 0.14) * 0.14;
+          this.camTargetDesired.set(-72, 0, -4);
+          this.camDistanceDesired = 122;
+          this.camPitchDesired = 0.50;
+        } else {
+          const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
+          let fx = 0;
+          let fz = 0;
+          if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fz -= 1;
+          if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fz += 1;
+          if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) fx -= 1;
+          if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) fx += 1;
+          if (fx !== 0 || fz !== 0) {
+            this.followResidentId = null;
+            const len = Math.hypot(fx, fz);
+            fx /= len; fz /= len;
+            const cos = Math.cos(this.camYaw);
+            const sin = Math.sin(this.camYaw);
+            this.camTargetDesired.x += (fx * cos + fz * sin) * moveSpeed * dt;
+            this.camTargetDesired.z += (-fx * sin + fz * cos) * moveSpeed * dt;
+            this.clampTarget();
+          }
+          if (this.keys.has('KeyQ')) this.camYawDesired -= dt * 1.45;
+          if (this.keys.has('KeyE')) this.camYawDesired += dt * 1.45;
+        }
+
+        if (this.followResidentId !== null) {
+          const rv = this.residentVisuals.get(this.followResidentId);
+          if (rv) {
+            this.camTargetDesired.set(rv.curX, 0, rv.curZ);
+            this.camDistanceDesired = Math.min(this.camDistanceDesired, 44);
+          }
+        }
+
+        const damp = 1 - Math.exp(-dt * 9.5);
+        this.camTarget.lerp(this.camTargetDesired, damp);
+        this.camDistance += (this.camDistanceDesired - this.camDistance) * damp;
+        this.camYaw += (this.camYawDesired - this.camYaw) * damp;
+        this.camPitch += (this.camPitchDesired - this.camPitch) * damp;
+        const hDist = Math.cos(this.camPitch) * this.camDistance;
+        this.camera.position.set(
+          this.camTarget.x + Math.sin(this.camYaw) * hDist,
+          Math.sin(this.camPitch) * this.camDistance,
+          this.camTarget.z + Math.cos(this.camYaw) * hDist,
+        );
+        this.camera.lookAt(this.camTarget);
       }
-      if (this.keys.has('KeyQ')) this.camYawDesired -= dt * 1.45;
-      if (this.keys.has('KeyE')) this.camYawDesired += dt * 1.45;
+
+      // Starter road beacon
+      if (this.starterBeacon) {
+        const showBeacon = this.viewMode === 'city' && !this.titleOrbit && this.connectedRoadSet.size <= MAP_CONFIG.starterRoadEndX + 2;
+        this.starterBeacon.visible = showBeacon;
+        if (showBeacon) {
+          const pulse = 1 + Math.sin(this.elapsedSec * 3.4) * 0.18;
+          this.starterBeacon.children[0]!.scale.set(pulse, pulse, 1);
+          this.starterBeacon.children[1]!.position.y = 5.4 + Math.sin(this.elapsedSec * 3.0) * 0.8;
+          this.starterBeacon.children[1]!.rotation.y += dt * 2.0;
+        }
+      }
+
+      // Building pop-in spring & upgrade/alert jewels
+      for (const vis of this.buildingVisuals.values()) {
+        const tierY = vis.instance.level === 3 ? 1.24 : vis.instance.level === 2 ? 1.12 : 1.0;
+        if (vis.spawnProgress < 1) {
+          vis.spawnProgress = Math.min(1, vis.spawnProgress + dt * 4.5);
+          const s = 1 - Math.pow(1 - vis.spawnProgress, 3);
+          const b = s < 0.85 ? (s / 0.85) * 1.05 : 1.05 - ((s - 0.85) / 0.15) * 0.05;
+          vis.root.scale.set(b, Math.max(0.01, b * tierY), b);
+        }
+        if (vis.alertSprite) {
+          vis.alertSprite.rotation.y += dt * 1.8;
+          vis.alertSprite.visible = this.viewMode === 'city';
+        }
+        if (vis.upgradeCrown) vis.upgradeCrown.rotation.y += dt * 1.2;
+      }
+
+      // Commuter cars gliding along roads
+      for (const car of this.cars) {
+        car.t = (car.t + dt * car.speed) % 2;
+        const fwd = car.t <= 1;
+        const u = fwd ? car.t : 2 - car.t;
+        const px = car.a.x + (car.b.x - car.a.x) * u;
+        const pz = car.a.z + (car.b.z - car.a.z) * u;
+        const dx = (car.b.x - car.a.x) * (fwd ? 1 : -1);
+        const dz = (car.b.z - car.a.z) * (fwd ? 1 : -1);
+        const len = Math.hypot(dx, dz) || 1;
+        // Right-hand lane offset!
+        const nx = -dz / len;
+        const nz = dx / len;
+        car.mesh.position.set(px + nx * 1.05, 0.16, pz + nz * 1.05);
+        car.mesh.rotation.y = Math.atan2(dx, dz);
+      }
+
+      // Residents interpolation & bob
+      const resLerp = 1 - Math.exp(-dt * 7.5);
+      for (const rv of this.residentVisuals.values()) {
+        rv.curX += (rv.targetX - rv.curX) * resLerp;
+        rv.curZ += (rv.targetZ - rv.curZ) * resLerp;
+        let dYaw = rv.targetHeading - rv.heading;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        rv.heading += dYaw * Math.min(1, dt * 8);
+
+        const walking = rv.activityCode === 1 || rv.activityCode === 3 || rv.activityCode === 5 || rv.activityCode === 7;
+        const outdoorIdle = rv.activityCode === 6;
+        rv.group.visible = walking || outdoorIdle || this.followResidentId === rv.id;
+        if (!rv.group.visible) continue;
+
+        const bob = walking ? Math.abs(Math.sin(this.elapsedSec * 9.5 + rv.phase)) * 0.14 : Math.sin(this.elapsedSec * 2.2 + rv.phase) * 0.03;
+        rv.group.position.set(rv.curX, 0.16, rv.curZ);
+        rv.group.rotation.y = rv.heading;
+        rv.bodyMesh.position.y = 0.66 + bob;
+        rv.headMesh.position.y = 1.32 + bob;
+        rv.hairMesh.position.y = 1.35 + bob;
+        rv.bodyMesh.rotation.z = walking ? Math.sin(this.elapsedSec * 9.5 + rv.phase) * 0.08 : 0;
+      }
+
+      this.renderer.render(this.scene, this.camera);
     }
 
-    // Smooth camera follow resident
-    if (this.followResidentId !== null) {
-      const rv = this.residentVisuals.get(this.followResidentId);
-      if (rv) {
-        this.camTargetDesired.set(rv.curX, 0, rv.curZ);
-        this.camDistanceDesired = Math.min(this.camDistanceDesired, 42);
-      }
-    }
-
-    // Damped inertial camera interpolation
-    const damp = 1 - Math.exp(-dt * 9.5);
-    this.camTarget.lerp(this.camTargetDesired, damp);
-    this.camDistance += (this.camDistanceDesired - this.camDistance) * damp;
-    this.camYaw += (this.camYawDesired - this.camYaw) * damp;
-    this.camPitch += (this.camPitchDesired - this.camPitch) * damp;
-
-    const hDist = Math.cos(this.camPitch) * this.camDistance;
-    this.camera.position.set(
-      this.camTarget.x + Math.sin(this.camYaw) * hDist,
-      Math.sin(this.camPitch) * this.camDistance,
-      this.camTarget.z + Math.cos(this.camYaw) * hDist,
-    );
-    this.camera.lookAt(this.camTarget);
-
-    // 2. Starter road beacon animation (only shown while player hasn't extended the starter road yet!)
-    if (this.starterBeacon) {
-      const showBeacon = !this.titleOrbit && this.connectedRoadSet.size <= MAP_CONFIG.starterRoadEndX + 2;
-      this.starterBeacon.visible = showBeacon;
-      if (showBeacon) {
-        const ring = this.starterBeacon.children[0]!;
-        const pin = this.starterBeacon.children[1]!;
-        const pulse = 1 + Math.sin(this.elapsedSec * 3.4) * 0.18;
-        ring.scale.set(pulse, pulse, 1);
-        pin.position.y = 5.4 + Math.sin(this.elapsedSec * 3.0) * 0.8;
-        pin.rotation.y += dt * 2.0;
-      }
-    }
-
-    // 3. Building pop-in spring & floating warning diamond pulse
-    for (const vis of this.buildingVisuals.values()) {
-      if (vis.spawnProgress < 1) {
-        vis.spawnProgress = Math.min(1, vis.spawnProgress + dt * 4.5);
-        const s = 1 - Math.pow(1 - vis.spawnProgress, 3);
-        const bounce = s < 0.85 ? s / 0.85 * 1.05 : 1.05 - ((s - 0.85) / 0.15) * 0.05;
-        vis.root.scale.set(bounce, Math.max(0.01, bounce), bounce);
-      }
-      if (vis.alertSprite) {
-        vis.alertSprite.rotation.y += dt * 1.8;
-        vis.alertSprite.position.y += Math.sin(this.elapsedSec * 3.5) * 0.015;
-      }
-    }
-
-    // 3. Smooth resident interpolation & lively walk bob
-    const resLerp = 1 - Math.exp(-dt * 7.5);
-    for (const rv of this.residentVisuals.values()) {
-      rv.curX += (rv.targetX - rv.curX) * resLerp;
-      rv.curZ += (rv.targetZ - rv.curZ) * resLerp;
-      let dYaw = rv.targetHeading - rv.heading;
-      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      rv.heading += dYaw * Math.min(1, dt * 8);
-
-      const walking = rv.activityCode === 1 || rv.activityCode === 3 || rv.activityCode === 5 || rv.activityCode === 7;
-      const outdoorIdle = rv.activityCode === 6; // leisure in park/plaza/cathedral
-      rv.group.visible = walking || outdoorIdle || this.followResidentId === rv.id;
-      if (!rv.group.visible) continue;
-
-      const bob = walking ? Math.abs(Math.sin(this.elapsedSec * 9.5 + rv.phase)) * 0.14 : Math.sin(this.elapsedSec * 2.2 + rv.phase) * 0.03;
-      rv.group.position.set(rv.curX, 0.16, rv.curZ);
-      rv.group.rotation.y = rv.heading;
-      rv.bodyMesh.position.y = 0.66 + bob;
-      rv.headMesh.position.y = 1.32 + bob;
-      rv.hairMesh.position.y = 1.35 + bob;
-      rv.bodyMesh.rotation.z = walking ? Math.sin(this.elapsedSec * 9.5 + rv.phase) * 0.08 : 0;
-    }
-
-    // 4. Render frame
-    this.renderer.render(this.scene, this.camera);
-
-    // 5. Perf telemetry (~2 Hz)
+    // Perf telemetry (~2 Hz)
     this.fpsAccum += dt;
     this.fpsFrames++;
     if (nowMs - this.lastPerfReport > 500 && this.fpsAccum > 0) {
@@ -1396,6 +1750,8 @@ export class CityRenderer {
   public dispose(): void {
     this.disposed = true;
     this.eventAbort.abort();
+    this.leaveCathedralIfMounted();
+    this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentElement === this.container) {

@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import type { BuildingCategory, BuildingDefId } from '../content/buildings';
+import type { CathedralInteractionState } from '../features/cathedral/CathedralInteriorScene';
+import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
 import type { HudSnapshot } from '../simulation/types';
 
 export type ActiveTool =
@@ -22,18 +24,31 @@ export interface PerfStats {
   rendererLabel: string;
 }
 
+export interface DialogueState {
+  speaker: string;
+  text: string;
+  replies: Array<{ label: string; next?: number }>;
+}
+
 interface GameUiState {
   started: boolean;
   loading: boolean;
   loadProgress: number;
   loadLabel: string;
+  viewMode: ViewMode;
+  lightingMode: LightingMode;
   activeCategory: BuildingCategory | 'demolish' | null;
   tool: ActiveTool;
   hud: HudSnapshot | null;
   followResidentId: number | null;
+  cathedralState: CathedralInteractionState | null;
+  dialogue: DialogueState | null;
+  nearCityCathedral: boolean;
   showGuide: boolean;
   showMilestones: boolean;
   showDiagnostics: boolean;
+  showPolicies: boolean;
+  showDirectory: boolean;
   showSettings: boolean;
   showSaves: boolean;
   showPerfHud: boolean;
@@ -44,14 +59,21 @@ interface GameUiState {
   perf: PerfStats;
   setStarted: (v: boolean) => void;
   setLoading: (loading: boolean, label?: string, pct?: number) => void;
+  setViewMode: (v: ViewMode) => void;
+  setLightingMode: (m: LightingMode) => void;
   setActiveCategory: (cat: BuildingCategory | 'demolish' | null) => void;
   setTool: (tool: ActiveTool) => void;
   rotateBuildTool: () => void;
   setHud: (hud: HudSnapshot) => void;
   setFollowResidentId: (id: number | null) => void;
+  setCathedralState: (st: CathedralInteractionState | null) => void;
+  setDialogue: (d: DialogueState | null) => void;
+  setNearCityCathedral: (v: boolean) => void;
   setShowGuide: (v: boolean) => void;
   setShowMilestones: (v: boolean) => void;
   setShowDiagnostics: (v: boolean) => void;
+  setShowPolicies: (v: boolean) => void;
+  setShowDirectory: (v: boolean) => void;
   setShowSettings: (v: boolean) => void;
   setShowSaves: (v: boolean) => void;
   setShowPerfHud: (v: boolean) => void;
@@ -59,7 +81,6 @@ interface GameUiState {
   setAudioVolume: (v: number) => void;
   setHasAutoSave: (v: boolean) => void;
   pushToast: (text: string, tone?: ToastItem['tone']) => void;
-  dismissToast: (id: number) => void;
   setPerf: (perf: PerfStats) => void;
 }
 
@@ -70,13 +91,20 @@ export const useGameStore = create<GameUiState>((set) => ({
   loading: true,
   loadProgress: 10,
   loadLabel: '正在准备晴岚湾地图…',
+  viewMode: 'city',
+  lightingMode: 'auto',
   activeCategory: null,
   tool: { kind: 'select' },
   hud: null,
   followResidentId: null,
+  cathedralState: null,
+  dialogue: null,
+  nearCityCathedral: false,
   showGuide: true,
   showMilestones: false,
   showDiagnostics: false,
+  showPolicies: false,
+  showDirectory: false,
   showSettings: false,
   showSaves: false,
   showPerfHud: true,
@@ -84,34 +112,24 @@ export const useGameStore = create<GameUiState>((set) => ({
   audioVolume: 0.65,
   hasAutoSave: false,
   toasts: [],
-  perf: {
-    backend: 'Init',
-    fps: 0,
-    frameMs: 0,
-    drawCalls: 0,
-    triangles: 0,
-    rendererLabel: '初始化中',
-  },
+  perf: { backend: 'Init', fps: 0, frameMs: 0, drawCalls: 0, triangles: 0, rendererLabel: '初始化中' },
   setStarted: (started) => set({ started }),
-  setLoading: (loading, label, pct) =>
-    set((s) => ({
-      loading,
-      loadLabel: label ?? s.loadLabel,
-      loadProgress: pct ?? s.loadProgress,
-    })),
+  setLoading: (loading, label, pct) => set((s) => ({ loading, loadLabel: label ?? s.loadLabel, loadProgress: pct ?? s.loadProgress })),
+  setViewMode: (viewMode) => set({ viewMode }),
+  setLightingMode: (lightingMode) => set({ lightingMode }),
   setActiveCategory: (activeCategory) => set({ activeCategory }),
   setTool: (tool) => set({ tool }),
-  rotateBuildTool: () =>
-    set((s) =>
-      s.tool.kind === 'build'
-        ? { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } }
-        : s,
-    ),
+  rotateBuildTool: () => set((s) => (s.tool.kind === 'build' ? { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } } : s)),
   setHud: (hud) => set({ hud }),
   setFollowResidentId: (followResidentId) => set({ followResidentId }),
+  setCathedralState: (cathedralState) => set({ cathedralState }),
+  setDialogue: (dialogue) => set({ dialogue }),
+  setNearCityCathedral: (nearCityCathedral) => set({ nearCityCathedral }),
   setShowGuide: (showGuide) => set({ showGuide }),
   setShowMilestones: (showMilestones) => set({ showMilestones }),
   setShowDiagnostics: (showDiagnostics) => set({ showDiagnostics }),
+  setShowPolicies: (showPolicies) => set({ showPolicies }),
+  setShowDirectory: (showDirectory) => set({ showDirectory }),
   setShowSettings: (showSettings) => set({ showSettings }),
   setShowSaves: (showSaves) => set({ showSaves }),
   setShowPerfHud: (showPerfHud) => set({ showPerfHud }),
@@ -121,10 +139,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   pushToast: (text, tone = 'info') => {
     const id = toastSeq++;
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, tone }] }));
-    window.setTimeout(() => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, 3400);
+    window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 3400);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setPerf: (perf) => set({ perf }),
 }));

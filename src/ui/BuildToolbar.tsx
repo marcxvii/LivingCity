@@ -86,7 +86,7 @@ export function BuildToolbar() {
 
       {/* Expandable Building Palette above Category Dock */}
       {itemsInCategory.length > 0 && (
-        <div className="lc-panel pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[920px]">
+        <div className="lc-panel lc-scroll pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[1140px] max-h-[260px] overflow-y-auto">
           {itemsInCategory.map((def) => {
             const isLocked = def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
             const canAfford = treasury >= def.cost;

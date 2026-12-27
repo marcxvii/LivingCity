@@ -87,6 +87,12 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       sim.setCityName(msg.name);
       sendHud();
       break;
+    case 'SET_POLICY': {
+      const result = sim.setPolicy(msg.policyId, msg.enabled);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
     case 'SELECT':
       selectedBuildingId = msg.buildingId;
       selectedResidentId = msg.residentId;

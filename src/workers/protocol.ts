@@ -1,4 +1,5 @@
 import type { BuildingDefId } from '../content/buildings';
+import type { PolicyId } from '../content/policies';
 import type {
   BuildingInstance,
   CitySimState,
@@ -19,6 +20,7 @@ export type WorkerInboundMessage =
   | { type: 'LOAD_STATE'; state: CitySimState }
   | { type: 'SET_SPEED'; speed: SimSpeed }
   | { type: 'SET_CITY_NAME'; name: string }
+  | { type: 'SET_POLICY'; requestId: number; policyId: PolicyId; enabled: boolean }
   | { type: 'SELECT'; buildingId: number | null; residentId: number | null }
   | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number }
   | { type: 'PLACE_ROAD_LINE'; requestId: number; x0: number; z0: number; x1: number; z1: number }

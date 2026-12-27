@@ -4,6 +4,7 @@ import {
   type BuildingDefId,
 } from '../content/buildings';
 import { MILESTONES, type MilestoneStats } from '../content/milestones';
+import { POLICIES, type PolicyId } from '../content/policies';
 import {
   FAMILY_NAMES,
   GIVEN_NAMES,
@@ -11,6 +12,10 @@ import {
   OUTFIT_PALETTES,
   PERSONALITIES,
   PERSONALITY_IDS,
+  type EducationLevel,
+  type LifeStage,
+  type PersonalityId,
+  type RelationshipType,
 } from '../content/residents';
 import {
   getFootprintCells,
@@ -56,6 +61,42 @@ function cellDist(ax: number, az: number, bx: number, bz: number): number {
   return Math.hypot(ax - bx, az - bz);
 }
 
+function deriveLifeStage(age: number): LifeStage {
+  if (age < 18) return 'child';
+  if (age < 30) return 'youth';
+  if (age < 60) return 'adult';
+  return 'senior';
+}
+
+function deriveAspiration(personality: PersonalityId, stage: LifeStage, hasSpouse: boolean, edu: EducationLevel): string {
+  if (stage === 'child') return '完成学业并交到好朋友';
+  if (personality === 'scholar' && edu !== 'graduate') return '前往学校或图书馆完成深造';
+  if (personality === 'romantic' && !hasSpouse) return '遇见契合的伴侣并组建家庭';
+  if (personality === 'thrifty') return '储蓄财富并升级到更舒适住宅';
+  if (personality === 'diligent') return '努力工作争取职级晋升';
+  if (personality === 'foodie') return '尝遍咖啡馆、餐厅与城市美食';
+  if (stage === 'senior') return '在公园或圣光大教堂度过安宁时光';
+  return '结识挚友并见证城市繁荣';
+}
+
+function jobLevelWageMult(level: 1 | 2 | 3): number {
+  return level === 3 ? 1.55 : level === 2 ? 1.25 : 1.0;
+}
+
+export function getEffectiveHousingCap(b: BuildingInstance): number {
+  const base = BUILDING_DEFS[b.defId].housingCapacity;
+  if (base <= 0) return 0;
+  if (b.level === 3) return Math.round(base * 1.5);
+  if (b.level === 2) return Math.round(base * 1.25);
+  return base;
+}
+
+export function getEffectiveComfort(b: BuildingInstance): number {
+  const base = BUILDING_DEFS[b.defId].comfort;
+  if (base <= 0) return 0;
+  return Math.min(100, base + (b.level - 1) * 8);
+}
+
 const ACTIVITY_CODES: Record<ResidentActivity, number> = {
   home_rest: 0,
   commuting_work: 1,
@@ -67,7 +108,8 @@ const ACTIVITY_CODES: Record<ResidentActivity, number> = {
   commuting_home: 7,
 };
 
-export const RESIDENT_SYNC_STRIDE = 8;
+// id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag
+export const RESIDENT_SYNC_STRIDE = 10;
 
 export class CitySimulation {
   private state: CitySimState;
@@ -81,6 +123,7 @@ export class CitySimulation {
 
   private constructor(state: CitySimState) {
     this.state = state;
+    this.arrivalCooldownHours = state.arrivalCooldownHours ?? 0;
     this.rebuildSpatialIndices();
   }
 
@@ -91,20 +134,23 @@ export class CitySimulation {
     }
 
     const state: CitySimState = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       cityName,
       rng: { seed },
       day: 1,
       hour: 7.5,
       totalHours: 0,
+      arrivalCooldownHours: 0,
       speed: 1,
       treasury: ECONOMY_CONFIG.startingTreasury,
       roads: starterRoads,
       connectedRoads: [...starterRoads],
       buildings: [],
       residents: [],
+      activePolicies: [],
       nextBuildingId: 1,
       nextResidentId: 1,
+      nextFamilyId: 1,
       nextEventId: 1,
       totals: {
         residentArrivals: 0,
@@ -136,7 +182,7 @@ export class CitySimulation {
           id: 1,
           day: 1,
           hour: 7.5,
-          text: `「${cityName}」建立完成！从西侧主干道向外铺设街道，迎接首批居民吧。`,
+          text: `「${cityName}」建立完成！从西侧主干道青绿信标处拖拽铺设街道，迎接首批居民吧。`,
           severity: 'info',
         },
       ],
@@ -148,8 +194,34 @@ export class CitySimulation {
     return sim;
   }
 
+  /** Migrate v1 saves seamlessly into v2 full-life schema! */
   static fromState(raw: CitySimState): CitySimulation {
-    const cloned = structuredClone(raw);
+    const cloned = structuredClone(raw) as CitySimState;
+    cloned.schemaVersion = 2;
+    cloned.activePolicies = cloned.activePolicies ?? [];
+    cloned.arrivalCooldownHours = cloned.arrivalCooldownHours ?? 0;
+    cloned.nextFamilyId = cloned.nextFamilyId ?? (cloned.residents.length + 1);
+    for (const b of cloned.buildings) {
+      b.level = b.level ?? 1;
+      b.upgradeProgress = b.upgradeProgress ?? 0;
+      b.suspendedDays = b.suspendedDays ?? 0;
+    }
+    for (const r of cloned.residents) {
+      r.gender = r.gender ?? (r.id % 2 === 0 ? 'female' : 'male');
+      r.ageDaysAccum = r.ageDaysAccum ?? 0;
+      r.lifeStage = r.lifeStage ?? deriveLifeStage(r.age);
+      r.familyId = r.familyId ?? r.id;
+      r.spouseId = r.spouseId ?? null;
+      r.parentIds = r.parentIds ?? [];
+      r.childrenIds = r.childrenIds ?? [];
+      r.jobLevel = r.jobLevel ?? 1;
+      r.education = r.education ?? 'basic';
+      r.educationProgress = r.educationProgress ?? 0;
+      r.health = r.health ?? 84;
+      r.income = r.income ?? 0;
+      r.relationshipTypes = r.relationshipTypes ?? {};
+      r.aspiration = r.aspiration ?? deriveAspiration(r.personality, r.lifeStage, r.spouseId !== null, r.education);
+    }
     const sim = new CitySimulation(cloned);
     sim.refreshConnectivity();
     return sim;
@@ -194,6 +266,27 @@ export class CitySimulation {
     this.state.speed = speed;
   }
 
+  hasPolicy(id: PolicyId): boolean {
+    return this.state.activePolicies.includes(id);
+  }
+
+  setPolicy(id: PolicyId, enabled: boolean): CommandResult {
+    const def = POLICIES.find((p) => p.id === id);
+    if (!def) return { ok: false, code: 'unknown_policy', message: '未知政策' };
+    const exists = this.state.activePolicies.includes(id);
+    if (enabled && !exists) {
+      this.state.activePolicies.push(id);
+      this.pushCityEvent(`已启用城市政策「${def.name}」（${def.effectLabel}）`, 'good');
+      return { ok: true, code: 'policy_on', message: `已启用「${def.name}」` };
+    }
+    if (!enabled && exists) {
+      this.state.activePolicies = this.state.activePolicies.filter((p) => p !== id);
+      this.pushCityEvent(`已停止城市政策「${def.name}」`, 'info');
+      return { ok: true, code: 'policy_off', message: `已停止「${def.name}」` };
+    }
+    return { ok: true, code: 'policy_noop', message: '政策状态未变' };
+  }
+
   private pushCityEvent(text: string, severity: CityEventLog['severity']): void {
     this.state.cityEvents.unshift({
       id: this.state.nextEventId++,
@@ -202,7 +295,7 @@ export class CitySimulation {
       text,
       severity,
     });
-    if (this.state.cityEvents.length > 40) this.state.cityEvents.length = 40;
+    if (this.state.cityEvents.length > 50) this.state.cityEvents.length = 50;
   }
 
   private pushResidentEvent(
@@ -217,7 +310,7 @@ export class CitySimulation {
       text,
       kind,
     });
-    if (r.events.length > 28) r.events.length = 28;
+    if (r.events.length > 36) r.events.length = 36;
   }
 
   private rebuildSpatialIndices(): void {
@@ -335,9 +428,7 @@ export class CitySimulation {
   }
 
   placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0): CommandResult {
-    if (defId === 'road') {
-      return this.placeRoadLine(gx, gz, gx, gz);
-    }
+    if (defId === 'road') return this.placeRoadLine(gx, gz, gx, gz);
     const check = this.validatePlacement(defId, gx, gz, rotation);
     if (!check.valid) {
       return { ok: false, code: 'invalid_placement', message: check.reason ?? '无法放置' };
@@ -357,12 +448,15 @@ export class CitySimulation {
       gx,
       gz,
       rotation: ((rotation % 4) + 4) % 4,
+      level: 1,
+      upgradeProgress: 0,
       roadConnected: check.roadConnected,
       hasAnyAdjacentRoad: false,
       builtDay: this.state.day,
       businessFund: def.seedBusinessFund,
       businessStatus: def.jobCapacity > 0 ? 'no_staff' : 'n_a',
       daysUnprofitable: 0,
+      suspendedDays: 0,
       todayRevenue: 0,
       todayPayroll: 0,
       todayImports: 0,
@@ -378,9 +472,7 @@ export class CitySimulation {
 
     this.state.buildings.push(building);
     const cells = getFootprintCells(gx, gz, def.width, def.depth, building.rotation);
-    for (const c of cells) {
-      this.cellToBuildingId.set(cellKey(c.x, c.z), building.id);
-    }
+    for (const c of cells) this.cellToBuildingId.set(cellKey(c.x, c.z), building.id);
     this.refreshConnectivity();
     this.geometryVersion++;
     this.undoStack.push({ kind: 'remove_building', buildingId: building.id, refund: def.cost });
@@ -402,7 +494,6 @@ export class CitySimulation {
     };
   }
 
-  /** Compute L-shaped orthogonal road path cells between two grid coordinates. */
   previewRoadLine(x0: number, z0: number, x1: number, z1: number): {
     cells: Array<{ x: number; z: number; status: 'new' | 'exists' | 'blocked' }>;
     newCount: number;
@@ -429,9 +520,7 @@ export class CitySimulation {
 
     let newCount = 0;
     const cells = raw.map((c) => {
-      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z)) {
-        return { ...c, status: 'blocked' as const };
-      }
+      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z)) return { ...c, status: 'blocked' as const };
       const k = cellKey(c.x, c.z);
       if (this.cellToBuildingId.has(k)) return { ...c, status: 'blocked' as const };
       if (this.roadSet.has(k)) return { ...c, status: 'exists' as const };
@@ -484,15 +573,12 @@ export class CitySimulation {
   }
 
   demolishAtCell(gx: number, gz: number): CommandResult {
-    if (!isInsideGrid(gx, gz)) {
-      return { ok: false, code: 'out_of_bounds', message: '超出地图边界' };
-    }
+    if (!isInsideGrid(gx, gz)) return { ok: false, code: 'out_of_bounds', message: '超出地图边界' };
     const k = cellKey(gx, gz);
     if (gx === MAP_CONFIG.externalEntryCell.x && gz === MAP_CONFIG.externalEntryCell.z) {
       return { ok: false, code: 'protected_entry', message: '不能拆除连接外部世界的公路入口' };
     }
 
-    // Demolish road segment
     if (this.roadSet.has(k)) {
       this.roadSet.delete(k);
       this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
@@ -507,9 +593,7 @@ export class CitySimulation {
     }
 
     const bId = this.cellToBuildingId.get(k);
-    if (bId === undefined) {
-      return { ok: false, code: 'nothing_here', message: '此处没有可拆除的设施' };
-    }
+    if (bId === undefined) return { ok: false, code: 'nothing_here', message: '此处没有可拆除的设施' };
     return this.demolishBuilding(bId, true);
   }
 
@@ -520,11 +604,11 @@ export class CitySimulation {
     const def = BUILDING_DEFS[b.defId];
     const snapshotForUndo = structuredClone(b);
 
-    // Release workers cleanly
     for (const wid of [...b.workerIds]) {
       const r = this.getResidentById(wid);
       if (r) {
         r.workplaceId = null;
+        r.income = 0;
         if (r.activity === 'working' || r.activity === 'commuting_work') {
           r.activity = 'home_rest';
           r.targetBuildingId = r.homeBuildingId;
@@ -534,7 +618,6 @@ export class CitySimulation {
       }
     }
 
-    // Relocate or emigrate residents living here
     for (const rid of [...b.residentIds]) {
       const r = this.getResidentById(rid);
       if (!r) continue;
@@ -544,11 +627,10 @@ export class CitySimulation {
         alt.residentIds.push(r.id);
         this.pushResidentEvent(r, `原住所拆除，迁入「${BUILDING_DEFS[alt.defId].name}」`, 'move');
       } else {
-        this.removeResident(r.id, `住所「${def.name}」拆除且无替代房源，离开城市`);
+        this.removeResident(r.id, `住所「${def.name}」拆除且无替代房源，离开城市`, false);
       }
     }
 
-    // Remove remaining business fund out of system & refund 50% construction cost
     if (b.businessFund > 0) {
       this.state.totals.startupCapital = round2(this.state.totals.startupCapital - b.businessFund);
     }
@@ -578,7 +660,6 @@ export class CitySimulation {
       const b = this.getBuildingById(action.buildingId);
       if (!b) return { ok: false, code: 'undo_stale', message: '目标建筑已不存在' };
       const def = BUILDING_DEFS[b.defId];
-      // Refund full original cost cleanly (reverse original placement)
       const res = this.demolishBuilding(b.id, false);
       if (!res.ok) return res;
       const extraRefund = round2(def.cost * 0.5);
@@ -586,7 +667,6 @@ export class CitySimulation {
       this.state.totals.construction = round2(this.state.totals.construction - extraRefund);
       return { ok: true, code: 'undone', message: `已撤销建造「${def.name}」` };
     }
-
     if (action.kind === 'remove_roads') {
       for (const k of action.roadKeys) this.roadSet.delete(k);
       this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
@@ -596,7 +676,6 @@ export class CitySimulation {
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: `已撤销 ${action.roadKeys.length} 段街道` };
     }
-
     if (action.kind === 'restore_roads') {
       for (const k of action.roadKeys) this.roadSet.add(k);
       this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
@@ -606,7 +685,6 @@ export class CitySimulation {
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: '已恢复拆除的街道' };
     }
-
     if (action.kind === 'restore_building') {
       const b = action.building;
       b.residentIds = [];
@@ -618,14 +696,11 @@ export class CitySimulation {
       }
       this.state.treasury = round2(this.state.treasury - action.costPaid);
       this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
-      if (b.businessFund > 0) {
-        this.state.totals.startupCapital = round2(this.state.totals.startupCapital + b.businessFund);
-      }
+      if (b.businessFund > 0) this.state.totals.startupCapital = round2(this.state.totals.startupCapital + b.businessFund);
       this.refreshConnectivity();
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: `已恢复「${def.name}」` };
     }
-
     return { ok: false, code: 'undo_unknown', message: '无法撤销' };
   }
 
@@ -639,13 +714,13 @@ export class CitySimulation {
   private findFreeHome(excludeId = -1): BuildingInstance | null {
     const candidates = this.state.buildings.filter((b) => {
       if (b.id === excludeId) return false;
-      const def = BUILDING_DEFS[b.defId];
-      return def.housingCapacity > 0 && b.roadConnected && b.residentIds.length < def.housingCapacity;
+      const cap = getEffectiveHousingCap(b);
+      return cap > 0 && b.roadConnected && b.residentIds.length < cap;
     });
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => {
-      const scoreA = BUILDING_DEFS[a.defId].comfort + this.computeEnvironmentBonus(a);
-      const scoreB = BUILDING_DEFS[b.defId].comfort + this.computeEnvironmentBonus(b);
+      const scoreA = getEffectiveComfort(a) + this.computeEnvironmentBonus(a);
+      const scoreB = getEffectiveComfort(b) + this.computeEnvironmentBonus(b);
       return scoreB - scoreA;
     });
     return candidates[0] ?? null;
@@ -654,6 +729,7 @@ export class CitySimulation {
   private computeEnvironmentBonus(b: BuildingInstance): number {
     const [bx, bz] = this.getBuildingWorldCenter(b);
     let bonus = 0;
+    const greenMult = this.hasPolicy('green_incentive') ? 1.2 : 1.0;
     for (const other of this.state.buildings) {
       if (other.id === b.id || !other.roadConnected) continue;
       const od = BUILDING_DEFS[other.defId];
@@ -662,39 +738,78 @@ export class CitySimulation {
       const distCells = cellDist(bx, bz, ox, oz) / MAP_CONFIG.cellSize;
       if (distCells <= od.happinessRadiusCells) {
         const falloff = 1 - (distCells / od.happinessRadiusCells) * 0.45;
-        bonus += od.happinessBonus * falloff;
+        bonus += od.happinessBonus * falloff * (od.category === 'civic' || od.category === 'landscape' ? greenMult : 1.0);
       }
     }
-    return Math.min(42, bonus);
+    return Math.min(48, bonus);
   }
 
-  private spawnResident(home: BuildingInstance): Resident {
-    const name = `${pickOne(this.state.rng, FAMILY_NAMES)}${pickOne(this.state.rng, GIVEN_NAMES)}`;
+  private computeTransitMultiplier(wx: number, wz: number): number {
+    let mult = this.hasPolicy('free_transit') ? 1.35 : 1.0;
+    for (const b of this.state.buildings) {
+      if (b.defId !== 'transit_stop' || !b.roadConnected) continue;
+      const [bx, bz] = this.getBuildingWorldCenter(b);
+      if (cellDist(wx, wz, bx, bz) / MAP_CONFIG.cellSize <= BUILDING_DEFS.transit_stop.happinessRadiusCells) {
+        mult += BUILDING_DEFS.transit_stop.transitBoost;
+        break;
+      }
+    }
+    return mult;
+  }
+
+  private spawnResident(home: BuildingInstance, birthParents?: [Resident, Resident]): Resident {
+    const gender: 'male' | 'female' = nextRandom(this.state.rng) > 0.5 ? 'female' : 'male';
+    const familyName = birthParents
+      ? birthParents[0].name.slice(0, 1)
+      : pickOne(this.state.rng, FAMILY_NAMES);
+    const name = `${familyName}${pickOne(this.state.rng, GIVEN_NAMES)}`;
     const personality = pickOne(this.state.rng, PERSONALITY_IDS);
-    const startWealth = round2(
-      randRange(
-        this.state.rng,
-        ECONOMY_CONFIG.startingResidentWealthMin,
-        ECONOMY_CONFIG.startingResidentWealthMax,
-      ),
-    );
+    const age = birthParents ? 0 : randInt(this.state.rng, 21, 52);
+    const lifeStage = deriveLifeStage(age);
+    const edu: EducationLevel = birthParents
+      ? 'basic'
+      : nextRandom(this.state.rng) < 0.25 ? 'college' : 'basic';
+    const startWealth = birthParents
+      ? 0
+      : round2(
+          randRange(
+            this.state.rng,
+            ECONOMY_CONFIG.startingResidentWealthMin,
+            ECONOMY_CONFIG.startingResidentWealthMax,
+          ),
+        );
     const [hx, hz] = this.getBuildingWorldCenter(home);
+    const familyId = birthParents ? birthParents[0].familyId : this.state.nextFamilyId++;
+
     const r: Resident = {
       id: this.state.nextResidentId++,
       name,
-      age: randInt(this.state.rng, 21, 56),
+      gender,
+      age,
+      ageDaysAccum: 0,
+      lifeStage,
       personality,
       outfitColor: pickOne(this.state.rng, OUTFIT_PALETTES),
       hairColor: pickOne(this.state.rng, HAIR_COLORS),
+      familyId,
+      spouseId: null,
+      parentIds: birthParents ? [birthParents[0].id, birthParents[1].id] : [],
+      childrenIds: [],
       homeBuildingId: home.id,
       workplaceId: null,
+      jobLevel: 1,
+      education: edu,
+      educationProgress: 0,
       wealth: startWealth,
-      happiness: 64,
+      income: 0,
+      health: birthParents ? 96 : randRange(this.state.rng, 78, 95),
+      happiness: birthParents ? 82 : 66,
+      aspiration: deriveAspiration(personality, lifeStage, false, edu),
       needs: {
-        energy: randRange(this.state.rng, 68, 92),
-        hunger: randRange(this.state.rng, 62, 88),
-        social: randRange(this.state.rng, 52, 80),
-        fun: randRange(this.state.rng, 54, 82),
+        energy: randRange(this.state.rng, 70, 94),
+        hunger: randRange(this.state.rng, 64, 90),
+        social: randRange(this.state.rng, 54, 82),
+        fun: randRange(this.state.rng, 56, 84),
       },
       activity: 'home_rest',
       targetBuildingId: home.id,
@@ -702,24 +817,39 @@ export class CitySimulation {
       z: hz + randRange(this.state.rng, -2, 2),
       path: [],
       pathIndex: 0,
-      moveSpeed: randRange(this.state.rng, 44, 54), // ~1.3 cell per 15m tick -> brisk readable diorama walk
+      moveSpeed: randRange(this.state.rng, 44, 54),
       activityTimerHours: randRange(this.state.rng, 0.5, 1.5),
       unhappyHours: 0,
       workHoursToday: 0,
       lastWagePaid: 0,
       relationships: {},
+      relationshipTypes: {},
       events: [],
     };
 
     home.residentIds.push(r.id);
     this.state.residents.push(r);
-    this.state.totals.residentArrivals = round2(this.state.totals.residentArrivals + startWealth);
-    this.pushResidentEvent(r, `带着 $${Math.round(startWealth)} 积蓄入住「${BUILDING_DEFS[home.defId].name}」`, 'move');
-    this.pushCityEvent(`新居民「${r.name}」入住「${BUILDING_DEFS[home.defId].name}」`, 'good');
+
+    if (birthParents) {
+      for (const p of birthParents) {
+        p.childrenIds.push(r.id);
+        p.relationships[r.id] = 90;
+        p.relationshipTypes[r.id] = 'family';
+        r.relationships[p.id] = 90;
+        r.relationshipTypes[p.id] = 'family';
+        this.pushResidentEvent(p, `迎来了新成员「${r.name}」的诞生`, 'family');
+      }
+      this.pushResidentEvent(r, `在「${BUILDING_DEFS[home.defId].name}」出生，与父母开始新生活`, 'family');
+      this.pushCityEvent(`新生命诞生！「${birthParents[0].name}」与「${birthParents[1].name}」迎来了「${r.name}」`, 'good');
+    } else {
+      this.state.totals.residentArrivals = round2(this.state.totals.residentArrivals + startWealth);
+      this.pushResidentEvent(r, `带着 $${Math.round(startWealth)} 积蓄入住「${BUILDING_DEFS[home.defId].name}」`, 'move');
+      this.pushCityEvent(`新居民「${r.name}」入住「${BUILDING_DEFS[home.defId].name}」`, 'good');
+    }
     return r;
   }
 
-  private removeResident(residentId: number, reason: string): void {
+  private removeResident(residentId: number, reason: string, inheritToFamily: boolean): void {
     const idx = this.state.residents.findIndex((r) => r.id === residentId);
     if (idx < 0) return;
     const r = this.state.residents[idx]!;
@@ -729,14 +859,47 @@ export class CitySimulation {
       const work = this.getBuildingById(r.workplaceId);
       if (work) work.workerIds = work.workerIds.filter((id) => id !== r.id);
     }
-    this.state.totals.residentDepartures = round2(this.state.totals.residentDepartures + r.wealth);
+
+    // Exact cash-conserving inheritance or emigration!
+    let inherited = false;
+    if (inheritToFamily && r.wealth > 0) {
+      const heirs: Resident[] = [];
+      if (r.spouseId !== null) {
+        const sp = this.getResidentById(r.spouseId);
+        if (sp) heirs.push(sp);
+      }
+      if (heirs.length === 0) {
+        for (const cid of r.childrenIds) {
+          const ch = this.getResidentById(cid);
+          if (ch) heirs.push(ch);
+        }
+      }
+      if (heirs.length > 0) {
+        const share = round2(r.wealth / heirs.length);
+        let assigned = 0;
+        heirs.forEach((h, i) => {
+          const amt = i === heirs.length - 1 ? round2(r.wealth - assigned) : share;
+          h.wealth = round2(h.wealth + amt);
+          assigned = round2(assigned + amt);
+          this.pushResidentEvent(h, `继承了亲人「${r.name}」的遗产 $${Math.round(amt)}`, 'family');
+        });
+        inherited = true;
+      }
+    }
+    if (!inherited) {
+      this.state.totals.residentDepartures = round2(this.state.totals.residentDepartures + r.wealth);
+    }
+
     for (const other of this.state.residents) {
-      if (other.id !== r.id && other.relationships[r.id] !== undefined) {
-        delete other.relationships[r.id];
+      if (other.id !== r.id) {
+        if (other.spouseId === r.id) other.spouseId = null;
+        if (other.relationships[r.id] !== undefined) delete other.relationships[r.id];
+        if (other.relationshipTypes[r.id] !== undefined) delete other.relationshipTypes[r.id];
+        other.childrenIds = other.childrenIds.filter((id) => id !== r.id);
       }
     }
     this.state.residents.splice(idx, 1);
-    this.pushCityEvent(`居民「${r.name}」${reason}`, 'warn');
+    this.pushCityEvent(`居民「${r.name}」${reason}`, inherited ? 'info' : 'warn');
   }
 
   private assignPathToBuilding(r: Resident, target: BuildingInstance): void {
@@ -756,23 +919,20 @@ export class CitySimulation {
         for (let i = 0; i < cellPath.length; i++) {
           const cp = cellPath[i]!;
           const [wx, wz] = gridToWorldCenter(cp.x, cp.z);
-          // Slight deterministic sidewalk offset based on resident id so walkers look lively, not stacked!
           const sideOffset = ((r.id % 5) - 2) * 0.55;
           pts.push({ x: wx + sideOffset, z: wz + sideOffset * 0.8 });
         }
       }
     }
-    pts.push({
-      x: tx + ((r.id % 3) - 1) * 1.4,
-      z: tz + (((r.id >> 1) % 3) - 1) * 1.2,
-    });
+    pts.push({ x: tx + ((r.id % 3) - 1) * 1.4, z: tz + (((r.id >> 1) % 3) - 1) * 1.2 });
     r.path = pts;
     r.pathIndex = 0;
   }
 
   private advanceResidentMovement(r: Resident, dtHours: number): boolean {
     if (r.pathIndex >= r.path.length) return true;
-    let remaining = r.moveSpeed * dtHours;
+    const speedMult = this.computeTransitMultiplier(r.x, r.z);
+    let remaining = r.moveSpeed * speedMult * dtHours;
     while (remaining > 0 && r.pathIndex < r.path.length) {
       const wp = r.path[r.pathIndex]!;
       const dx = wp.x - r.x;
@@ -802,78 +962,73 @@ export class CitySimulation {
     }
   }
 
-  /** Advance one fixed simulation step (pure deterministic update). */
   step(dtHours: number = ECONOMY_CONFIG.simStepHours): void {
     const prevHour = this.state.hour;
     this.state.hour += dtHours;
     this.state.totalHours += dtHours;
 
-    // 1. Evaluate new arrivals (real housing & city attractiveness gated!)
     this.tickArrivals(dtHours);
-
-    // 2. Job matching for unemployed residents
     this.tickJobMatching();
-
-    // 3. Per-resident Utility AI, movement, needs, working, shopping & socializing
     this.tickResidents(dtHours);
 
-    // 4. Daily payroll trigger at 18:00
     if (prevHour < ECONOMY_CONFIG.payrollHour && this.state.hour >= ECONOMY_CONFIG.payrollHour) {
       this.runDailyPayroll();
     }
 
-    // 5. Midnight settlement & day rollover
     if (this.state.hour >= ECONOMY_CONFIG.dayHours) {
       this.state.hour -= ECONOMY_CONFIG.dayHours;
       this.runEndOfDaySettlement();
+      this.runDailyLifeAndEvolution();
       this.state.day++;
     }
 
-    // 6. Check milestones (responsive immediately when conditions are met!)
     this.evaluateMilestones();
   }
 
   private tickArrivals(dtHours: number): void {
     this.arrivalCooldownHours -= dtHours;
+    this.state.arrivalCooldownHours = this.arrivalCooldownHours;
     if (this.arrivalCooldownHours > 0) return;
     if (this.state.residents.length >= ECONOMY_CONFIG.maxResidentsPhase1) {
       this.arrivalCooldownHours = 4;
+      this.state.arrivalCooldownHours = 4;
       return;
     }
 
     const freeHome = this.findFreeHome();
     if (!freeHome) {
       this.arrivalCooldownHours = 1.5;
+      this.state.arrivalCooldownHours = 1.5;
       return;
     }
 
     const openJobs = this.getOpenJobSlotCount();
     const envBonus = this.computeEnvironmentBonus(freeHome);
-    const cityAvgHappiness =
+    const avgHappy =
       this.state.residents.length > 0
         ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / this.state.residents.length
         : 65;
 
-    // Attraction drops if unemployment is bad AND there are no open jobs & low happiness!
-    const unemployed = this.state.residents.filter((r) => r.workplaceId === null).length;
+    const unemployed = this.state.residents.filter((r) => r.lifeStage !== 'child' && r.workplaceId === null).length;
     if (this.state.residents.length >= 6 && openJobs === 0 && unemployed >= 4 && envBonus < 10) {
-      this.arrivalCooldownHours = 4.0; // City stalled due to lack of jobs!
+      this.arrivalCooldownHours = 4.0;
+      this.state.arrivalCooldownHours = 4.0;
       return;
     }
-    if (this.state.residents.length >= 4 && cityAvgHappiness < 36) {
+    if (this.state.residents.length >= 4 && avgHappy < 36) {
       this.arrivalCooldownHours = 4.5;
+      this.state.arrivalCooldownHours = 4.5;
       return;
     }
 
-    // First pioneer wave arrives briskly when connected housing + road exist; slows if no jobs exist
     this.spawnResident(freeHome);
-    if (openJobs > 0) {
-      this.arrivalCooldownHours = randRange(this.state.rng, 1.3, 2.5);
-    } else if (this.state.residents.length < 6) {
-      this.arrivalCooldownHours = randRange(this.state.rng, 2.4, 3.8);
-    } else {
-      this.arrivalCooldownHours = randRange(this.state.rng, 5.5, 8.0);
-    }
+    this.arrivalCooldownHours =
+      openJobs > 0
+        ? randRange(this.state.rng, 1.2, 2.3)
+        : this.state.residents.length < 6
+          ? randRange(this.state.rng, 2.3, 3.6)
+          : randRange(this.state.rng, 5.2, 7.8);
+    this.state.arrivalCooldownHours = this.arrivalCooldownHours;
   }
 
   private getOpenJobSlotCount(): number {
@@ -888,7 +1043,9 @@ export class CitySimulation {
   }
 
   private tickJobMatching(): void {
-    const unemployed = this.state.residents.filter((r) => r.workplaceId === null);
+    const unemployed = this.state.residents.filter(
+      (r) => r.workplaceId === null && r.lifeStage !== 'child' && r.age < 72,
+    );
     if (unemployed.length === 0) return;
 
     const workplaces = this.state.buildings.filter((b) => {
@@ -916,7 +1073,8 @@ export class CitySimulation {
         if (wp.workerIds.length >= wd.jobCapacity) continue;
         const [wx, wz] = this.getBuildingWorldCenter(wp);
         const distCells = cellDist(hx, hz, wx, wz) / MAP_CONFIG.cellSize;
-        const score = wd.wagePerDay * pers.workWeight - distCells * 0.9;
+        const eduFit = wp.defId === 'work_tech' && r.education !== 'basic' ? 14 : 0;
+        const score = wd.wagePerDay * pers.workWeight + eduFit - distCells * 0.9;
         if (score > bestScore) {
           bestScore = score;
           best = wp;
@@ -925,8 +1083,14 @@ export class CitySimulation {
       if (best) {
         best.workerIds.push(r.id);
         r.workplaceId = best.id;
+        r.jobLevel = r.education === 'graduate' ? 3 : r.education === 'college' ? 2 : 1;
+        r.income = round2(BUILDING_DEFS[best.defId].wagePerDay * jobLevelWageMult(r.jobLevel));
         this.updateBuildingBusinessStatus(best);
-        this.pushResidentEvent(r, `入职「${BUILDING_DEFS[best.defId].name}」（日薪 $${BUILDING_DEFS[best.defId].wagePerDay}）`, 'job');
+        this.pushResidentEvent(
+          r,
+          `入职「${BUILDING_DEFS[best.defId].name}」（Lv.${r.jobLevel}，日薪 $${Math.round(r.income)}）`,
+          'job',
+        );
       }
     }
   }
@@ -934,20 +1098,24 @@ export class CitySimulation {
   private tickResidents(dtHours: number): void {
     const h = this.state.hour;
     const isWorkWindow = h >= ECONOMY_CONFIG.workStartHour && h < ECONOMY_CONFIG.workEndHour;
+    const eduPolicyMult = this.hasPolicy('edu_grant') ? 1.6 : 1.0;
+    const greenHealthMult = this.hasPolicy('green_incentive') ? 1.4 : 1.0;
 
     for (const r of [...this.state.residents]) {
-      // Passive realistic need decay
       const isResting = r.activity === 'home_rest';
       const isWorking = r.activity === 'working';
-      r.needs.energy = clamp(r.needs.energy + (isResting ? 11.5 : -2.4) * dtHours, 0, 100);
+      r.needs.energy = clamp(r.needs.energy + (isResting ? 11.5 : -2.35) * dtHours, 0, 100);
       r.needs.hunger = clamp(r.needs.hunger - (isWorking ? 2.1 : 1.55) * dtHours, 0, 100);
-      r.needs.social = clamp(r.needs.social - 2.0 * dtHours, 0, 100);
-      r.needs.fun = clamp(r.needs.fun - 2.1 * dtHours, 0, 100);
+      r.needs.social = clamp(r.needs.social - 1.95 * dtHours, 0, 100);
+      r.needs.fun = clamp(r.needs.fun - 2.05 * dtHours, 0, 100);
 
-      // Process active movement / dwell states
+      // Gentle health evolution
+      const ageWear = r.age >= 60 ? 0.52 : r.age >= 45 ? 0.20 : 0.08;
+      const hungerWear = r.needs.hunger < 25 ? 0.9 : 0;
+      r.health = clamp(r.health - (ageWear + hungerWear) * dtHours * 0.45, 0, 100);
+
       if (r.activity === 'commuting_work') {
-        const arrived = this.advanceResidentMovement(r, dtHours);
-        if (arrived) {
+        if (this.advanceResidentMovement(r, dtHours)) {
           r.activity = 'working';
           r.activityTimerHours = 1;
         }
@@ -965,7 +1133,8 @@ export class CitySimulation {
           r.workHoursToday += dtHours;
           const wd = BUILDING_DEFS[wp.defId];
           if (wd.exportRevenuePerWorkerHour > 0) {
-            const earned = round2(wd.exportRevenuePerWorkerHour * dtHours);
+            const mult = jobLevelWageMult(r.jobLevel);
+            const earned = round2(wd.exportRevenuePerWorkerHour * mult * dtHours);
             wp.businessFund = round2(wp.businessFund + earned);
             wp.todayRevenue = round2(wp.todayRevenue + earned);
             this.state.totals.exports = round2(this.state.totals.exports + earned);
@@ -977,29 +1146,34 @@ export class CitySimulation {
       }
 
       if (r.activity === 'commuting_shop') {
-        const arrived = this.advanceResidentMovement(r, dtHours);
-        if (arrived) {
-          this.completeShopVisit(r);
-        }
+        if (this.advanceResidentMovement(r, dtHours)) this.completeShopVisit(r);
         this.updateResidentHappiness(r, dtHours);
         continue;
       }
 
       if (r.activity === 'shopping') {
         r.activityTimerHours -= dtHours;
-        if (r.activityTimerHours <= 0) {
-          this.chooseNextActivity(r, isWorkWindow);
+        const venue = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
+        if (venue) {
+          const vd = BUILDING_DEFS[venue.defId];
+          if (vd.educationBonus > 0) {
+            this.gainEducation(r, vd.educationBonus * 0.28 * eduPolicyMult * PERSONALITIES[r.personality].eduGainMult * dtHours);
+          }
         }
+        if (r.activityTimerHours <= 0) this.chooseNextActivity(r, isWorkWindow);
         this.updateResidentHappiness(r, dtHours);
         continue;
       }
 
       if (r.activity === 'commuting_leisure') {
-        const arrived = this.advanceResidentMovement(r, dtHours);
-        if (arrived) {
+        if (this.advanceResidentMovement(r, dtHours)) {
           r.activity = 'leisure';
-          r.activityTimerHours = randRange(this.state.rng, 1.2, 2.2);
+          r.activityTimerHours = randRange(this.state.rng, 1.3, 2.4);
           this.trySocializeAtBuilding(r);
+          const venue = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
+          if (venue?.defId === 'landmark_cathedral') {
+            this.pushResidentEvent(r, '步入「圣光大教堂」静坐祈福，心境安宁', 'civic');
+          }
         }
         this.updateResidentHappiness(r, dtHours);
         continue;
@@ -1012,8 +1186,14 @@ export class CitySimulation {
           const vd = BUILDING_DEFS[venue.defId];
           r.needs.fun = clamp(r.needs.fun + (14 + vd.funRestore * 0.25) * dtHours, 0, 100);
           r.needs.social = clamp(r.needs.social + (8 + vd.socialBonus * 0.22) * dtHours, 0, 100);
+          if (vd.healthBonus > 0) {
+            r.health = clamp(r.health + vd.healthBonus * 0.26 * greenHealthMult * dtHours, 0, 100);
+          }
+          if (vd.educationBonus > 0) {
+            this.gainEducation(r, vd.educationBonus * 0.34 * eduPolicyMult * PERSONALITIES[r.personality].eduGainMult * dtHours);
+          }
         }
-        if (r.activityTimerHours <= 0 || isWorkWindow) {
+        if (r.activityTimerHours <= 0 || (isWorkWindow && r.workplaceId !== null)) {
           this.chooseNextActivity(r, isWorkWindow);
         }
         this.updateResidentHappiness(r, dtHours);
@@ -1021,8 +1201,7 @@ export class CitySimulation {
       }
 
       if (r.activity === 'commuting_home') {
-        const arrived = this.advanceResidentMovement(r, dtHours);
-        if (arrived) {
+        if (this.advanceResidentMovement(r, dtHours)) {
           r.activity = 'home_rest';
           r.activityTimerHours = randRange(this.state.rng, 0.8, 1.8);
         }
@@ -1030,13 +1209,9 @@ export class CitySimulation {
         continue;
       }
 
-      // home_rest: evaluate Utility AI periodically
       r.activityTimerHours -= dtHours;
-      if (r.activityTimerHours <= 0 || isWorkWindow) {
-        this.chooseNextActivity(r, isWorkWindow);
-      }
+      if (r.activityTimerHours <= 0 || isWorkWindow) this.chooseNextActivity(r, isWorkWindow);
 
-      // Voluntary housing upgrade check if wealthy!
       if (r.wealth >= ECONOMY_CONFIG.upgradeWealthThreshold && nextRandom(this.state.rng) < 0.04 * dtHours) {
         this.tryHousingUpgrade(r);
       }
@@ -1044,18 +1219,53 @@ export class CitySimulation {
       this.updateResidentHappiness(r, dtHours);
     }
 
-    // Handle emigration after unhappiness check
     for (const r of [...this.state.residents]) {
-      if (r.unhappyHours >= ECONOMY_CONFIG.emigrationUnhappyHours) {
-        this.removeResident(r.id, '因长期生活困窘或幸福度过低而迁出城市');
+      if (r.health <= 0) {
+        this.removeResident(r.id, '因健康状况恶化安详离世', true);
+      } else if (r.unhappyHours >= ECONOMY_CONFIG.emigrationUnhappyHours && r.lifeStage !== 'child') {
+        this.removeResident(r.id, '因长期生活困窘或幸福度过低而迁出城市', false);
       }
+    }
+  }
+
+  private gainEducation(r: Resident, delta: number): void {
+    if (r.education === 'graduate') return;
+    r.educationProgress += delta;
+    if (r.educationProgress >= 100) {
+      r.educationProgress = 0;
+      const next: EducationLevel = r.education === 'basic' ? 'college' : 'graduate';
+      r.education = next;
+      const newLevel: 1 | 2 | 3 = next === 'graduate' ? 3 : 2;
+      if (r.jobLevel < newLevel) {
+        r.jobLevel = newLevel;
+        if (r.workplaceId !== null) {
+          const wp = this.getBuildingById(r.workplaceId);
+          if (wp) r.income = round2(BUILDING_DEFS[wp.defId].wagePerDay * jobLevelWageMult(r.jobLevel));
+        }
+      }
+      r.aspiration = deriveAspiration(r.personality, r.lifeStage, r.spouseId !== null, r.education);
+      this.pushResidentEvent(
+        r,
+        next === 'college' ? '完成高等教育进修，职级与薪资获得提升' : '成长为研究学者，晋升至高阶岗位',
+        'edu',
+      );
+      this.pushCityEvent(`居民「${r.name}」完成了${next === 'college' ? '高等教育' : '研究进修'}！`, 'good');
     }
   }
 
   private chooseNextActivity(r: Resident, isWorkWindow: boolean): void {
     const pers = PERSONALITIES[r.personality];
 
-    // 1. Work obligation takes priority during work hours if employed at active connected job
+    // Urgent hospital visit if health low!
+    if (r.health < 52) {
+      const clinic = this.state.buildings.find((b) => b.defId === 'civic_hospital' && b.roadConnected);
+      if (clinic) {
+        r.activity = 'commuting_leisure';
+        this.assignPathToBuilding(r, clinic);
+        return;
+      }
+    }
+
     if (isWorkWindow && r.workplaceId !== null) {
       const wp = this.getBuildingById(r.workplaceId);
       if (wp && wp.roadConnected && wp.businessStatus !== 'suspended') {
@@ -1065,7 +1275,16 @@ export class CitySimulation {
       }
     }
 
-    // Utility scores for shopping vs civic leisure vs resting home
+    // Children prioritize school during daytime
+    if (isWorkWindow && r.lifeStage === 'child') {
+      const school = this.state.buildings.find((b) => b.defId === 'civic_school' && b.roadConnected);
+      if (school) {
+        r.activity = 'commuting_leisure';
+        this.assignPathToBuilding(r, school);
+        return;
+      }
+    }
+
     const shopChoice = this.chooseBestShop(r);
     const shopUrgency =
       shopChoice && r.wealth >= BUILDING_DEFS[shopChoice.defId].itemPrice * pers.spendThrift
@@ -1074,7 +1293,7 @@ export class CitySimulation {
 
     const civicChoice = this.chooseBestCivicVenue(r);
     const civicUrgency = civicChoice
-      ? ((100 - r.needs.social) * pers.socialWeight + (100 - r.needs.fun) * pers.funWeight) * 0.65
+      ? ((100 - r.needs.social) * pers.socialWeight + (100 - r.needs.fun) * pers.funWeight + (r.personality === 'scholar' ? 24 : 0)) * 0.65
       : -999;
 
     const restUrgency = (100 - r.needs.energy) * 1.05 + (isWorkWindow ? 5 : 22);
@@ -1085,7 +1304,7 @@ export class CitySimulation {
       return;
     }
 
-    if (civicChoice && civicUrgency >= restUrgency && civicUrgency > 34) {
+    if (civicChoice && civicUrgency >= restUrgency && civicUrgency > 32) {
       r.activity = 'commuting_leisure';
       this.assignPathToBuilding(r, civicChoice);
       return;
@@ -1121,9 +1340,11 @@ export class CitySimulation {
       const sd = BUILDING_DEFS[s.defId];
       const [sx, sz] = this.getBuildingWorldCenter(s);
       const dist = cellDist(r.x, r.z, sx, sz) / MAP_CONFIG.cellSize;
+      const eduBoost = r.personality === 'scholar' && sd.educationBonus > 0 ? 18 : 0;
       const value =
         sd.hungerRestore * (1 - r.needs.hunger / 100) +
-        sd.funRestore * (1 - r.needs.fun / 100) -
+        sd.funRestore * (1 - r.needs.fun / 100) +
+        eduBoost -
         sd.itemPrice * 0.35 -
         dist * 1.1;
       if (value > bestScore) {
@@ -1135,10 +1356,9 @@ export class CitySimulation {
   }
 
   private chooseBestCivicVenue(r: Resident): BuildingInstance | null {
-    const venues = this.state.buildings.filter((b) => {
-      const d = BUILDING_DEFS[b.defId];
-      return d.category === 'civic' && b.roadConnected;
-    });
+    const venues = this.state.buildings.filter(
+      (b) => BUILDING_DEFS[b.defId].category === 'civic' && b.roadConnected,
+    );
     if (venues.length === 0) return null;
 
     let best: BuildingInstance | null = null;
@@ -1147,7 +1367,9 @@ export class CitySimulation {
       const vd = BUILDING_DEFS[v.defId];
       const [vx, vz] = this.getBuildingWorldCenter(v);
       const dist = cellDist(r.x, r.z, vx, vz) / MAP_CONFIG.cellSize;
-      const score = vd.funRestore + vd.socialBonus * 0.8 - dist * 1.2;
+      const eduW = r.personality === 'scholar' || r.education === 'basic' ? vd.educationBonus * 1.1 : 0;
+      const cathW = v.defId === 'landmark_cathedral' ? (r.personality === 'romantic' || r.lifeStage === 'senior' ? 36 : 18) : 0;
+      const score = vd.funRestore + vd.socialBonus * 0.8 + eduW + cathW - dist * 1.1;
       if (score > bestScore) {
         bestScore = score;
         best = v;
@@ -1170,9 +1392,9 @@ export class CitySimulation {
       return;
     }
 
-    // Exact cash conservation split: resident pays price -> salesTax(treasury) + imports(external) + shopRevenue(businessFund)
+    const salesTaxRate = this.hasPolicy('tax_relief') ? 0.07 : ECONOMY_CONFIG.salesTaxRate;
     const price = sd.itemPrice;
-    const salesTax = round2(price * ECONOMY_CONFIG.salesTaxRate);
+    const salesTax = round2(price * salesTaxRate);
     const importCost = round2(price * sd.restockCostRatio);
     const netToShop = round2(price - salesTax - importCost);
 
@@ -1206,52 +1428,125 @@ export class CitySimulation {
     if (others.length === 0) return;
     const friend = pickOne(this.state.rng, others);
     const prev = r.relationships[friend.id] ?? 0;
-    const next = Math.min(100, prev + randInt(this.state.rng, 8, 16));
+    const boost = randInt(this.state.rng, 4, 10) + PERSONALITIES[r.personality].romanceBonus * 0.25;
+    const next = Math.min(100, Math.round(prev + boost));
     r.relationships[friend.id] = next;
-    friend.relationships[r.id] = Math.min(100, (friend.relationships[r.id] ?? 0) + randInt(this.state.rng, 8, 16));
+    friend.relationships[r.id] = Math.min(100, Math.round((friend.relationships[r.id] ?? 0) + boost));
     r.needs.social = clamp(r.needs.social + 16, 0, 100);
     friend.needs.social = clamp(friend.needs.social + 14, 0, 100);
 
     const v = this.getBuildingById(venueId);
     const vName = v ? BUILDING_DEFS[v.defId].name : '街角';
     if (prev === 0) {
+      r.relationshipTypes[friend.id] = 'acquaintance';
+      friend.relationshipTypes[r.id] = 'acquaintance';
       this.pushResidentEvent(r, `在「${vName}」结识了「${friend.name}」`, 'social');
       this.pushResidentEvent(friend, `在「${vName}」结识了「${r.name}」`, 'social');
+      return;
+    }
+
+    // Deepen friendship / romance -> marriage!
+    const rType = r.relationshipTypes[friend.id];
+    if (rType === 'acquaintance' && next >= 45) {
+      r.relationshipTypes[friend.id] = 'friend';
+      friend.relationshipTypes[r.id] = 'friend';
+      this.pushResidentEvent(r, `与「${friend.name}」成为挚友`, 'social');
+      this.pushResidentEvent(friend, `与「${r.name}」成为挚友`, 'social');
+    } else if (
+      rType === 'friend' &&
+      next >= 68 &&
+      r.spouseId === null &&
+      friend.spouseId === null &&
+      r.lifeStage !== 'child' &&
+      friend.lifeStage !== 'child' &&
+      r.familyId !== friend.familyId
+    ) {
+      r.relationshipTypes[friend.id] = 'partner';
+      friend.relationshipTypes[r.id] = 'partner';
+      this.pushResidentEvent(r, `与「${friend.name}」确立恋爱关系`, 'family');
+      this.pushResidentEvent(friend, `与「${r.name}」确立恋爱关系`, 'family');
+    } else if (
+      rType === 'partner' &&
+      next >= 84 &&
+      r.spouseId === null &&
+      friend.spouseId === null
+    ) {
+      r.spouseId = friend.id;
+      friend.spouseId = r.id;
+      friend.familyId = r.familyId;
+      r.relationshipTypes[friend.id] = 'spouse';
+      friend.relationshipTypes[r.id] = 'spouse';
+      // Clear any other lingering romantic partner tags so married residents stay faithful in the UI!
+      for (const [oidStr, rt] of Object.entries(r.relationshipTypes)) {
+        const oid = Number(oidStr);
+        if (oid !== friend.id && rt === 'partner') {
+          r.relationshipTypes[oid] = 'friend';
+          const ex = this.getResidentById(oid);
+          if (ex && ex.relationshipTypes[r.id] === 'partner') ex.relationshipTypes[r.id] = 'friend';
+        }
+      }
+      for (const [oidStr, rt] of Object.entries(friend.relationshipTypes)) {
+        const oid = Number(oidStr);
+        if (oid !== r.id && rt === 'partner') {
+          friend.relationshipTypes[oid] = 'friend';
+          const ex = this.getResidentById(oid);
+          if (ex && ex.relationshipTypes[friend.id] === 'partner') ex.relationshipTypes[friend.id] = 'friend';
+        }
+      }
+      r.aspiration = deriveAspiration(r.personality, r.lifeStage, true, r.education);
+      friend.aspiration = deriveAspiration(friend.personality, friend.lifeStage, true, friend.education);
+      // Move into better home together if room permits
+      const hA = this.getBuildingById(r.homeBuildingId);
+      const hB = this.getBuildingById(friend.homeBuildingId);
+      if (hA && hB && hA.id !== hB.id && hA.residentIds.length < getEffectiveHousingCap(hA)) {
+        hB.residentIds = hB.residentIds.filter((id) => id !== friend.id);
+        hA.residentIds.push(friend.id);
+        friend.homeBuildingId = hA.id;
+      }
+      this.pushResidentEvent(r, `与「${friend.name}」喜结连理，组建家庭`, 'family');
+      this.pushResidentEvent(friend, `与「${r.name}」喜结连理，组建家庭`, 'family');
+      this.pushCityEvent(`居民「${r.name}」与「${friend.name}」结成伴侣，开启家庭生活`, 'good');
     }
   }
 
   private tryHousingUpgrade(r: Resident): void {
     const curHome = this.getBuildingById(r.homeBuildingId);
     if (!curHome) return;
-    const curDef = BUILDING_DEFS[curHome.defId];
-    const curScore = curDef.comfort + this.computeEnvironmentBonus(curHome);
+    const curScore = getEffectiveComfort(curHome) + this.computeEnvironmentBonus(curHome);
 
     const better = this.state.buildings.find((b) => {
       if (b.id === curHome.id || !b.roadConnected) return false;
-      const bd = BUILDING_DEFS[b.defId];
-      if (bd.housingCapacity <= 0 || b.residentIds.length >= bd.housingCapacity) return false;
-      return bd.comfort + this.computeEnvironmentBonus(b) >= curScore + 10;
+      const cap = getEffectiveHousingCap(b);
+      if (cap <= 0 || b.residentIds.length >= cap) return false;
+      return getEffectiveComfort(b) + this.computeEnvironmentBonus(b) >= curScore + 10;
     });
     if (!better) return;
 
     curHome.residentIds = curHome.residentIds.filter((id) => id !== r.id);
     better.residentIds.push(r.id);
     r.homeBuildingId = better.id;
-    this.pushResidentEvent(r, `生活改善，搬入更舒适的「${BUILDING_DEFS[better.defId].name}」`, 'move');
-    this.pushCityEvent(`居民「${r.name}」经济改善，搬入「${BUILDING_DEFS[better.defId].name}」`, 'good');
+    this.pushResidentEvent(r, `生活改善，搬入「${BUILDING_DEFS[better.defId].name}」`, 'move');
+    this.pushCityEvent(`居民「${r.name}」经济改善，迁入「${BUILDING_DEFS[better.defId].name}」`, 'good');
   }
 
   private updateResidentHappiness(r: Resident, dtHours: number): void {
     const home = this.getBuildingById(r.homeBuildingId);
-    const homeComfort = home ? BUILDING_DEFS[home.defId].comfort : 40;
+    const homeComfort = home ? getEffectiveComfort(home) : 40;
     const envBonus = home ? this.computeEnvironmentBonus(home) : 0;
     const needsAvg = (r.needs.energy + r.needs.hunger + r.needs.social + r.needs.fun) * 0.25;
-    const jobFactor = r.workplaceId !== null ? 10 : -14;
-    const moneyFactor = r.wealth < 25 ? -18 : r.wealth > 300 ? 8 : 2;
-    const target = clamp(needsAvg * 0.56 + homeComfort * 0.24 + envBonus * 0.55 + jobFactor + moneyFactor, 5, 100);
+    const jobFactor = r.lifeStage === 'child' ? 8 : r.workplaceId !== null ? 10 : -14;
+    const moneyFactor = r.wealth < 25 ? -16 : r.wealth > 300 ? 8 : 2;
+    const familyFactor = r.spouseId !== null ? 6 : 0;
+    const healthFactor = r.health < 45 ? -16 : r.health > 80 ? 4 : 0;
+    const policyBonus = (this.hasPolicy('edu_grant') ? 3 : 0) + (this.hasPolicy('green_incentive') ? 2 : 0);
+    const target = clamp(
+      needsAvg * 0.50 + homeComfort * 0.20 + envBonus * 0.52 + jobFactor + moneyFactor + familyFactor + healthFactor + policyBonus,
+      5,
+      100,
+    );
     r.happiness += (target - r.happiness) * Math.min(1, dtHours * 0.25);
 
-    if (r.happiness < 35 || (r.wealth < 15 && r.workplaceId === null)) {
+    if (r.happiness < 35 || (r.wealth < 15 && r.workplaceId === null && r.lifeStage !== 'child')) {
       r.unhappyHours += dtHours;
     } else {
       r.unhappyHours = Math.max(0, r.unhappyHours - dtHours * 0.5);
@@ -1271,9 +1566,8 @@ export class CitySimulation {
           b.workerIds = b.workerIds.filter((id) => id !== wid);
           continue;
         }
-        // Only pay full wage if worker showed up; partial base shift allowed if freshly hired today
         const shiftFactor = r.workHoursToday >= 1 ? Math.min(1, r.workHoursToday / 7) : b.builtDay === this.state.day ? 0.5 : 0.2;
-        const grossWage = round2(def.wagePerDay * Math.max(0.25, shiftFactor));
+        const grossWage = round2(def.wagePerDay * jobLevelWageMult(r.jobLevel) * Math.max(0.25, shiftFactor));
 
         if (b.businessFund >= grossWage) {
           const tax = round2(grossWage * ECONOMY_CONFIG.incomeTaxRate);
@@ -1282,38 +1576,119 @@ export class CitySimulation {
           b.todayPayroll = round2(b.todayPayroll + grossWage);
           r.wealth = round2(r.wealth + netWage);
           r.lastWagePaid = netWage;
+          r.income = round2(def.wagePerDay * jobLevelWageMult(r.jobLevel));
           r.workHoursToday = 0;
 
           this.state.treasury = round2(this.state.treasury + tax);
           this.state.totals.incomeTax = round2(this.state.totals.incomeTax + tax);
           this.state.today.incomeTax = round2(this.state.today.incomeTax + tax);
           paidAny = true;
-          this.pushResidentEvent(r, `收到「${def.name}」工资 $${netWage.toFixed(0)}（扣税 $${tax.toFixed(0)}）`, 'money');
+          this.pushResidentEvent(r, `收到「${def.name}」工资 $${Math.round(netWage)}（扣税 $${Math.round(tax)}）`, 'money');
         } else {
-          // Business genuinely out of cash -> layoff / suspend!
           b.workerIds = b.workerIds.filter((id) => id !== r.id);
           r.workplaceId = null;
+          r.income = 0;
           r.workHoursToday = 0;
           b.businessStatus = 'suspended';
-          this.pushResidentEvent(r, `「${def.name}」经营资金耗尽停业，被迫离职`, 'warn');
-          this.pushCityEvent(`「${def.name}」因资金耗尽暂停营业，需更多客流或收入支撑`, 'warn');
+          this.pushResidentEvent(r, `「${def.name}」资金耗尽停业，被迫离职`, 'warn');
+          this.pushCityEvent(`「${def.name}」因资金耗尽暂停营业，等待周边客流恢复后接手重启`, 'warn');
         }
       }
 
       if (paidAny) {
-        if (b.todayRevenue < b.todayPayroll) {
-          b.daysUnprofitable++;
-        } else {
-          b.daysUnprofitable = 0;
-        }
+        b.daysUnprofitable = b.todayRevenue < b.todayPayroll ? b.daysUnprofitable + 1 : 0;
       }
       this.updateBuildingBusinessStatus(b);
+    }
+  }
+
+  /** Phase 2 & 3 daily evolution: aging, births, peaceful passing, residential upgrades & franchise recovery! */
+  private runDailyLifeAndEvolution(): void {
+    // 1. Aging
+    for (const r of [...this.state.residents]) {
+      r.ageDaysAccum += 1;
+      if (r.ageDaysAccum >= ECONOMY_CONFIG.daysPerResidentYear) {
+        r.ageDaysAccum = 0;
+        r.age += 1;
+        const nextStage = deriveLifeStage(r.age);
+        if (nextStage !== r.lifeStage) {
+          r.lifeStage = nextStage;
+          r.aspiration = deriveAspiration(r.personality, r.lifeStage, r.spouseId !== null, r.education);
+          if (nextStage === 'youth') this.pushResidentEvent(r, '长大成年，开始踏入职场追求理想', 'family');
+          if (nextStage === 'senior') this.pushResidentEvent(r, '步入长者阶段，享受安宁退休时光', 'family');
+        }
+        if (r.age >= 82 && nextRandom(this.state.rng) < 0.35) {
+          this.removeResident(r.id, `享年 ${r.age} 岁，安详离世`, true);
+        }
+      }
+    }
+
+    // 2. Family births (married healthy couples with room at home!)
+    const seenPairs = new Set<string>();
+    for (const r of [...this.state.residents]) {
+      if (r.spouseId === null || r.age < 20 || r.age > 48 || r.childrenIds.length >= 2) continue;
+      const sp = this.getResidentById(r.spouseId);
+      if (!sp || sp.childrenIds.length >= 2) continue;
+      const key = r.id < sp.id ? `${r.id}:${sp.id}` : `${sp.id}:${r.id}`;
+      if (seenPairs.has(key)) continue;
+      seenPairs.add(key);
+
+      const home = this.getBuildingById(r.homeBuildingId);
+      if (!home || home.residentIds.length >= getEffectiveHousingCap(home)) continue;
+      if (r.health >= 65 && sp.health >= 65 && r.happiness >= 60 && this.state.residents.length < ECONOMY_CONFIG.maxResidentsPhase1) {
+        if (nextRandom(this.state.rng) < 0.14) {
+          this.spawnResident(home, [r, sp]);
+        }
+      }
+    }
+
+    // 3. Autonomous Residential Upgrading (real wealth + environment driven!)
+    for (const b of this.state.buildings) {
+      const def = BUILDING_DEFS[b.defId];
+      if (def.housingCapacity <= 0 || !b.roadConnected || b.level >= 3 || b.residentIds.length === 0) continue;
+      const occ = b.residentIds.map((id) => this.getResidentById(id)).filter((x): x is Resident => x !== null);
+      if (occ.length === 0) continue;
+      const avgWealth = occ.reduce((s, r) => s + r.wealth, 0) / occ.length;
+      const env = this.computeEnvironmentBonus(b);
+      const targetWealth = ECONOMY_CONFIG.buildingUpgradeAvgWealth * (b.level === 2 ? 1.45 : 1.0);
+      if (avgWealth >= targetWealth && env >= (b.level === 2 ? 20 : 12)) {
+        b.upgradeProgress += 36;
+        if (b.upgradeProgress >= 100) {
+          b.upgradeProgress = 0;
+          b.level = (b.level + 1) as 2 | 3;
+          this.geometryVersion++;
+          this.pushCityEvent(`「${def.name}」居民富裕且环境优美，自主升级为 Lv.${b.level}！`, 'good');
+        }
+      } else {
+        b.upgradeProgress = Math.max(0, b.upgradeProgress - 10);
+      }
+    }
+
+    // 4. Autonomous Franchise Takeover of Suspended Commercial Lots when city recovers!
+    const cityPop = this.state.residents.length;
+    for (const b of this.state.buildings) {
+      const def = BUILDING_DEFS[b.defId];
+      if (b.businessStatus !== 'suspended' || !b.roadConnected) {
+        b.suspendedDays = 0;
+        continue;
+      }
+      b.suspendedDays += 1;
+      if (b.suspendedDays >= 4 && cityPop >= 12 && def.seedBusinessFund > 0) {
+        const recap = round2(def.seedBusinessFund * 0.9);
+        b.businessFund = round2(b.businessFund + recap);
+        this.state.totals.startupCapital = round2(this.state.totals.startupCapital + recap);
+        b.daysUnprofitable = 0;
+        b.suspendedDays = 0;
+        b.businessStatus = 'no_staff';
+        this.pushCityEvent(`市场回暖，新经营者接手重启了「${def.name}」（注入启动资金 $${Math.round(recap)}）`, 'good');
+      }
     }
   }
 
   private runEndOfDaySettlement(): void {
     // 1. Property tax deducted strictly from residents who can afford it
     for (const r of this.state.residents) {
+      if (r.lifeStage === 'child') continue;
       const fee = ECONOMY_CONFIG.dailyPropertyTaxPerResident;
       if (r.wealth >= fee) {
         r.wealth = round2(r.wealth - fee);
@@ -1323,7 +1698,7 @@ export class CitySimulation {
       }
     }
 
-    // 2. Landmark tourism external inflow (e.g. Cathedral of Sacred Light visitors!)
+    // 2. Landmark tourism external inflow
     for (const b of this.state.buildings) {
       const def = BUILDING_DEFS[b.defId];
       if (def.touristRevenuePerDay > 0 && b.roadConnected) {
@@ -1333,7 +1708,7 @@ export class CitySimulation {
       }
     }
 
-    // 3. Building & road upkeep (government maintenance outflow)
+    // 3. Building + road + active policy upkeep
     let upkeep = this.state.roads.length * BUILDING_DEFS.road.dailyUpkeep;
     for (const b of this.state.buildings) {
       upkeep += BUILDING_DEFS[b.defId].dailyUpkeep;
@@ -1344,8 +1719,9 @@ export class CitySimulation {
       b.todayPayroll = 0;
       b.todayImports = 0;
       b.todayCustomers = 0;
-      // Gently allow suspended businesses to reopen if player improved surroundings and some capital returned?
-      // (Or when a business is empty but road-connected & city grows, external franchise recap keeps nothing fake — players can demolish/rebuild.)
+    }
+    for (const pid of this.state.activePolicies) {
+      upkeep += POLICIES.find((p) => p.id === pid)?.dailyCost ?? 0;
     }
     upkeep = round2(upkeep);
     this.state.treasury = round2(this.state.treasury - upkeep);
@@ -1358,10 +1734,9 @@ export class CitySimulation {
       this.state.today.propertyTax +
       this.state.today.tourism;
     const netTreasury = round2(taxIn - this.state.today.upkeep);
-    const avgHappiness =
-      this.state.residents.length > 0
-        ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / this.state.residents.length
-        : 0;
+    const pop = this.state.residents.length;
+    const avgHappiness = pop > 0 ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / pop : 0;
+    const avgHealth = pop > 0 ? this.state.residents.reduce((s, r) => s + r.health, 0) / pop : 0;
 
     this.state.history.push({
       day: this.state.day,
@@ -1373,10 +1748,11 @@ export class CitySimulation {
       upkeep: this.state.today.upkeep,
       construction: this.state.today.construction,
       netTreasury,
-      population: this.state.residents.length,
+      population: pop,
       avgHappiness: round2(avgHappiness),
+      avgHealth: round2(avgHealth),
     });
-    if (this.state.history.length > 30) this.state.history.shift();
+    if (this.state.history.length > 40) this.state.history.shift();
 
     this.state.today = {
       incomeTax: 0,
@@ -1391,26 +1767,32 @@ export class CitySimulation {
 
   private getMilestoneStats(): MilestoneStats {
     const pop = this.state.residents.length;
-    const employedCount = this.state.residents.filter((r) => r.workplaceId !== null).length;
+    const adults = this.state.residents.filter((r) => r.lifeStage !== 'child');
+    const employedCount = adults.filter((r) => r.workplaceId !== null).length;
     const activeWorkplaces = this.state.buildings.filter(
       (b) => BUILDING_DEFS[b.defId].category === 'employment' && b.roadConnected,
     ).length;
-    const activeShops = this.state.buildings.filter(
+    const shops = this.state.buildings.filter(
       (b) => BUILDING_DEFS[b.defId].category === 'commercial' && b.roadConnected && b.businessStatus !== 'suspended',
-    ).length;
-    const avgHappiness =
-      pop > 0 ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / pop : 0;
+    );
+    const distinctShopTypes = new Set(shops.map((s) => s.defId)).size;
+    const avgHappiness = pop > 0 ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / pop : 0;
     const lastHist = this.state.history[this.state.history.length - 1];
     return {
       population: pop,
       employedCount,
-      employmentRate: pop > 0 ? employedCount / pop : 0,
+      employmentRate: adults.length > 0 ? employedCount / adults.length : 0,
       connectedRoadCells: this.connectedRoadSet.size,
       activeWorkplaces,
-      activeShops,
+      activeShops: shops.length,
       avgHappiness,
       lastFullDayNetIncome: lastHist?.netTreasury ?? 0,
       fullDaysCompleted: this.state.history.length,
+      hasSchoolOrLibrary: this.state.buildings.some((b) => (b.defId === 'civic_school' || b.defId === 'civic_library') && b.roadConnected),
+      hasHospital: this.state.buildings.some((b) => b.defId === 'civic_hospital' && b.roadConnected),
+      hasTechOrOffice: this.state.buildings.some((b) => (b.defId === 'work_office' || b.defId === 'work_tech') && b.roadConnected),
+      hasCathedral: this.state.buildings.some((b) => b.defId === 'landmark_cathedral' && b.roadConnected),
+      distinctShopTypes,
     };
   }
 
@@ -1418,7 +1800,6 @@ export class CitySimulation {
     const stats = this.getMilestoneStats();
     for (const m of MILESTONES) {
       if (this.state.unlockedMilestones.includes(m.id)) continue;
-      // Milestones unlock in order
       if (m.id > 1 && !this.state.unlockedMilestones.includes(m.id - 1)) break;
       const reqs = m.evaluate(stats);
       if (reqs.every((q) => q.met)) {
@@ -1426,7 +1807,7 @@ export class CitySimulation {
         this.state.treasury = round2(this.state.treasury + m.rewardTreasury);
         this.state.totals.milestoneGrants = round2(this.state.totals.milestoneGrants + m.rewardTreasury);
         this.pushCityEvent(
-          `🎉 达成里程碑「${m.name}」！获得发展补贴 +$${m.rewardTreasury}，解锁：${m.unlockNames.join('、')}`,
+          `达成里程碑「${m.name}」！补贴 +$${m.rewardTreasury}，解锁：${m.unlockNames.join('、')}`,
           'good',
         );
       }
@@ -1453,8 +1834,8 @@ export class CitySimulation {
           id: `suspended_${b.id}`,
           severity: 'critical',
           title: `「${def.name}」资金耗尽停业`,
-          reason: '客流或产出不足以支付日常工资，企业被迫停业。',
-          suggestion: '拆除并改建至住宅附近，或先增加居民人口与就业收入。',
+          reason: '客流或产出不足以支付日常工资。',
+          suggestion: '等待街区复苏后新经营者接手，或开启「小微商铺减税」政策、增建住宅。',
           focusBuildingId: b.id,
           focusWorldPos: pos,
         });
@@ -1464,21 +1845,22 @@ export class CitySimulation {
           severity: 'warn',
           title: `「${def.name}」经营吃紧`,
           reason: `近期营业额 ($${Math.round(b.lastDayRevenue || b.todayRevenue)}) 低于薪酬支出 ($${Math.round(b.lastDayPayroll || b.todayPayroll)})。`,
-          suggestion: '在周边增加住宅与就业岗位，让更多有收入的居民前来消费。',
+          suggestion: '增加周边住宅或启用减税政策帮助渡过培育期。',
           focusBuildingId: b.id,
           focusWorldPos: pos,
         });
       }
     }
 
-    const unemployed = this.state.residents.filter((r) => r.workplaceId === null).length;
-    if (this.state.residents.length >= 4 && unemployed / this.state.residents.length > 0.35) {
+    const adults = this.state.residents.filter((r) => r.lifeStage !== 'child');
+    const unemployed = adults.filter((r) => r.workplaceId === null).length;
+    if (adults.length >= 4 && unemployed / adults.length > 0.35) {
       out.push({
         id: 'high_unemployment',
         severity: 'warn',
         title: `失业居民偏多（${unemployed} 人）`,
-        reason: '就业岗位不足，居民缺乏稳定工资，消费与税收随之下降。',
-        suggestion: '建造「创意工坊」或「小型办公室」增加高薪岗位。',
+        reason: '就业岗位不足，缺乏工资导致消费与税收同步下滑。',
+        suggestion: '建造工坊、服务中心、办公室或科技企业提供更多岗位。',
       });
     }
 
@@ -1489,8 +1871,18 @@ export class CitySimulation {
           id: 'low_happiness',
           severity: 'warn',
           title: `居民幸福度偏低（${Math.round(avgHappy)}%）`,
-          reason: '缺少公园、商铺休闲场所，或存在较多失业居民。',
-          suggestion: '在住宅附近增设「街心公园」「咖啡馆」或「喷泉广场」。',
+          reason: '缺少公园、文化医疗设施，或存在较多失业。',
+          suggestion: '增设公园、咖啡馆、喷泉广场、医院或圣光大教堂。',
+        });
+      }
+      const avgHealth = this.state.residents.reduce((s, r) => s + r.health, 0) / this.state.residents.length;
+      if (avgHealth < 62) {
+        out.push({
+          id: 'low_health',
+          severity: 'warn',
+          title: `居民平均健康偏低（${Math.round(avgHealth)}%）`,
+          reason: '城市医疗或绿色运动空间不足。',
+          suggestion: '建造「医院」「体育场」或启用「绿色街区激励」。',
         });
       }
     }
@@ -1500,11 +1892,10 @@ export class CitySimulation {
         id: 'low_treasury',
         severity: 'critical',
         title: '财政余额紧张',
-        reason: '当前资金难以支撑大规模扩建或持续维护费。',
-        suggestion: '暂缓新建非必要设施，加速观察税收回流或拆除闲置高维护建筑。',
+        reason: '当前资金难以支撑扩建或每日维护。',
+        suggestion: '暂缓扩建或暂停高开销政策，加速观察税收回流。',
       });
     }
-
     return out.slice(0, 6);
   }
 
@@ -1515,18 +1906,14 @@ export class CitySimulation {
     const hasShop = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'commercial' && b.roadConnected);
     const hasCivic = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'civic' && b.roadConnected);
     return [
-      { id: 'road', title: '延伸第一条街道', why: '建筑必须连通西侧主干道才能正常入住与营业', done: hasExtraRoad },
-      { id: 'home', title: '建造独栋或联排住宅', why: '吸引携带初始积蓄的新居民迁入', done: hasHome },
+      { id: 'road', title: '从青绿信标拖拽延伸街道', why: '建筑必须连通西侧主干道才能正常入住与营业', done: hasExtraRoad },
+      { id: 'home', title: '建造独栋或联排住宅', why: '吸引拥有独立人生与积蓄的新居民迁入', done: hasHome },
       { id: 'job', title: '建造创意工坊提供岗位', why: '居民有工资后才能消费并缴纳个人所得税', done: hasJob },
-      { id: 'shop', title: '开设便利店形成内循环', why: '承接居民日常消费并带来商业销售税', done: hasShop },
-      { id: 'park', title: '点缀街心公园提升幸福', why: '居民更愿留下交友，并向「初建社区」里程碑迈进', done: hasCivic },
+      { id: 'shop', title: '开设便利店形成内循环', why: '承接居民日常消费并带来销售税收', done: hasShop },
+      { id: 'park', title: '点缀街心公园提升幸福', why: '居民健康交友并向「初建社区」里程碑迈进', done: hasCivic },
     ];
   }
 
-  /**
-   * Exact accounting audit verifying every single dollar is conserved across
-   * Treasury + Resident Wealth + Business Funds vs Starting Cash + Net External Flows!
-   */
   checkMoneyConservation(): { left: number; right: number; diff: number } {
     const sumWealth = this.state.residents.reduce((s, r) => s + r.wealth, 0);
     const sumBiz = this.state.buildings.reduce((s, b) => s + b.businessFund, 0);
@@ -1541,7 +1928,7 @@ export class CitySimulation {
   buildHudSnapshot(selectedBuildingId: number | null, selectedResidentId: number | null): HudSnapshot {
     const stats = this.getMilestoneStats();
     const housingCapacity = this.state.buildings.reduce(
-      (s, b) => s + (b.roadConnected ? BUILDING_DEFS[b.defId].housingCapacity : 0),
+      (s, b) => s + (b.roadConnected ? getEffectiveHousingCap(b) : 0),
       0,
     );
     const jobCapacity = this.state.buildings.reduce(
@@ -1551,27 +1938,31 @@ export class CitySimulation {
     const strugglingBusinesses = this.state.buildings.filter(
       (b) => b.businessStatus === 'struggling' || b.businessStatus === 'suspended',
     ).length;
+    const cathedral = this.state.buildings.find((b) => b.defId === 'landmark_cathedral' && b.roadConnected) ?? null;
 
     const currentUpkeep =
       this.state.roads.length * BUILDING_DEFS.road.dailyUpkeep +
-      this.state.buildings.reduce((s, b) => s + BUILDING_DEFS[b.defId].dailyUpkeep, 0);
+      this.state.buildings.reduce((s, b) => s + BUILDING_DEFS[b.defId].dailyUpkeep, 0) +
+      this.state.activePolicies.reduce((s, id) => s + (POLICIES.find((p) => p.id === id)?.dailyCost ?? 0), 0);
     const tourismEst = this.state.buildings.reduce(
       (s, b) => s + (b.roadConnected ? BUILDING_DEFS[b.defId].touristRevenuePerDay : 0),
       0,
     );
-    const estDailyIncomeTax = this.state.residents.reduce((s, r) => {
-      if (r.workplaceId === null) return s;
-      const wp = this.getBuildingById(r.workplaceId);
-      if (!wp || wp.businessStatus === 'suspended') return s;
-      return s + BUILDING_DEFS[wp.defId].wagePerDay * ECONOMY_CONFIG.incomeTaxRate;
-    }, 0);
-    const estPropTax = this.state.residents.filter((r) => r.wealth >= ECONOMY_CONFIG.dailyPropertyTaxPerResident).length * ECONOMY_CONFIG.dailyPropertyTaxPerResident;
+    const estIncomeTax = this.state.residents.reduce((s, r) => s + r.income * ECONOMY_CONFIG.incomeTaxRate, 0);
+    const estPropTax =
+      this.state.residents.filter((r) => r.lifeStage !== 'child' && r.wealth >= ECONOMY_CONFIG.dailyPropertyTaxPerResident).length *
+      ECONOMY_CONFIG.dailyPropertyTaxPerResident;
     const lastHist = this.state.history[this.state.history.length - 1];
     const estimatedDailyNet = round2(
-      (lastHist
-        ? lastHist.netTreasury
-        : estDailyIncomeTax + estPropTax + this.state.today.salesTax + tourismEst - currentUpkeep),
+      lastHist ? lastHist.netTreasury : estIncomeTax + estPropTax + this.state.today.salesTax + tourismEst - currentUpkeep,
     );
+
+    const avgHealth =
+      stats.population > 0
+        ? Math.round(this.state.residents.reduce((s, r) => s + r.health, 0) / stats.population)
+        : 0;
+    const marriedPairs = Math.floor(this.state.residents.filter((r) => r.spouseId !== null).length / 2);
+    const educatedCount = this.state.residents.filter((r) => r.education !== 'basic').length;
 
     const nextM = MILESTONES.find((m) => !this.state.unlockedMilestones.includes(m.id)) ?? null;
     const selB = selectedBuildingId !== null ? this.getBuildingById(selectedBuildingId) : null;
@@ -1598,10 +1989,23 @@ export class CitySimulation {
       ? Object.entries(selR.relationships)
           .map(([idStr, score]) => {
             const other = this.getResidentById(Number(idStr));
-            return other ? { id: other.id, name: other.name, score } : null;
+            const type: RelationshipType = selR.relationshipTypes[Number(idStr)] ?? 'acquaintance';
+            return other ? { id: other.id, name: other.name, score, type } : null;
           })
           .filter((x): x is NonNullable<typeof x> => x !== null)
           .sort((a, b) => b.score - a.score)
+      : [];
+
+    const cathedralVisitors = cathedral
+      ? this.state.residents
+          .filter((r) => r.targetBuildingId === cathedral.id && (r.activity === 'leisure' || r.activity === 'commuting_leisure'))
+          .slice(0, 8)
+          .map((r) => ({
+            id: r.id,
+            name: r.name,
+            outfitColor: r.outfitColor,
+            activity: (r.activity === 'leisure' ? 'praying' : 'visiting') as 'visiting' | 'praying',
+          }))
       : [];
 
     return {
@@ -1618,37 +2022,62 @@ export class CitySimulation {
       jobCapacity,
       unemploymentRate: stats.population > 0 ? 1 - stats.employmentRate : 0,
       avgHappiness: Math.round(stats.avgHappiness),
+      avgHealth,
+      marriedPairs,
+      educatedCount,
       activeShops: stats.activeShops,
       strugglingBusinesses,
       buildingCount: this.state.buildings.length,
       roadCount: this.state.roads.length,
+      hasCathedral: cathedral !== null,
+      cathedralBuildingId: cathedral?.id ?? null,
+      activePolicies: [...this.state.activePolicies],
       milestone: {
         currentMilestoneId: nextM?.id ?? null,
-        name: nextM ? nextM.name : '繁荣小镇已达成',
-        subtitle: nextM ? nextM.subtitle : '自由发展并欣赏圣光大教堂！',
+        name: nextM ? nextM.name : '国际化城市已达成',
+        subtitle: nextM ? nextM.subtitle : '全部发展阶段已圆满达成！',
         requirements: nextM ? nextM.evaluate(stats) : [],
         unlockedIds: [...this.state.unlockedMilestones],
         allCompleted: nextM === null,
       },
       diagnostics: this.getDiagnostics(),
       onboarding: this.getOnboardingSteps(),
-      recentEvents: this.state.cityEvents.slice(0, 12),
+      recentEvents: this.state.cityEvents.slice(0, 14),
       today: { ...this.state.today },
       totals: { ...this.state.totals },
       history: [...this.state.history],
+      residentList: this.state.residents.slice(0, 120).map((r) => ({
+        id: r.id,
+        name: r.name,
+        age: r.age,
+        lifeStage: r.lifeStage,
+        personality: r.personality,
+        education: r.education,
+        happiness: Math.round(r.happiness),
+        health: Math.round(r.health),
+        wealth: Math.round(r.wealth),
+        activity: r.activity,
+        hasJob: r.workplaceId !== null,
+        familyId: r.familyId,
+        spouseId: r.spouseId,
+      })),
+      cathedralVisitors,
       selectedBuilding: selB ? structuredClone(selB) : null,
       selectedResident: selR ? structuredClone(selR) : null,
-      selectedResidentHomeName: selR ? (BUILDING_DEFS[this.getBuildingById(selR.homeBuildingId)?.defId ?? 'house_detached'].name) : null,
+      selectedResidentHomeName: selR
+        ? BUILDING_DEFS[this.getBuildingById(selR.homeBuildingId)?.defId ?? 'house_detached'].name
+        : null,
       selectedResidentJobName:
         selR && selR.workplaceId !== null
           ? (this.getBuildingById(selR.workplaceId) ? BUILDING_DEFS[this.getBuildingById(selR.workplaceId)!.defId].name : null)
           : null,
+      selectedResidentSpouseName:
+        selR && selR.spouseId !== null ? (this.getResidentById(selR.spouseId)?.name ?? null) : null,
       selectedResidentRelations,
       selectedBuildingPeople,
     };
   }
 
-  /** Compact flat typed buffer synced to renderer (zero object garbage per frame). */
   buildResidentSyncBuffer(): Float32Array {
     const arr = new Float32Array(this.state.residents.length * RESIDENT_SYNC_STRIDE);
     for (let i = 0; i < this.state.residents.length; i++) {
@@ -1659,6 +2088,7 @@ export class CitySimulation {
         const wp = r.path[r.pathIndex]!;
         heading = Math.atan2(wp.x - r.x, wp.z - r.z);
       }
+      const target = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
       arr[o] = r.id;
       arr[o + 1] = r.x;
       arr[o + 2] = r.z;
@@ -1667,6 +2097,8 @@ export class CitySimulation {
       arr[o + 5] = heading;
       arr[o + 6] = r.happiness;
       arr[o + 7] = r.hairColor;
+      arr[o + 8] = r.lifeStage === 'child' ? 0.68 : 1.0;
+      arr[o + 9] = target?.defId === 'landmark_cathedral' ? 1 : 0;
     }
     return arr;
   }
