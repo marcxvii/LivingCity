@@ -12,6 +12,16 @@ import {
   isPointInFootprint,
   resolveOpeningOnFootprint,
 } from '../../house/houseFootprint';
+import {
+  BALCONY_RAILING_HEIGHT_M,
+  getBalconyGeometry,
+  getStairGeometry,
+  getUpperFloorElevationM,
+  getUpperFloorPolygon,
+  isPointInAnyBalcony,
+  isPointInUpperSlab,
+  sampleStairSurfaceY,
+} from '../../house/houseLevels';
 import { createDefaultCustomHouseDesign } from '../../house/housePresets';
 import { HOUSE_LIMITS, type HouseDesign } from '../../house/houseTypes';
 import {
@@ -216,7 +226,163 @@ export function resolveSafeHouseLocalPoint(
 
 export function isLocalPointInsideHouse(design: HouseDesign, lx: number, lz: number, margin = 0): boolean {
   const poly = getHouseFootprint(design);
-  return isPointInFootprint(poly, lx, lz, margin);
+  if (isPointInFootprint(poly, lx, lz, margin)) return true;
+  if (isPointInUpperSlab(design, lx, lz, margin)) return true;
+  if (isPointInAnyBalcony(design, lx, lz, -0.05)) return true;
+  return false;
+}
+
+/**
+ * Sample exact walkable floor elevation (local meters above ground floor top `y = 0`)
+ * accounting for ground slab, stair inclined ramps, upper floor slab, and balconies.
+ */
+export function resolveWalkElevationAt(
+  design: HouseDesign,
+  lx: number,
+  lz: number,
+  currentLocalY = 0,
+): { y: number; level: 1 | 2; onStair: boolean; onBalcony: boolean } {
+  const upperY = getUpperFloorElevationM(design);
+  // Check staircases first (smooth ramp interpolation between 0 and upperY)
+  if (design.upperFloor && design.stairs) {
+    for (const st of design.stairs) {
+      const sy = sampleStairSurfaceY(design, st, lx, lz);
+      if (sy !== null && Math.abs(currentLocalY - sy) <= 1.25) {
+        return { y: sy, level: sy > upperY * 0.55 ? 2 : 1, onStair: true, onBalcony: false };
+      }
+    }
+  }
+  // Check balconies when near upper floor elevation
+  if (currentLocalY > upperY * 0.5 && isPointInAnyBalcony(design, lx, lz, -0.1)) {
+    return { y: upperY, level: 2, onStair: false, onBalcony: true };
+  }
+  // Check upper floor slab when above halfway height
+  if (currentLocalY > upperY * 0.5 && isPointInUpperSlab(design, lx, lz, -0.1)) {
+    return { y: upperY, level: 2, onStair: false, onBalcony: false };
+  }
+  return { y: 0, level: 1, onStair: false, onBalcony: false };
+}
+
+/**
+ * Build exact 2nd-floor exterior walls (cutting doorway gaps for every balcony!),
+ * plus 2nd-floor interior partition walls with doorways.
+ */
+export function buildUpperFloorWallSegments(design: HouseDesign): WallSegment2D[] {
+  const upper = design.upperFloor;
+  const upperPoly = getUpperFloorPolygon(design);
+  if (!upper || !upperPoly) return [];
+  const ub = computeFootprintBounds(upperPoly);
+  const proxy = { widthM: ub.widthM, depthM: ub.depthM, footprint: upperPoly };
+
+  const segs: WallSegment2D[] = [];
+  const edges = getFootprintEdges(upperPoly);
+  const tExt = HOUSE_LIMITS.exteriorWallThicknessM;
+  const halfExt = tExt * 0.5;
+  const h = upper.wallHeightM;
+
+  // Map balcony door gaps onto each upper-floor exterior edge index
+  const edgeGaps = new Map<number, Array<{ min: number; max: number }>>();
+  for (const balc of design.balconies ?? []) {
+    const bg = getBalconyGeometry(design, balc);
+    if (!bg) continue;
+    const res = resolveOpeningOnFootprint(proxy, bg.door);
+    if (!res.onEdge) continue;
+    const dAlong = res.edge.length * 0.5 + res.distFromMid;
+    const dHalf = Math.max(0.45, balc.doorWidthM * 0.5 - 0.04);
+    const list = edgeGaps.get(res.edge.index) ?? [];
+    list.push({ min: Math.max(0, dAlong - dHalf), max: Math.min(res.edge.length, dAlong + dHalf) });
+    edgeGaps.set(res.edge.index, list);
+  }
+
+  for (const edge of edges) {
+    const x1 = edge.x1 - edge.outNx * halfExt;
+    const z1 = edge.z1 - edge.outNz * halfExt;
+    const x2 = edge.x2 - edge.outNx * halfExt;
+    const z2 = edge.z2 - edge.outNz * halfExt;
+    const ux = (x2 - x1) / edge.length;
+    const uz = (z2 - z1) / edge.length;
+    const gaps = (edgeGaps.get(edge.index) ?? []).sort((a, b) => a.min - b.min);
+    let cursor = 0;
+    const pushSeg = (s0: number, s1: number) => {
+      if (s1 - s0 < 0.08) return;
+      segs.push({
+        x1: x1 + ux * s0,
+        z1: z1 + uz * s0,
+        x2: x1 + ux * s1,
+        z2: z1 + uz * s1,
+        thickness: tExt,
+        height: h,
+        kind: 'exterior',
+      });
+    };
+    for (const g of gaps) {
+      if (g.min > cursor) pushSeg(cursor, g.min);
+      cursor = Math.max(cursor, g.max);
+    }
+    if (cursor < edge.length) pushSeg(cursor, edge.length);
+  }
+
+  const tInt = HOUSE_LIMITS.interiorWallThicknessM;
+  for (const w of upper.interiorWalls) {
+    for (const s of getInteriorWallSolidSegments(w)) {
+      if (Math.hypot(s.x2 - s.x1, s.z2 - s.z1) < 0.08) continue;
+      segs.push({
+        x1: s.x1,
+        z1: s.z1,
+        x2: s.x2,
+        z2: s.z2,
+        thickness: tInt,
+        height: h,
+        kind: 'interior',
+      });
+    }
+  }
+  return segs;
+}
+
+/** Continuous 3-sided safety railing segments for every balcony (`02-13`). */
+export function buildBalconyRailingSegments(design: HouseDesign): WallSegment2D[] {
+  const segs: WallSegment2D[] = [];
+  for (const balc of design.balconies ?? []) {
+    const bg = getBalconyGeometry(design, balc);
+    if (!bg) continue;
+    for (const r of bg.railings) {
+      segs.push({
+        x1: r.x1,
+        z1: r.z1,
+        x2: r.x2,
+        z2: r.z2,
+        thickness: 0.14,
+        height: BALCONY_RAILING_HEIGHT_M + 0.18,
+        kind: 'exterior',
+      });
+    }
+  }
+  return segs;
+}
+
+/** Side guardrail segments along staircases so walking up/down feels guided & safe. */
+export function buildStairSideRailSegments(design: HouseDesign): Array<{
+  x1: number; z1: number; x2: number; z2: number;
+  startY: number; endY: number;
+}> {
+  if (!design.upperFloor || !design.stairs) return [];
+  const res: Array<{ x1: number; z1: number; x2: number; z2: number; startY: number; endY: number }> = [];
+  for (const st of design.stairs) {
+    const g = getStairGeometry(design, st);
+    const hw = st.widthM * 0.5 + 0.04;
+    for (const side of [-1, 1]) {
+      res.push({
+        x1: st.startX + g.rx * side * hw,
+        z1: st.startZ + g.rz * side * hw,
+        x2: g.endX + g.rx * side * hw,
+        z2: g.endZ + g.rz * side * hw,
+        startY: 0,
+        endY: g.totalRiseM,
+      });
+    }
+  }
+  return res;
 }
 
 /**

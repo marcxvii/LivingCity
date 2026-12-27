@@ -13,6 +13,15 @@ import {
   resolveOpeningOnFootprint,
 } from './houseFootprint';
 import {
+  getBalconyGeometry,
+  getStairGeometry,
+  getUpperFloorElevationM,
+  getUpperFloorPolygon,
+  isPointInRect,
+  MIN_HEADROOM_M,
+  rectsOverlap,
+} from './houseLevels';
+import {
   HOUSE_LIMITS,
   type DetectedRoom,
   type FurnitureItem,
@@ -563,9 +572,19 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   }
 
   // 7. Compute exact polygon floor area, beds, comfort, costs, and valuation breakdown
-  const floorAreaM2 = design.footprint && design.footprint.length > 4
+  const groundAreaM2 = design.footprint && design.footprint.length > 4
     ? getFootprintCornerInsetBounds(poly)
     : Math.round((innerMaxX - innerMinX) * (innerMaxZ - innerMinZ) * 10) / 10;
+
+  let upperAreaM2 = 0;
+  let balconyAreaM2 = 0;
+  let upperWallCount = 0;
+  let upperWindowCount = 0;
+  let stairCount = 0;
+  let balconyCount = 0;
+  let upperFurnitureCount = 0;
+  let upperFurnitureCost = 0;
+  let upperFurnitureComfort = 0;
   let bedCapacity = 0;
   let furnitureCost = 0;
   let furnitureComfort = 0;
@@ -575,18 +594,308 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     furnitureCost += def.cost;
     furnitureComfort += def.comfortBonus;
   }
+
+  // 7b. Validate optional 2nd story, staircases, and balconies (`02-13`)
+  const upperPoly = getUpperFloorPolygon(design);
+  if (design.upperFloor && upperPoly) {
+    const ub = computeFootprintBounds(upperPoly);
+    const uCheck = checkSimpleOrthogonalPolygon(upperPoly, { minAreaM2: 12.0 });
+    if (!uCheck.ok) {
+      issues.push({
+        id: 'upper_footprint_invalid',
+        severity: 'error',
+        message: `二层轮廓非法：${uCheck.reason ?? '请调整二层范围'}`,
+        x: uCheck.x,
+        z: uCheck.z,
+        floor: 2,
+      });
+    }
+    // Check upper floor rests credibly on ground footprint
+    const uArea = getFootprintCornerInsetBounds(upperPoly);
+    upperAreaM2 = uArea;
+    upperWallCount = design.upperFloor.interiorWalls.length;
+    upperWindowCount = design.upperFloor.windows.length;
+    upperFurnitureCount = design.upperFloor.furniture.length;
+    for (const p of upperPoly) {
+      if (!isPointInFootprint(poly, p.x, p.z, -0.05)) {
+        issues.push({
+          id: `upper_overhang_${p.x}_${p.z}`,
+          severity: 'warn',
+          message: '二层轮廓部分悬挑出一层外墙，请尽量对齐一层承重墙范围',
+          x: p.x,
+          z: p.z,
+          floor: 2,
+        });
+        break;
+      }
+    }
+
+    // Validate staircases & stairwell holes
+    const stairs = design.stairs ?? [];
+    stairCount = stairs.length;
+    const validStairGeos = [];
+    for (const st of stairs) {
+      const g = getStairGeometry(design, st);
+      const hr = g.holeRect;
+      const holeCorners = [
+        { x: hr.x0 + 0.08, z: hr.z0 + 0.08 },
+        { x: hr.x1 - 0.08, z: hr.z0 + 0.08 },
+        { x: hr.x1 - 0.08, z: hr.z1 - 0.08 },
+        { x: hr.x0 + 0.08, z: hr.z1 - 0.08 },
+      ];
+      let stairOk = true;
+      if (!holeCorners.every((c) => isPointInFootprint(poly, c.x, c.z, extT * 0.4))) {
+        stairOk = false;
+        conflictIds.add(st.id);
+        issues.push({
+          id: `stair_out_g_${st.id}`,
+          severity: 'error',
+          message: '楼梯超出了一层外墙范围，请移动或旋转楼梯',
+          itemId: st.id,
+          x: g.centerX,
+          z: g.centerZ,
+          floor: 1,
+        });
+      }
+      if (!holeCorners.every((c) => isPointInFootprint(upperPoly, c.x, c.z, 0.06))) {
+        stairOk = false;
+        conflictIds.add(st.id);
+        issues.push({
+          id: `stair_out_u_${st.id}`,
+          severity: 'error',
+          message: '楼梯开洞未完全落在二层楼板内，请挪到二层投影范围下',
+          itemId: st.id,
+          x: g.centerX,
+          z: g.centerZ,
+          floor: 2,
+        });
+      }
+      // Check headroom clearance under upper ceiling at exit landing
+      const upperHeadroom = Math.min(design.upperFloor.wallHeightM, getUpperFloorElevationM(design));
+      if (upperHeadroom < MIN_HEADROOM_M) {
+        issues.push({
+          id: `stair_head_${st.id}`,
+          severity: 'warn',
+          message: `楼梯顶部净空偏低（${upperHeadroom.toFixed(2)}m），建议二层层高 ≥ ${MIN_HEADROOM_M}m`,
+          itemId: st.id,
+          x: g.endX,
+          z: g.endZ,
+          floor: 2,
+        });
+      }
+      // Check stair doesn't directly block the front door zone
+      const doorHoleRect = {
+        x0: doorClearRect.cx - doorClearRect.hx,
+        z0: doorClearRect.cz - doorClearRect.hz,
+        x1: doorClearRect.cx + doorClearRect.hx,
+        z1: doorClearRect.cz + doorClearRect.hz,
+      };
+      if (rectsOverlap(hr, doorHoleRect, 0.02)) {
+        stairOk = false;
+        conflictIds.add(st.id);
+        issues.push({
+          id: `stair_door_${st.id}`,
+          severity: 'error',
+          message: '楼梯挡住了入户门通道，请挪开楼梯位置',
+          itemId: st.id,
+          x: g.centerX,
+          z: g.centerZ,
+          floor: 1,
+        });
+      }
+      // Check ground-floor solid walls intersecting stair body
+      for (const w of design.interiorWalls) {
+        for (const seg of getInteriorWallSolidSegments(w)) {
+          const sx0 = Math.min(seg.x1, seg.x2);
+          const sx1 = Math.max(seg.x1, seg.x2);
+          const sz0 = Math.min(seg.z1, seg.z2);
+          const sz1 = Math.max(seg.z1, seg.z2);
+          if (rectsOverlap(hr, { x0: sx0, z0: sz0, x1: sx1, z1: sz1 }, -0.02)) {
+            conflictIds.add(st.id);
+            issues.push({
+              id: `stair_wall_${st.id}_${w.id}`,
+              severity: 'warn',
+              message: '楼梯穿过一层隔墙，建议调整楼梯或隔墙位置以保证通行顺畅',
+              itemId: st.id,
+              x: g.centerX,
+              z: g.centerZ,
+              floor: 1,
+            });
+            break;
+          }
+        }
+      }
+      if (stairOk) validStairGeos.push(g);
+    }
+
+    const upperReachable = validStairGeos.length > 0;
+    if (!upperReachable) {
+      issues.push({
+        id: 'upper_no_stair',
+        severity: 'error',
+        message: '二层缺少可用楼梯，玩家与住户无法上下楼（可添加楼梯或移除二层）',
+        x: (ub.minX + ub.maxX) * 0.5,
+        z: (ub.minZ + ub.maxZ) * 0.5,
+        floor: 2,
+      });
+    }
+
+    // Validate balconies & their upper-floor doors
+    const balconies = design.balconies ?? [];
+    balconyCount = balconies.length;
+    const upperDesignProxy = { widthM: ub.widthM, depthM: ub.depthM, footprint: upperPoly };
+    const upperOpenings: Array<{ o: WallOpening; isBalcony: boolean; res: ReturnType<typeof resolveOpeningOnFootprint> }> =
+      design.upperFloor.windows.map((w) => ({
+        o: w,
+        isBalcony: false,
+        res: resolveOpeningOnFootprint(upperDesignProxy, w),
+      }));
+
+    for (const balc of balconies) {
+      const bg = getBalconyGeometry(design, balc);
+      if (!bg) continue;
+      balconyAreaM2 += bg.areaM2;
+      if (!bg.fitsOnEdge) {
+        conflictIds.add(balc.id);
+        issues.push({
+          id: `balc_fit_${balc.id}`,
+          severity: 'error',
+          message: '阳台超出二层对应外墙长度或门洞脱离墙面，请调整阳台宽度或位置',
+          itemId: balc.id,
+          x: bg.doorX,
+          z: bg.doorZ,
+          floor: 2,
+        });
+      }
+      upperOpenings.push({
+        o: bg.door,
+        isBalcony: true,
+        res: resolveOpeningOnFootprint(upperDesignProxy, bg.door),
+      });
+    }
+
+    for (let i = 0; i < upperOpenings.length; i++) {
+      const a = upperOpenings[i]!;
+      if (!a.res.onEdge || !a.res.fitsOnEdge) {
+        conflictIds.add(a.o.id);
+        issues.push({
+          id: `uop_fit_${a.o.id}`,
+          severity: 'warn',
+          message: `${a.isBalcony ? '阳台门' : '二层窗户'}未完全贴合二层外墙，请调整位置`,
+          itemId: a.o.id,
+          x: a.res.x,
+          z: a.res.z,
+          floor: 2,
+        });
+      }
+      for (let j = i + 1; j < upperOpenings.length; j++) {
+        const b = upperOpenings[j]!;
+        if (a.res.edge.index !== b.res.edge.index) continue;
+        const dist = Math.hypot(a.res.x - b.res.x, a.res.z - b.res.z);
+        if (dist < (a.o.widthM + b.o.widthM) * 0.5 + 0.08) {
+          conflictIds.add(a.o.id);
+          conflictIds.add(b.o.id);
+          issues.push({
+            id: `uop_ov_${a.o.id}_${b.o.id}`,
+            severity: 'error',
+            message: '二层门窗位置重叠，请拉开间距',
+            itemId: b.o.id,
+            x: (a.res.x + b.res.x) * 0.5,
+            z: (a.res.z + b.res.z) * 0.5,
+            floor: 2,
+          });
+        }
+      }
+    }
+
+    // Validate upper-floor furniture bounds & stairwell avoidance
+    for (const item of design.upperFloor.furniture) {
+      const def = FURNITURE_DEFS[item.defId];
+      bedCapacity += def.beds;
+      furnitureCost += def.cost;
+      furnitureComfort += def.comfortBonus;
+      upperFurnitureCost += def.cost;
+      upperFurnitureComfort += def.comfortBonus;
+
+      const rect = getFurnitureOrientedRect(item);
+      const corners = getObbCorners(rect);
+      const margin = def.wallMounted ? 0.05 : extT - 0.03;
+      const outUpper = !isPointInFootprint(upperPoly, item.x, item.z, margin * 0.5) ||
+        corners.some((c) => !isPointInFootprint(upperPoly, c.x, c.z, margin));
+      const inHole = validStairGeos.some((g) => isPointInRect(g.holeRect, item.x, item.z, -0.15));
+      if (outUpper || inHole) {
+        conflictIds.add(item.id);
+        issues.push({
+          id: `ufurn_bad_${item.id}`,
+          severity: 'error',
+          message: inHole ? `二层${def.name}落在了楼梯开洞处，请挪到实心楼板上` : `二层${def.name}超出了二层外墙范围`,
+          itemId: item.id,
+          x: item.x,
+          z: item.z,
+          floor: 2,
+        });
+      }
+    }
+
+    // Add concise detected upper-floor room summary
+    const hasUpperBed = design.upperFloor.furniture.some((it) => FURNITURE_DEFS[it.defId].beds > 0);
+    const hasUpperDesk = design.upperFloor.furniture.some((it) => it.defId === 'desk' || it.defId === 'bookshelf');
+    const upperName = hasUpperBed ? '二层卧室' : hasUpperDesk ? '二层书房' : '二层起居';
+    const holeArea = stairs.reduce((acc, s) => {
+      const g = getStairGeometry(design, s);
+      return acc + (g.holeRect.x1 - g.holeRect.x0) * (g.holeRect.z1 - g.holeRect.z0);
+    }, 0);
+    const netUpperArea = Math.max(4, Math.round((uArea - holeArea) * 10) / 10);
+    rooms.push({
+      id: 'room_upper_main',
+      name: upperName,
+      areaM2: netUpperArea,
+      centerX: (ub.minX + ub.maxX) * 0.5,
+      centerZ: (ub.minZ + ub.maxZ) * 0.5,
+      isBedroom: hasUpperBed,
+      reachableFromEntry: upperReachable,
+      furnitureCount: design.upperFloor.furniture.length,
+      floor: 2,
+    });
+  }
+
+  const floorAreaM2 = Math.round((groundAreaM2 + upperAreaM2) * 10) / 10;
   const bedroomCount = rooms.filter((r) => r.isBedroom).length;
   const effectiveBeds = Math.max(0, bedCapacity);
-  const windowBonus = Math.min(10, design.windows.length * 2);
+  const windowBonus = Math.min(14, (design.windows.length + upperWindowCount) * 2 + balconyCount * 3);
   const comfortScore = Math.max(45, Math.min(100, Math.round(52 + furnitureComfort * 0.65 + windowBonus)));
 
-  const shellCost = Math.round(floorAreaM2 * 4.2 + design.interiorWalls.length * 35 + design.windows.length * 25);
+  const stairCost = stairCount * 180;
+  const balconyCost = Math.round(balconyCount * 140 + balconyAreaM2 * 18);
+  const shellCost = Math.round(
+    groundAreaM2 * 4.2 +
+      upperAreaM2 * 5.0 +
+      (design.interiorWalls.length + upperWallCount) * 35 +
+      (design.windows.length + upperWindowCount) * 25 +
+      stairCost +
+      balconyCost,
+  );
   const totalDesignCost = shellCost + furnitureCost;
-  const areaValue = Math.round(floorAreaM2 * 11);
+  const areaValue = Math.round(groundAreaM2 * 11);
+  const upperValue = Math.round(upperAreaM2 * 13.5);
+  const stairBalcValue = Math.round(stairCost * 1.15 + balconyCost * 1.25);
   const bedValue = bedroomCount * 140 + effectiveBeds * 65;
   const decorValue = Math.round(furnitureCost * 0.85 + windowBonus * 12);
   const roofValue = design.roofStyle === 'mansard' ? 120 : design.roofStyle === 'hip' ? 85 : design.roofStyle === 'gable' ? 60 : 40;
-  const estimatedValue = areaValue + bedValue + decorValue + roofValue;
+  const estimatedValue = areaValue + upperValue + stairBalcValue + bedValue + decorValue + roofValue;
+
+  const valueBreakdown: Array<{ label: string; value: number }> = [
+    { label: `一层面积 (${groundAreaM2}㎡)`, value: areaValue },
+    ...(upperAreaM2 > 0 ? [{ label: `二层面积 (${upperAreaM2}㎡)`, value: upperValue }] : []),
+    ...(stairCount > 0 || balconyCount > 0
+      ? [{ label: `楼梯与阳台 (${stairCount}梯 / ${balconyCount}台)`, value: stairBalcValue }]
+      : []),
+    { label: `卧室与床位 (${bedroomCount}室 / ${effectiveBeds}床)`, value: bedValue },
+    { label: `软装与采光 (${design.furniture.length + upperFurnitureCount}件 / ${design.windows.length + upperWindowCount}窗)`, value: decorValue },
+    { label: '屋顶与立面造型', value: roofValue },
+  ];
+  void upperFurnitureCost;
+  void upperFurnitureComfort;
 
   const hasError = issues.some((i) => i.severity === 'error');
   return {
@@ -603,11 +912,6 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     shellCost,
     totalDesignCost,
     estimatedValue,
-    valueBreakdown: [
-      { label: `室内面积 (${floorAreaM2}㎡)`, value: areaValue },
-      { label: `卧室与床位 (${bedroomCount}室 / ${effectiveBeds}床)`, value: bedValue },
-      { label: `软装与采光 (${design.furniture.length}件 / ${design.windows.length}窗)`, value: decorValue },
-      { label: '屋顶与立面造型', value: roofValue },
-    ],
+    valueBreakdown,
   };
 }

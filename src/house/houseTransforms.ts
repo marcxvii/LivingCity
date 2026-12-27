@@ -23,10 +23,13 @@ import {
   normalizeFootprint,
   resolveOpeningOnFootprint,
 } from './houseFootprint';
+import { getBalconyGeometry, getStairGeometry, mirrorStairDir } from './houseLevels';
 import {
   HOUSE_LIMITS,
   type FurnitureItem,
+  type HouseBalcony,
   type HouseDesign,
+  type HouseStaircase,
   type InteriorWall,
   type WallOpening,
   type WallSide,
@@ -88,6 +91,32 @@ function mirrorFurnitureItem(item: FurnitureItem, axis: 'x' | 'z'): FurnitureIte
   };
 }
 
+function mirrorStair(st: HouseStaircase, axis: 'x' | 'z'): HouseStaircase {
+  return {
+    ...st,
+    startX: axis === 'x' ? -st.startX : st.startX,
+    startZ: axis === 'z' ? -st.startZ : st.startZ,
+    dirDeg: mirrorStairDir(st.dirDeg, axis),
+  };
+}
+
+function mirrorBalcony(b: HouseBalcony, axis: 'x' | 'z'): HouseBalcony {
+  let wall: WallSide = b.wall;
+  if (axis === 'x') {
+    if (b.wall === 'east') wall = 'west';
+    else if (b.wall === 'west') wall = 'east';
+  } else {
+    if (b.wall === 'north') wall = 'south';
+    else if (b.wall === 'south') wall = 'north';
+  }
+  return {
+    ...b,
+    wall,
+    localX: axis === 'x' ? -b.localX : b.localX,
+    localZ: axis === 'z' ? -b.localZ : b.localZ,
+  };
+}
+
 /**
  * Mirror a house design cleanly across the local X (left-right) or Z (front-back) axis.
  * Returns a fresh deep clone; never mutates the input design.
@@ -99,6 +128,19 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
         cloned.footprint.map((p) => (axis === 'x' ? { x: -p.x, z: p.z } : { x: p.x, z: -p.z })).reverse(),
       )
     : undefined;
+  const mirroredUpper = cloned.upperFloor
+    ? {
+        ...cloned.upperFloor,
+        footprint: normalizeFootprint(
+          cloned.upperFloor.footprint
+            .map((p) => (axis === 'x' ? { x: -p.x, z: p.z } : { x: p.x, z: -p.z }))
+            .reverse(),
+        ),
+        windows: cloned.upperFloor.windows.map((w) => mirrorWallOpening(w, axis)),
+        interiorWalls: cloned.upperFloor.interiorWalls.map((w) => mirrorInteriorWall(w, axis)),
+        furniture: cloned.upperFloor.furniture.map((f) => mirrorFurnitureItem(f, axis)),
+      }
+    : undefined;
   return {
     ...cloned,
     footprint: mirroredFootprint && mirroredFootprint.length > 4 ? mirroredFootprint : undefined,
@@ -106,6 +148,9 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
     windows: cloned.windows.map((w) => mirrorWallOpening(w, axis)),
     interiorWalls: cloned.interiorWalls.map((w) => mirrorInteriorWall(w, axis)),
     furniture: cloned.furniture.map((f) => mirrorFurnitureItem(f, axis)),
+    ...(mirroredUpper ? { upperFloor: mirroredUpper } : {}),
+    ...(cloned.stairs ? { stairs: cloned.stairs.map((s) => mirrorStair(s, axis)) } : {}),
+    ...(cloned.balconies ? { balconies: cloned.balconies.map((b) => mirrorBalcony(b, axis)) } : {}),
   };
 }
 
@@ -201,6 +246,22 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
 
   const windowsSvg = design.windows.map((w) => openingMark(w, false)).join('');
   const doorSvg = openingMark(design.frontDoor, true);
+  const upperSvg = design.upperFloor
+    ? `<polygon points="${design.upperFloor.footprint.map((p) => `${tx(p.x)},${tz(p.z)}`).join(' ')}" fill="#7ec2e4" fill-opacity="0.14" stroke="#2c7a9b" stroke-width="1.6" stroke-dasharray="4,2"/>`
+    : '';
+  const stairsSvg = (design.stairs ?? [])
+    .map((s) => {
+      const g = getStairGeometry(design, s);
+      return `<rect x="${tx(g.holeRect.x0)}" y="${tz(g.holeRect.z0)}" width="${Math.max(2, (g.holeRect.x1 - g.holeRect.x0) * scale).toFixed(1)}" height="${Math.max(2, (g.holeRect.z1 - g.holeRect.z0) * scale).toFixed(1)}" fill="#c89e68" fill-opacity="0.55" stroke="#5e4324" stroke-width="1"/>`;
+    })
+    .join('');
+  const balcSvg = (design.balconies ?? [])
+    .map((b) => {
+      const g = getBalconyGeometry(design, b);
+      if (!g) return '';
+      return `<rect x="${tx(g.deckRect.x0)}" y="${tz(g.deckRect.z0)}" width="${Math.max(2, (g.deckRect.x1 - g.deckRect.x0) * scale).toFixed(1)}" height="${Math.max(2, (g.deckRect.z1 - g.deckRect.z0) * scale).toFixed(1)}" fill="#d8e9ef" fill-opacity="0.7" stroke="#2c7a9b" stroke-width="1.4"/>`;
+    })
+    .join('');
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">`,
@@ -209,6 +270,9 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
     `<polygon points="${polyPoints}" fill="${floorHex}" stroke="#3f382f" stroke-width="${wallStroke.toFixed(1)}" stroke-linejoin="miter"/>`,
     furnitureRects,
     interiorWallLines,
+    stairsSvg,
+    balcSvg,
+    upperSvg,
     windowsSvg,
     doorSvg,
     `</svg>`,

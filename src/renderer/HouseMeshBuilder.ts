@@ -27,10 +27,22 @@ import {
   type FootprintRect,
 } from '../house/houseFootprint';
 import {
+  BALCONY_RAILING_HEIGHT_M,
+  BALCONY_SLAB_THICKNESS_M,
+  getBalconyGeometry,
+  getGroundExposedRoofRects,
+  getStairGeometry,
+  getUpperFloorElevationM,
+  getUpperFloorPolygon,
+  getUpperFloorSolidRects,
+} from '../house/houseLevels';
+import {
   HOUSE_LIMITS,
   type FootprintPoint as _FP,
   type FurnitureItem,
+  type HouseBalcony,
   type HouseDesign,
+  type HouseStaircase,
   type WallOpening,
 } from '../house/houseTypes';
 import { getFurnitureOrientedRect, getInteriorWallSolidSegments, getOpeningWorldPos } from '../house/houseValidation';
@@ -45,6 +57,8 @@ export interface HouseBuildOptions {
   conflictItemIds?: ReadonlySet<string>;
   entranceClear?: boolean;
   showEntryZone?: boolean;
+  /** Optional editor floor visibility filter (`02-13`). */
+  activeFloor?: 1 | 2 | 'all';
 }
 
 export interface BuiltHouseHandle {
@@ -273,45 +287,68 @@ function buildExteriorEdgeWithOpenings(
         addBox(wg, 0.28, oh, 0.04, s.maxX + 0.18, oy, halfT + 0.02, shutterMat, trackGeo);
       }
     } else {
-      // Front door leaf pivoted at left jamb so `setDoorOpen(0..1)` swings cleanly inward!
+      // Check whether this opening is a 2nd-story French balcony door vs the main ground front door
+      const isBalconyDoor = s.o.id.startsWith('balcony_door_');
       const doorLeaf = new THREE.Group();
       doorLeaf.position.set(s.minX + 0.05, sill, 0);
       doorLeaf.rotation.y = 0.0;
       capturedDoorLeaf = doorLeaf;
-      const leafGeo = new THREE.BoxGeometry(ow - 0.1, oh - 0.05, 0.06);
-      trackGeo.push(leafGeo);
-      const leafMesh = new THREE.Mesh(leafGeo, doorWoodMat);
-      leafMesh.position.set((ow - 0.1) * 0.5, (oh - 0.05) * 0.5, 0);
-      leafMesh.castShadow = true;
-      leafMesh.receiveShadow = true;
-      doorLeaf.add(leafMesh);
-      const knobGeo = new THREE.SphereGeometry(0.04, 8, 8);
-      trackGeo.push(knobGeo);
-      const kOut = new THREE.Mesh(knobGeo, brassMat);
-      kOut.position.set(ow - 0.22, 0.98, 0.06);
-      doorLeaf.add(kOut);
-      const kIn = new THREE.Mesh(knobGeo, brassMat);
-      kIn.position.set(ow - 0.22, 0.98, -0.06);
-      doorLeaf.add(kIn);
-      const winGeo = new THREE.BoxGeometry(ow * 0.55, 0.42, 0.075);
-      trackGeo.push(winGeo);
-      const winMesh = new THREE.Mesh(winGeo, glassMat);
-      winMesh.position.set((ow - 0.1) * 0.5, oh - 0.48, 0);
-      doorLeaf.add(winMesh);
-      wg.add(doorLeaf);
 
-      // Grounded stone stoop resting flush from y = 0.00m ground up to y = slabH finished floor!
-      const slabH = HOUSE_LIMITS.floorSlabHeightM;
-      addBox(wg, ow + 0.65, slabH, 0.95, ox, -slabH * 0.5, halfT + 0.46, trimMat, trackGeo, false, true);
-      // Porch canopy outside front door
-      addBox(wg, ow + 0.85, 0.12, 0.82, ox, top + 0.16, halfT + 0.36, shutterMat, trackGeo, true, false);
-      const lampMat = makeStd('#fff2cc', 0.3, 0, { emissive: '#ffcf78', emissiveIntensity: 1.1 });
-      trackMat.push(lampMat);
-      const globeGeo = new THREE.SphereGeometry(0.09, 10, 10);
-      trackGeo.push(globeGeo);
-      const globe = new THREE.Mesh(globeGeo, lampMat);
-      globe.position.set(s.maxX + 0.22, top - 0.3, halfT + 0.14);
-      wg.add(globe);
+      if (isBalconyDoor) {
+        // Light sunlit French balcony glass door (swings inward cleanly, zero bulky ground porch canopy!)
+        const frameW = ow - 0.1;
+        const frameH = oh - 0.05;
+        const stilesMat = trimMat;
+        addBox(doorLeaf, 0.08, frameH, 0.055, 0.04, frameH * 0.5, 0, stilesMat, trackGeo, true, true);
+        addBox(doorLeaf, 0.08, frameH, 0.055, frameW - 0.04, frameH * 0.5, 0, stilesMat, trackGeo, true, true);
+        addBox(doorLeaf, frameW, 0.1, 0.055, frameW * 0.5, frameH - 0.05, 0, stilesMat, trackGeo, true, true);
+        addBox(doorLeaf, frameW, 0.24, 0.055, frameW * 0.5, 0.12, 0, stilesMat, trackGeo, true, true);
+        addBox(doorLeaf, frameW - 0.16, frameH - 0.34, 0.02, frameW * 0.5, 0.24 + (frameH - 0.34) * 0.5, 0, glassMat, trackGeo, false, false);
+        const knobGeo = new THREE.SphereGeometry(0.032, 8, 8);
+        trackGeo.push(knobGeo);
+        const kOut = new THREE.Mesh(knobGeo, brassMat);
+        kOut.position.set(frameW - 0.12, 0.96, 0.05);
+        doorLeaf.add(kOut);
+        wg.add(doorLeaf);
+        // Subtle timber threshold strip flush with balcony deck
+        addBox(wg, ow + 0.12, 0.035, t + 0.12, ox, 0.017, 0.02, doorWoodMat, trackGeo, false, true);
+      } else {
+        // Primary ground-floor front door leaf pivoted at left jamb so `setDoorOpen(0..1)` swings cleanly inward!
+        const leafGeo = new THREE.BoxGeometry(ow - 0.1, oh - 0.05, 0.06);
+        trackGeo.push(leafGeo);
+        const leafMesh = new THREE.Mesh(leafGeo, doorWoodMat);
+        leafMesh.position.set((ow - 0.1) * 0.5, (oh - 0.05) * 0.5, 0);
+        leafMesh.castShadow = true;
+        leafMesh.receiveShadow = true;
+        doorLeaf.add(leafMesh);
+        const knobGeo = new THREE.SphereGeometry(0.04, 8, 8);
+        trackGeo.push(knobGeo);
+        const kOut = new THREE.Mesh(knobGeo, brassMat);
+        kOut.position.set(ow - 0.22, 0.98, 0.06);
+        doorLeaf.add(kOut);
+        const kIn = new THREE.Mesh(knobGeo, brassMat);
+        kIn.position.set(ow - 0.22, 0.98, -0.06);
+        doorLeaf.add(kIn);
+        const winGeo = new THREE.BoxGeometry(ow * 0.55, 0.42, 0.075);
+        trackGeo.push(winGeo);
+        const winMesh = new THREE.Mesh(winGeo, glassMat);
+        winMesh.position.set((ow - 0.1) * 0.5, oh - 0.48, 0);
+        doorLeaf.add(winMesh);
+        wg.add(doorLeaf);
+
+        // Grounded stone stoop resting flush from y = 0.00m ground up to y = slabH finished floor!
+        const slabH = HOUSE_LIMITS.floorSlabHeightM;
+        addBox(wg, ow + 0.65, slabH, 0.95, ox, -slabH * 0.5, halfT + 0.46, trimMat, trackGeo, false, true);
+        // Porch canopy outside front door
+        addBox(wg, ow + 0.85, 0.12, 0.82, ox, top + 0.16, halfT + 0.36, shutterMat, trackGeo, true, false);
+        const lampMat = makeStd('#fff2cc', 0.3, 0, { emissive: '#ffcf78', emissiveIntensity: 1.1 });
+        trackMat.push(lampMat);
+        const globeGeo = new THREE.SphereGeometry(0.09, 10, 10);
+        trackGeo.push(globeGeo);
+        const globe = new THREE.Mesh(globeGeo, lampMat);
+        globe.position.set(s.maxX + 0.22, top - 0.3, halfT + 0.14);
+        wg.add(globe);
+      }
     }
 
     cursor = s.maxX;
@@ -1001,8 +1038,159 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     }
   }
 
+  // Build a crisp wooden staircase with individual treads, risers, stringers, and handrails (`02-13`)
+  const buildStairMesh = (parent: THREE.Object3D, stair: HouseStaircase) => {
+    const g = getStairGeometry(design, stair);
+    const sg = new THREE.Group();
+    sg.position.set(stair.startX, 0, stair.startZ);
+    // Align local +X with climb direction `(g.ux, g.uz)`
+    sg.rotation.y = -Math.atan2(g.uz, g.ux);
+
+    const isConflict = opts.conflictItemIds?.has(stair.id) ?? false;
+    const isSel = opts.selectedItemId === stair.id;
+    const treadMat = makeStd(isConflict ? '#d9534f' : isSel ? '#3e9f84' : '#b88c5e', 0.56, 0.02);
+    const stringerMat = makeStd('#6e4e35', 0.6, 0.04);
+    const railMat = makeStd('#ece4d4', 0.58, 0.04);
+    trackMat.push(treadMat, stringerMat, railMat);
+
+    // Individual treads + risers
+    for (let i = 0; i < g.stepCount; i++) {
+      const yTop = (i + 1) * g.stepRiseM;
+      const xCenter = (i + 0.5) * g.stepRunM;
+      addBox(sg, g.stepRunM + 0.03, 0.05, stair.widthM, xCenter, yTop - 0.025, 0, treadMat, trackGeo, true, true);
+      addBox(sg, 0.04, g.stepRiseM, stair.widthM - 0.02, i * g.stepRunM + 0.02, yTop - g.stepRiseM * 0.5, 0, railMat, trackGeo, false, true);
+    }
+    // Side stringer beams + handrails
+    const slopeLen = Math.hypot(stair.runLengthM, g.totalRiseM);
+    for (const side of [-1, 1]) {
+      const sz = side * (stair.widthM * 0.5 + 0.035);
+      const beam = addBox(sg, slopeLen + 0.1, 0.22, 0.07, stair.runLengthM * 0.5, g.totalRiseM * 0.5 - 0.08, sz, stringerMat, trackGeo, true, true);
+      beam.rotation.z = g.slopeAngleRad;
+      const rail = addBox(sg, slopeLen + 0.06, 0.06, 0.07, stair.runLengthM * 0.5, g.totalRiseM * 0.5 + 0.88, sz, stringerMat, trackGeo, true, false);
+      rail.rotation.z = g.slopeAngleRad;
+      // Vertical balustrade posts
+      const postCount = Math.max(4, Math.floor(g.stepCount / 3));
+      for (let p = 0; p <= postCount; p++) {
+        const t = p / postCount;
+        const px = t * stair.runLengthM;
+        const py = t * g.totalRiseM;
+        addBox(sg, 0.055, 0.9, 0.055, px, py + 0.45, sz, railMat, trackGeo, false, true);
+      }
+    }
+    parent.add(sg);
+  };
+
+  // Build a structurally grounded balcony with deck, railings, support posts/corbels & planters (`02-13`)
+  const buildBalconyMesh = (parent: THREE.Object3D, balc: HouseBalcony, upperY: number) => {
+    const bg = getBalconyGeometry(design, balc);
+    if (!bg) return;
+    const isConflict = opts.conflictItemIds?.has(balc.id) ?? false;
+    const isSel = opts.selectedItemId === balc.id;
+    const deckMat = makeStd(isConflict ? '#d9534f' : isSel ? '#3e9f84' : '#9c7856', 0.62, 0.02);
+    const railWoodMat = makeStd('#f0e9db', 0.55, 0.03);
+    const postMat = makeStd('#73533b', 0.64, 0.04);
+    trackMat.push(deckMat, railWoodMat, postMat);
+
+    const w = bg.deckRect.x1 - bg.deckRect.x0;
+    const d = bg.deckRect.z1 - bg.deckRect.z0;
+    const cx = (bg.deckRect.x0 + bg.deckRect.x1) * 0.5;
+    const cz = (bg.deckRect.z0 + bg.deckRect.z1) * 0.5;
+
+    // Deck slab & fascia trim
+    addBox(parent, w, BALCONY_SLAB_THICKNESS_M, d, cx, upperY - BALCONY_SLAB_THICKNESS_M * 0.5, cz, deckMat, trackGeo, true, true);
+    addBox(parent, w + 0.08, 0.08, d + 0.08, cx, upperY - BALCONY_SLAB_THICKNESS_M + 0.02, cz, trimMat, trackGeo, false, true);
+
+    // Continuous 3-sided balustrade matching Rapier railing collider!
+    for (const seg of bg.railings) {
+      const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+      if (len < 0.05) continue;
+      const sx = (seg.x1 + seg.x2) * 0.5;
+      const sz = (seg.z1 + seg.z2) * 0.5;
+      const ang = -Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1);
+      // Top handrail + bottom curb
+      const topBar = addBox(parent, len + 0.08, 0.075, 0.09, sx, upperY + BALCONY_RAILING_HEIGHT_M, sz, postMat, trackGeo, true, false);
+      topBar.rotation.y = ang;
+      const botBar = addBox(parent, len + 0.04, 0.07, 0.06, sx, upperY + 0.08, sz, railWoodMat, trackGeo, false, true);
+      botBar.rotation.y = ang;
+      // Spindles spaced evenly (~0.24m)
+      const count = Math.max(3, Math.floor(len / 0.24));
+      for (let i = 0; i <= count; i++) {
+        const t = i / count;
+        const bx = seg.x1 + (seg.x2 - seg.x1) * t;
+        const bz = seg.z1 + (seg.z2 - seg.z1) * t;
+        const isEnd = i === 0 || i === count;
+        addBox(
+          parent,
+          isEnd ? 0.085 : 0.04,
+          BALCONY_RAILING_HEIGHT_M,
+          isEnd ? 0.085 : 0.04,
+          bx,
+          upperY + BALCONY_RAILING_HEIGHT_M * 0.5,
+          bz,
+          isEnd ? postMat : railWoodMat,
+          trackGeo,
+          false,
+          true,
+        );
+      }
+    }
+
+    // Credible structural support columns down to ground y=0 or lower roof terrace!
+    for (const post of bg.supportPosts) {
+      const bottomY = post.hitsGroundRoof ? design.wallHeightM : -slabH;
+      const topY = upperY - BALCONY_SLAB_THICKNESS_M;
+      const colH = Math.max(0.25, topY - bottomY);
+      addBox(parent, 0.14, colH, 0.14, post.x, bottomY + colH * 0.5, post.z, postMat, trackGeo, true, true);
+      // Stone footing plinth when grounded on yard
+      if (!post.hitsGroundRoof) {
+        addBox(parent, 0.24, 0.22, 0.24, post.x, -slabH + 0.11, post.z, stoneMat, trackGeo, false, true);
+      }
+    }
+
+    // Optional sunlit flower planter box on outer railing
+    if (balc.hasPlanters) {
+      const outer = bg.railings[1];
+      if (outer) {
+        const len = Math.hypot(outer.x2 - outer.x1, outer.z2 - outer.z1);
+        const px = (outer.x1 + outer.x2) * 0.5;
+        const pz = (outer.z1 + outer.z2) * 0.5;
+        const ang = -Math.atan2(outer.z2 - outer.z1, outer.x2 - outer.x1);
+        const planMat = makeStd('#b8684b', 0.72, 0);
+        const folMat = makeStd('#5c914d', 0.85, 0);
+        const bloMat = makeStd('#f0a2b8', 0.7, 0);
+        trackMat.push(planMat, folMat, bloMat);
+        const box = addBox(parent, Math.min(1.15, len * 0.55), 0.18, 0.22, px, upperY + BALCONY_RAILING_HEIGHT_M - 0.12, pz, planMat, trackGeo, false, true);
+        box.rotation.y = ang;
+        const fol = addBox(parent, Math.min(1.05, len * 0.5), 0.14, 0.24, px, upperY + BALCONY_RAILING_HEIGHT_M + 0.06, pz, folMat, trackGeo, false, false);
+        fol.rotation.y = ang;
+        for (const off of [-0.28, 0.0, 0.28]) {
+          const ux = (outer.x2 - outer.x1) / Math.max(0.1, len);
+          const uz = (outer.z2 - outer.z1) / Math.max(0.1, len);
+          const bloom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.065, 0), bloMat);
+          trackGeo.push(bloom.geometry);
+          bloom.position.set(px + ux * off, upperY + BALCONY_RAILING_HEIGHT_M + 0.15, pz + uz * off);
+          parent.add(bloom);
+        }
+      }
+    }
+  };
+
+  // Optional 2nd story, staircases, balconies & lower-floor terrace roof (`02-13`)
+  const hasUpperFloor = Boolean(design.upperFloor && getUpperFloorPolygon(design));
+  const activeFloor = opts.activeFloor ?? 'all';
+  const showFloor2 = hasUpperFloor && activeFloor !== 1;
+  const upperY = getUpperFloorElevationM(design);
+  const upperGroup = new THREE.Group();
+  upperGroup.position.y = upperY;
+  if (hasUpperFloor && activeFloor === 2) {
+    // Dim floor 1 slightly when editing floor 2 so it acts as a crisp positioning reference!
+    extMat.opacity = 0.55;
+    extMat.transparent = true;
+    intMat.opacity = 0.5;
+    intMat.transparent = true;
+  }
+
   // Soft warm interior lighting: active immediately in editor, lazily mounted/disposed when entering from street!
-  // Hang lights lower than the ceiling slab so there is no blown-out hotspot overhead.
   let activeLights: THREE.PointLight[] = [];
   const mountInteriorLights = () => {
     if (activeLights.length > 0) return;
@@ -1017,6 +1205,13 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     porchLight.position.set(dp.x - dp.nx * 0.9, 2.25, dp.z - dp.nz * 0.9);
     houseGroup.add(porchLight);
     activeLights = [warmLight1, warmLight2, porchLight];
+    if (hasUpperFloor && design.upperFloor) {
+      const ub = computeFootprintBounds(design.upperFloor.footprint);
+      const upperLight = new THREE.PointLight('#ffecd1', 8.5, 15, 1.3);
+      upperLight.position.set((ub.minX + ub.maxX) * 0.5, upperY + design.upperFloor.wallHeightM - 0.85, (ub.minZ + ub.maxZ) * 0.5);
+      houseGroup.add(upperLight);
+      activeLights.push(upperLight);
+    }
   };
   const unmountInteriorLights = () => {
     if (activeLights.length === 0) return;
@@ -1030,9 +1225,146 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     mountInteriorLights();
   }
 
-  // Roof
-  const roof = buildRoof(design, roofMat, trimMat, roofMode, trackGeo, trackMat);
-  if (roof) houseGroup.add(roof);
+  if (hasUpperFloor && design.upperFloor) {
+    // 1. Always render staircases connecting floor 1 -> floor 2 when visible
+    for (const st of design.stairs ?? []) {
+      buildStairMesh(houseGroup, st);
+    }
+
+    // 2. Watertight lower-floor roof/terrace cap covering the ground area OUTSIDE the upper-floor footprint
+    const exposedRects = getGroundExposedRoofRects(design);
+    if (activeFloor !== 1 || !opts.isEditor) {
+      const lowCapMat = makeStd('#ece4d4', 0.72, 0.02);
+      const lowCeilMat = makeStd('#f8f3ea', 0.94, 0, { emissive: '#f4ead8', emissiveIntensity: 0.14 });
+      trackMat.push(lowCapMat, lowCeilMat);
+      for (const er of exposedRects) {
+        const w = er.x1 - er.x0;
+        const d = er.z1 - er.z0;
+        const cx = (er.x0 + er.x1) * 0.5;
+        const cz = (er.z0 + er.z1) * 0.5;
+        // Ceiling soffit sealing ground floor below
+        addBox(houseGroup, w + 0.06, 0.1, d + 0.06, cx, design.wallHeightM + 0.03, cz, lowCeilMat, trackGeo, false, true);
+        // Shingled terrace deck & subtle low cornice cap on top
+        addBox(houseGroup, w + 0.16, 0.14, d + 0.16, cx, design.wallHeightM + 0.15, cz, roofMat, trackGeo, true, true);
+      }
+    }
+
+    // 3. Upper-floor holed slab, walls, balcony French doors, partitions, furniture, balconies & roof
+    if (showFloor2) {
+      const upperPoly = getUpperFloorPolygon(design)!;
+      const upperEdges = getFootprintEdges(upperPoly);
+      const upperBounds = computeFootprintBounds(upperPoly);
+      const upperProxy = { ...design, widthM: upperBounds.widthM, depthM: upperBounds.depthM, footprint: upperPoly };
+      const upperRects = getUpperFloorSolidRects(design);
+      const ceilMat2 = makeStd('#f8f3ea', 0.94, 0, { emissive: '#f4ead8', emissiveIntensity: 0.15 });
+      trackMat.push(ceilMat2);
+
+      // Exact holed upper slab matching Rapier colliders (stairwell opening completely clear!)
+      for (const ur of upperRects) {
+        const w = ur.x1 - ur.x0;
+        const d = ur.z1 - ur.z0;
+        const cx = (ur.x0 + ur.x1) * 0.5;
+        const cz = (ur.z0 + ur.z1) * 0.5;
+        addBox(houseGroup, w, HOUSE_LIMITS.upperFloorSlabThicknessM - 0.04, d, cx, upperY - HOUSE_LIMITS.upperFloorSlabThicknessM * 0.5 - 0.02, cz, ceilMat2, trackGeo, true, true);
+        addBox(houseGroup, w, 0.04, d, cx, upperY - 0.02, cz, floorMat, trackGeo, false, true);
+      }
+
+      // Upper exterior walls (windows + balcony French doors!)
+      const uByEdge = new Map<number, WallOpening[]>();
+      const registerUOp = (o: WallOpening) => {
+        const res = resolveOpeningOnFootprint(upperProxy, o);
+        if (!res.onEdge) return;
+        const list = uByEdge.get(res.edge.index) ?? [];
+        list.push(o);
+        uByEdge.set(res.edge.index, list);
+      };
+      for (const w of design.upperFloor.windows) registerUOp(w);
+      for (const balc of design.balconies ?? []) {
+        const bg = getBalconyGeometry(design, balc);
+        if (bg) registerUOp(bg.door);
+      }
+
+      const upperDesignShell: HouseDesign = {
+        ...upperProxy,
+        wallHeightM: design.upperFloor.wallHeightM,
+      };
+      for (const edge of upperEdges) {
+        const concaveStart = isConcaveCorner(upperPoly, edge.index);
+        const concaveEnd = isConcaveCorner(upperPoly, (edge.index + 1) % upperPoly.length);
+        const leaf = buildExteriorEdgeWithOpenings(
+          upperGroup,
+          edge,
+          concaveStart,
+          concaveEnd,
+          upperDesignShell,
+          uByEdge.get(edge.index) ?? [],
+          extMat,
+          intMat,
+          trimMat,
+          glassMat,
+          doorWoodMat,
+          brassMat,
+          shutterMat,
+          trackGeo,
+          trackMat,
+        );
+        // Keep balcony doors swung gently open so players immediately see out onto the balcony!
+        if (leaf) leaf.rotation.y = Math.PI * 0.44;
+      }
+
+      // Upper interior walls
+      for (const w of design.upperFloor.interiorWalls) {
+        const segs = getInteriorWallSolidSegments(w);
+        const isConflict = opts.conflictItemIds?.has(w.id) ?? false;
+        const wm = isConflict ? makeStd('#e0574d', 0.72, 0) : intMat;
+        if (isConflict) trackMat.push(wm);
+        for (const s of segs) {
+          const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
+          if (len < 0.04) continue;
+          const cx = (s.x1 + s.x2) * 0.5;
+          const cz = (s.z1 + s.z2) * 0.5;
+          const angle = Math.atan2(s.z2 - s.z1, s.x2 - s.x1);
+          const wallMesh = addBox(upperGroup, len, design.upperFloor.wallHeightM, iwT, cx, design.upperFloor.wallHeightM * 0.5, cz, wm, trackGeo, true, true);
+          wallMesh.rotation.y = -angle;
+        }
+      }
+
+      // Upper furniture
+      for (const item of design.upperFloor.furniture) {
+        const fg = buildFurnitureMesh(item, trackGeo, trackMat);
+        upperGroup.add(fg);
+        const isSel = opts.selectedItemId === item.id;
+        const isConf = opts.conflictItemIds?.has(item.id) ?? false;
+        if (isSel || isConf) {
+          const def = FURNITURE_DEFS[item.defId];
+          const hm = new THREE.MeshBasicNodeMaterial({
+            color: isConf ? 0xe04f45 : 0x2c9e82,
+            transparent: true,
+            opacity: isConf ? 0.36 : 0.28,
+            depthWrite: false,
+          });
+          trackMat.push(hm);
+          const halo = addBox(upperGroup, def.widthM + 0.14, 0.035, def.depthM + 0.14, item.x, 0.022, item.z, hm, trackGeo, false, false);
+          halo.rotation.y = (item.rotDeg * Math.PI) / 180;
+        }
+      }
+
+      houseGroup.add(upperGroup);
+
+      // Balconies with continuous railings & credible ground supports
+      for (const balc of design.balconies ?? []) {
+        buildBalconyMesh(houseGroup, balc, upperY);
+      }
+
+      // Upper roof sitting atop floor 2
+      const upperRoof = buildRoof(upperDesignShell, roofMat, trimMat, roofMode, trackGeo, trackMat);
+      if (upperRoof) upperGroup.add(upperRoof);
+    }
+  } else {
+    // Classic single-story house roof (unchanged!)
+    const roof = buildRoof(design, roofMat, trimMat, roofMode, trackGeo, trackMat);
+    if (roof) houseGroup.add(roof);
+  }
 
   return {
     group: root,

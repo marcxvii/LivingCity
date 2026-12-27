@@ -2,6 +2,25 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-13：局部二层、真实上下楼楼梯与可走出去的阳台
+
+**可见变化与修复**
+- 新增纯几何单源模块 `src/house/houseLevels.ts` 并扩展 `src/house/houseTypes.ts`（全部字段可选：`upperFloor` / `stairs` / `balconies`、`upperFloorSlabThicknessM: 0.22`、`floor?: 1 | 2`），老单层矩形与 L/U 形存档零改造无损读取：提供 `decomposePolygonMinusHoles()` 无重叠开洞矩形分解、楼梯坡度/步数/开洞/净空/着陆区与 `sampleStairSurfaceY()`、阳台外挑平台/二层门洞/连续三边护栏/屋面与落地支撑柱计算，以及智能避让一层隔墙的 `createDefaultUpperFloorBundle()`。
+- 升级校验、镜像与缩略图：`src/house/houseValidation.ts` 覆盖二层轮廓越界警告、楼梯开洞/入户门阻挡/隔墙冲突/顶部净空/断路误差、阳台门贴墙与重叠、二层家具避让楼梯洞、双层房间检测与二层面积/楼梯/阳台真实造价及估值明细；`src/house/houseTransforms.ts` 支持双层镜像（同步翻转二层多边形、楼梯方向、阳台墙面与家具）及带二层虚线/楼梯/阳台叠层的 SVG 蓝图缩略图。
+- 升级 3D 渲染与 Rapier 物理：`src/renderer/HouseMeshBuilder.ts` 新增露出一层平屋面露台盖板与吊顶、带楼梯开洞的二层楼板、逐级木踏步与双侧栏杆扶手楼梯、二层墙体与法式玻璃阳台门（无一层厚重绿雨棚）、连续护栏/支撑柱与花箱；`src/features/firstPerson/houseWalkGeometry.ts` 与 `CityWalkPhysics.ts` 同步配置 `maxSlopeClimbAngle = 52°` / `minSlopeSlideAngle = 54°`、开洞二层楼板碰撞、光滑倾斜楼梯坡道与侧护栏、含阳台门洞口的二层外墙及三边阳台防坠护栏。
+- 升级编辑器 `src/ui/HouseEditorModal.tsx` 与 `CityRenderer.ts`/`GameController.ts`：新增「二层、楼梯与阳台」面板与 `1F/2F` 分层切换（编二层时半透明显示一层定位参考、SVG 仅标当前层房间名）、二层家具独立添加与拖拽、楼梯增删转向与「仅剩一座楼梯」移除确认框、删二层影响摘要确认框（显示受影响家具、床位、楼梯、阳台与差价，删除后可点撤销完整恢复）。实机截图复审发现阳台门误套一层厚重雨棚与 SVG 二层叠字，当轮完成法式玻璃门与楼层标签过滤精修。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm run build`（`tsc --noEmit && vite build`）通过（`1.84s`）；`npm test` 通过（17 文件 / **87 项**，新增 `tests/houseLevels.test.ts` 6 项）。
+- 后台外部 Chrome（NVIDIA WebGPU）3 套 E2E 全通过，零控制台/页面/请求错误：
+  - `node tests/e2e_two_story_house.mjs`：添加局部二层与楼梯阳台、验证 `1F/2F` 切换、最后一座楼梯移除警告取消保留、删二层摘要确认与撤销完整恢复、双层左右镜像与撤销；进入第一人称真实按 `W` 爬楼梯 `Y 1.83m → 5.15m`（`lights: 4`），按 `S` 真实走回一楼 `Y 5.15m → 1.83m`，走上二层阳台顶住护栏 `z = -28.600` 零漂移防坠，存读档完整保留二层/楼梯/阳台。
+  - `node tests/e2e_lshape_house.mjs` 与 `node tests/e2e_walk_home.mjs` 全部回归通过。
+- 高清截图复审：`two_story_01_editor_2f.png`（法式玻璃门+花箱阳台+透明一层参考）、`two_story_02_exterior.png`、`two_story_03_balcony_view.png`（站在二层阳台俯瞰街景与花箱）、`two_story_04_stairs_view.png`（室内实景直视木楼梯与开洞）、`two_story_05_aerial.png`（实机 `152 FPS / 6.6 ms`）。
+
+**剩余限制与待办**
+- 站在二层阳台时左下/底部交互提示仍沿用 `室内（空置）`，将在 `02-14` 统一精修近距互动提示（坐下/起身、开窗、开灯、露台观景）。
+- `02-11` 仍缺真人连续 20～30 分钟手玩记录；重载进屋首段停顿尖峰（本轮 `e2e_walk_home` 测得 `639.1 ms`）仍待专门优化排查。
+
 ## 2026-12-27　第二阶段 02-12：拖拽 L 形侧翼与 U 形凹院住宅
 
 **可见变化与修复**

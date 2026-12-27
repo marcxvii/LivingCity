@@ -1032,7 +1032,7 @@ class GameController {
     design: HouseDesign,
     yawDeg: number,
     roofMode: RoofDisplayMode,
-    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean },
+    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean; activeFloor?: 1 | 2 | 'all' },
   ): void {
     this.renderer?.updateHouseEditorPreview(design, yawDeg, roofMode, opts);
   }

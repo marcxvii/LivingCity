@@ -2,11 +2,20 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { BUILDING_DEFS } from '../../content/buildings';
 import { FURNITURE_DEFS } from '../../content/furniture';
 import { decomposeOrthogonalPolygonToRects, getHouseFootprint } from '../../house/houseFootprint';
+import {
+  BALCONY_SLAB_THICKNESS_M,
+  getBalconyGeometry,
+  getStairGeometry,
+  getUpperFloorElevationM,
+  getUpperFloorSolidRects,
+} from '../../house/houseLevels';
 import { HOUSE_LIMITS } from '../../house/houseTypes';
 import type { WorldGeometrySnapshot } from '../../workers/protocol';
 import { getFootprintSize, gridToWorldCenter, MAP_CONFIG } from '../../world/mapConfig';
 import {
+  buildBalconyRailingSegments,
   buildHouseWallSegments,
+  buildUpperFloorWallSegments,
   getBuildingCenterAndYaw,
   getWalkableHouseDesign,
   houseLocalToWorld,
@@ -65,6 +74,9 @@ export class CityWalkPhysics {
     this.controller = this.world.createCharacterController(0.03);
     this.controller.enableSnapToGround(0.35);
     this.controller.enableAutostep(0.34, 0.22, true);
+    // Allow smooth walking up/down residential staircases (~40-46°) without sliding backward!
+    this.controller.setMaxSlopeClimbAngle((52 * Math.PI) / 180);
+    this.controller.setMinSlopeSlideAngle((54 * Math.PI) / 180);
     this.ready = true;
   }
 
@@ -93,6 +105,42 @@ export class CityWalkPhysics {
     const rbDesc = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(cx, cy, cz)
       .setRotation({ x: 0, y: Math.sin(yawRad * 0.5), z: 0, w: Math.cos(yawRad * 0.5) });
+    const rb = this.world.createRigidBody(rbDesc);
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(Math.max(0.02, hx), Math.max(0.02, hy), Math.max(0.02, hz)),
+      rb,
+    );
+    this.staticBodies.push(rb);
+  }
+
+  private createTiltedBox(
+    cx: number,
+    cy: number,
+    cz: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    yawRad: number,
+    pitchZRad: number,
+  ): void {
+    if (!this.world) return;
+    // Compose Ry(yawRad) * Rz(pitchZRad) quaternion so local +X inclines cleanly upward along climb direction!
+    const hyaw = yawRad * 0.5;
+    const hpitch = pitchZRad * 0.5;
+    const cy1 = Math.cos(hyaw);
+    const sy1 = Math.sin(hyaw);
+    const cz2 = Math.cos(hpitch);
+    const sz2 = Math.sin(hpitch);
+    // q = (0, sy1, 0, cy1) * (0, 0, sz2, cz2)
+    const q = {
+      x: sy1 * sz2,
+      y: sy1 * cz2,
+      z: cy1 * sz2,
+      w: cy1 * cz2,
+    };
+    const rbDesc = RAPIER.RigidBodyDesc.fixed()
+      .setTranslation(cx, cy, cz)
+      .setRotation(q);
     const rb = this.world.createRigidBody(rbDesc);
     this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(Math.max(0.02, hx), Math.max(0.02, hy), Math.max(0.02, hz)),
@@ -181,6 +229,145 @@ export class CityWalkPhysics {
               fDef.depthM * 0.5,
               yawRad + itemYaw,
             );
+          }
+
+          // Optional 2nd story: holed slab, smooth inclined stair ramp, walls (with balcony door gap), balconies & railings (`02-13`)
+          if (design.upperFloor) {
+            const upperYLocal = getUpperFloorElevationM(design);
+            const upperTopY = slabH + upperYLocal;
+            const upperSlabT = HOUSE_LIMITS.upperFloorSlabThicknessM;
+
+            // Holed upper-floor slab colliders (exact same disjoint rects as 3D mesh!)
+            const upperRects = getUpperFloorSolidRects(design);
+            for (const ur of upperRects) {
+              const ucx = (ur.x0 + ur.x1) * 0.5;
+              const ucz = (ur.z0 + ur.z1) * 0.5;
+              const wPos = houseLocalToWorld(ucx, ucz, cx, cz, yawRad);
+              this.createRotatedBox(
+                wPos.x,
+                upperTopY - upperSlabT * 0.5,
+                wPos.z,
+                Math.max(0.05, (ur.x1 - ur.x0) * 0.5),
+                upperSlabT * 0.5,
+                Math.max(0.05, (ur.z1 - ur.z0) * 0.5),
+                yawRad,
+              );
+            }
+
+            // Smooth inclined staircase ramps + low side guardrails (zero step-snagging!)
+            for (const st of design.stairs ?? []) {
+              const g = getStairGeometry(design, st);
+              const rampLen = Math.hypot(st.runLengthM, g.totalRiseM);
+              const rampThick = 0.16;
+              // Offset center slightly downward along surface normal so ramp TOP matches exact stair line (0 -> totalRiseM)
+              const nxSlope = -Math.sin(g.slopeAngleRad);
+              const nySlope = Math.cos(g.slopeAngleRad);
+              const lcx = g.centerX - g.ux * nxSlope * (rampThick * 0.5);
+              const lcz = g.centerZ - g.uz * nxSlope * (rampThick * 0.5);
+              const lcy = slabH + g.totalRiseM * 0.5 - nySlope * (rampThick * 0.5);
+              const wPos = houseLocalToWorld(lcx, lcz, cx, cz, yawRad);
+              // Yaw aligning local +X with climb direction `(g.ux, g.uz)` in world XZ
+              const climbYaw = yawRad - Math.atan2(g.uz, g.ux);
+              this.createTiltedBox(
+                wPos.x,
+                lcy,
+                wPos.z,
+                rampLen * 0.5 + 0.08,
+                rampThick * 0.5,
+                st.widthM * 0.5 + 0.04,
+                climbYaw,
+                g.slopeAngleRad,
+              );
+              // Low edge guide rails along both stair flanks so the player cannot step off sideways
+              const railHalfW = st.widthM * 0.5 + 0.07;
+              for (const side of [-1, 1]) {
+                const rcx = g.centerX + g.rx * side * railHalfW;
+                const rcz = g.centerZ + g.rz * side * railHalfW;
+                const rPos = houseLocalToWorld(rcx, rcz, cx, cz, yawRad);
+                this.createTiltedBox(
+                  rPos.x,
+                  slabH + g.totalRiseM * 0.5 + 0.45,
+                  rPos.z,
+                  rampLen * 0.5,
+                  0.52,
+                  0.06,
+                  climbYaw,
+                  g.slopeAngleRad,
+                );
+              }
+            }
+
+            // Upper-floor exterior walls (with balcony door gaps open) & interior partitions
+            for (const seg of buildUpperFloorWallSegments(design)) {
+              const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+              if (len < 0.06) continue;
+              const lcx = (seg.x1 + seg.x2) * 0.5;
+              const lcz = (seg.z1 + seg.z2) * 0.5;
+              const wPos = houseLocalToWorld(lcx, lcz, cx, cz, yawRad);
+              const segLocalYaw = -Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1);
+              this.createRotatedBox(
+                wPos.x,
+                upperTopY + seg.height * 0.5,
+                wPos.z,
+                len * 0.5,
+                seg.height * 0.5,
+                seg.thickness * 0.5,
+                yawRad + segLocalYaw,
+              );
+            }
+
+            // Upper-floor solid furniture
+            for (const item of design.upperFloor.furniture) {
+              const fDef = FURNITURE_DEFS[item.defId];
+              if (fDef.walkable || fDef.wallMounted) continue;
+              const wPos = houseLocalToWorld(item.x, item.z, cx, cz, yawRad);
+              const itemYaw = (item.rotDeg * Math.PI) / 180;
+              const colH = Math.max(0.38, Math.min(2.2, fDef.heightM));
+              this.createRotatedBox(
+                wPos.x,
+                upperTopY + colH * 0.5,
+                wPos.z,
+                fDef.widthM * 0.5,
+                colH * 0.5,
+                fDef.depthM * 0.5,
+                yawRad + itemYaw,
+              );
+            }
+
+            // Balcony decks & continuous 3-sided railings (player cannot fall off!)
+            for (const balc of design.balconies ?? []) {
+              const bg = getBalconyGeometry(design, balc);
+              if (!bg) continue;
+              const dcx = (bg.deckRect.x0 + bg.deckRect.x1) * 0.5;
+              const dcz = (bg.deckRect.z0 + bg.deckRect.z1) * 0.5;
+              const wPos = houseLocalToWorld(dcx, dcz, cx, cz, yawRad);
+              this.createRotatedBox(
+                wPos.x,
+                upperTopY - BALCONY_SLAB_THICKNESS_M * 0.5,
+                wPos.z,
+                (bg.deckRect.x1 - bg.deckRect.x0) * 0.5 + 0.04,
+                BALCONY_SLAB_THICKNESS_M * 0.5,
+                (bg.deckRect.z1 - bg.deckRect.z0) * 0.5 + 0.04,
+                yawRad,
+              );
+            }
+            for (const rseg of buildBalconyRailingSegments(design)) {
+              const len = Math.hypot(rseg.x2 - rseg.x1, rseg.z2 - rseg.z1);
+              if (len < 0.06) continue;
+              const lcx = (rseg.x1 + rseg.x2) * 0.5;
+              const lcz = (rseg.z1 + rseg.z2) * 0.5;
+              const wPos = houseLocalToWorld(lcx, lcz, cx, cz, yawRad);
+              const segLocalYaw = -Math.atan2(rseg.z2 - rseg.z1, rseg.x2 - rseg.x1);
+              this.createRotatedBox(
+                wPos.x,
+                upperTopY + rseg.height * 0.5,
+                wPos.z,
+                len * 0.5 + 0.06,
+                rseg.height * 0.5,
+                rseg.thickness * 0.5,
+                yawRad + segLocalYaw,
+              );
+            }
           }
           continue;
         }

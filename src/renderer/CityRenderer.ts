@@ -3147,7 +3147,7 @@ export class CityRenderer {
     design: HouseDesign,
     yawDeg: number,
     roofMode: RoofDisplayMode,
-    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean },
+    opts?: { selectedItemId?: string | null; conflictItemIds?: string[]; entranceClear?: boolean; activeFloor?: 1 | 2 | 'all' },
   ): void {
     this.editorDesign = design;
     this.editorYawDeg = yawDeg;
@@ -3166,6 +3166,7 @@ export class CityRenderer {
       selectedItemId: opts?.selectedItemId ?? null,
       conflictItemIds: new Set(opts?.conflictItemIds ?? []),
       entranceClear: opts?.entranceClear ?? true,
+      activeFloor: this.editorCameraMode === 'eye' ? 'all' : (opts?.activeFloor ?? 'all'),
     });
     handle.group.position.copy(this.editorAnchorWorld);
     handle.group.rotation.y = (yawDeg * Math.PI) / 180;
@@ -3182,7 +3183,8 @@ export class CityRenderer {
     if (mode === 'iso') {
       this.editorOrbitYaw = 0.55 + (this.editorYawDeg * Math.PI) / 180;
       this.editorOrbitPitch = 0.62;
-      this.editorOrbitDist = Math.max(13.5, Math.max(this.editorDesign.widthM, this.editorDesign.depthM) * 1.58);
+      const twoStoryBoost = this.editorDesign.upperFloor ? 1.28 : 1.0;
+      this.editorOrbitDist = Math.max(13.5, Math.max(this.editorDesign.widthM, this.editorDesign.depthM) * 1.58 * twoStoryBoost);
     } else if (mode === 'plan') {
       this.editorOrbitYaw = (this.editorYawDeg * Math.PI) / 180;
       this.editorOrbitPitch = 1.48;

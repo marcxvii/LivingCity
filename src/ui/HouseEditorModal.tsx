@@ -44,6 +44,11 @@ import {
   type FootprintEdge,
 } from '../house/houseFootprint';
 import {
+  createDefaultUpperFloorBundle,
+  getBalconyGeometry,
+  getStairGeometry,
+} from '../house/houseLevels';
+import {
   addQuickBedroomPartition,
   applyStylePreset,
   clampDesignToBounds,
@@ -55,8 +60,11 @@ import { mirrorHouseDesign } from '../house/houseTransforms';
 import {
   HOUSE_LIMITS,
   type FootprintPoint,
+  type HouseBalcony,
   type HouseDesign,
+  type HouseStaircase,
   type InteriorWall,
+  type StairDirDeg,
   type WallOpening,
   type WallSide,
 } from '../house/houseTypes';
@@ -133,6 +141,10 @@ export function HouseEditorModal() {
   const [future, setFuture] = useState<HouseDesign[]>([]);
   const [saveBpOpen, setSaveBpOpen] = useState(false);
   const [bpNameInput, setBpNameInput] = useState('');
+  const [activeFloor, setActiveFloor] = useState<1 | 2>(1);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    null | { kind: 'delete_upper' } | { kind: 'remove_last_stair'; stairId: string }
+  >(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStateRef = useRef<DragState>(null);
@@ -182,15 +194,33 @@ export function HouseEditorModal() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  // Sync live 3D house preview whenever design, angle, roof mode, selection, or conflicts change
+  const hasUpperFloor = Boolean(design.upperFloor);
+  const effectiveFloor: 1 | 2 = hasUpperFloor ? activeFloor : 1;
+  const upperRoomsSummary = useMemo(() => {
+    const u = design.upperFloor;
+    if (!u) return { furnCount: 0, beds: 0, stairCount: 0, balconyCount: 0, costDelta: 0 };
+    const withoutUpper: HouseDesign = { ...design, upperFloor: undefined, stairs: undefined, balconies: undefined };
+    const evWithout = validateHouseDesign(withoutUpper);
+    const beds = u.furniture.reduce((s, f) => s + FURNITURE_DEFS[f.defId].beds, 0);
+    return {
+      furnCount: u.furniture.length,
+      beds,
+      stairCount: (design.stairs ?? []).length,
+      balconyCount: (design.balconies ?? []).length,
+      costDelta: Math.round(evWithout.totalDesignCost - evaluation.totalDesignCost),
+    };
+  }, [design, evaluation.totalDesignCost]);
+
+  // Sync live 3D house preview whenever design, angle, roof mode, floor, selection, or conflicts change
   useEffect(() => {
     if (!editingHouse) return;
     gameController.updateHouseEditorPreview(design, yawDeg, roofMode, {
       selectedItemId,
       conflictItemIds: evaluation.conflictItemIds,
       entranceClear: evaluation.entranceClear,
+      activeFloor: hasUpperFloor ? (cameraMode === 'eye' ? 'all' : effectiveFloor) : 'all',
     });
-  }, [editingHouse, design, yawDeg, roofMode, selectedItemId, evaluation.conflictItemIds, evaluation.entranceClear]);
+  }, [editingHouse, design, yawDeg, roofMode, selectedItemId, evaluation.conflictItemIds, evaluation.entranceClear, hasUpperFloor, cameraMode, effectiveFloor]);
 
   // Commit a design change onto workbench undo stack
   const applyChange = (next: HouseDesign, pushUndo = true) => {
@@ -259,21 +289,110 @@ export function HouseEditorModal() {
       }
     }
     const id = makeHouseItemId('furn');
-    applyChange({
-      ...design,
-      furniture: [...design.furniture, { id, defId, x: Math.round(px * 10) / 10, z: Math.round(pz * 10) / 10, rotDeg: 0 }],
-    });
+    if (effectiveFloor === 2 && design.upperFloor) {
+      const ub = computeFootprintBounds(design.upperFloor.footprint);
+      const ucx = Math.round(((ub.minX + ub.maxX) * 0.5) * 10) / 10;
+      const ucz = Math.round(((ub.minZ + ub.maxZ) * 0.5) * 10) / 10;
+      applyChange({
+        ...design,
+        upperFloor: {
+          ...design.upperFloor,
+          furniture: [...design.upperFloor.furniture, { id, defId, x: ucx, z: ucz, rotDeg: 0 }],
+        },
+      });
+    } else {
+      applyChange({
+        ...design,
+        furniture: [...design.furniture, { id, defId, x: Math.round(px * 10) / 10, z: Math.round(pz * 10) / 10, rotDeg: 0 }],
+      });
+    }
     setSelectedItemId(id);
   };
 
-  const selectedFurn = useMemo(
-    () => design.furniture.find((f) => f.id === selectedItemId) ?? null,
-    [design.furniture, selectedItemId],
+  const activeFurnitureList = useMemo(
+    () => (effectiveFloor === 2 && design.upperFloor ? design.upperFloor.furniture : design.furniture),
+    [design.furniture, design.upperFloor, effectiveFloor],
   );
+  const selectedFurn = useMemo(
+    () => activeFurnitureList.find((f) => f.id === selectedItemId) ?? null,
+    [activeFurnitureList, selectedItemId],
+  );
+  const updateActiveFurniture = (fn: (list: HouseDesign['furniture']) => HouseDesign['furniture']) => {
+    if (effectiveFloor === 2 && design.upperFloor) {
+      applyChange({ ...design, upperFloor: { ...design.upperFloor, furniture: fn(design.upperFloor.furniture) } });
+    } else {
+      applyChange({ ...design, furniture: fn(design.furniture) });
+    }
+  };
   const selectedWall = useMemo(
     () => design.interiorWalls.find((w) => w.id === selectedItemId) ?? null,
     [design.interiorWalls, selectedItemId],
   );
+
+  const handleAddUpperFloor = () => {
+    const bundle = createDefaultUpperFloorBundle(design, makeHouseItemId);
+    applyChange({
+      ...design,
+      upperFloor: bundle.upperFloor,
+      stairs: bundle.stairs,
+      balconies: bundle.balconies,
+    });
+    setActiveFloor(2);
+    setDragNotice('已添加局部二层、室内楼梯与观景阳台（可随时撤销或切换楼层）');
+  };
+
+  const handleConfirmDeleteUpperFloor = () => {
+    applyChange({
+      ...design,
+      upperFloor: undefined,
+      stairs: undefined,
+      balconies: undefined,
+    });
+    setActiveFloor(1);
+    setPendingConfirm(null);
+    setDragNotice('已删除二层，点击「撤销」可完整恢复二层、楼梯、阳台与家具');
+  };
+
+  const handleUpdateStair = (id: string, patch: Partial<HouseStaircase>) => {
+    const next = (design.stairs ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s));
+    applyChange({ ...design, stairs: next });
+  };
+
+  const handleRequestRemoveStair = (stairId: string) => {
+    const list = design.stairs ?? [];
+    if (design.upperFloor && list.length <= 1) {
+      setPendingConfirm({ kind: 'remove_last_stair', stairId });
+      return;
+    }
+    applyChange({ ...design, stairs: list.filter((s) => s.id !== stairId) });
+  };
+
+  const handleAddBalcony = () => {
+    if (!design.upperFloor) return;
+    const ub = computeFootprintBounds(design.upperFloor.footprint);
+    const id = makeHouseItemId('balc');
+    const wall: WallSide = (design.balconies ?? []).some((b) => b.wall === 'south') ? 'east' : 'south';
+    const newB: HouseBalcony = wall === 'south'
+      ? { id, wall, localX: Math.round(((ub.minX + ub.maxX) * 0.5) * 4) / 4, localZ: ub.maxZ, widthM: Math.min(3.0, Math.max(2.0, ub.widthM * 0.5)), depthM: 1.5, doorWidthM: 1.15, hasPlanters: true }
+      : { id, wall, localX: ub.maxX, localZ: Math.round(((ub.minZ + ub.maxZ) * 0.5) * 4) / 4, widthM: Math.min(2.8, Math.max(2.0, ub.depthM * 0.5)), depthM: 1.4, doorWidthM: 1.1, hasPlanters: true };
+    applyChange({ ...design, balconies: [...(design.balconies ?? []), newB] });
+  };
+
+  const handleUpdateBalcony = (id: string, patch: Partial<HouseBalcony>) => {
+    applyChange({
+      ...design,
+      balconies: (design.balconies ?? []).map((b) => {
+        if (b.id !== id) return b;
+        const merged = { ...b, ...patch };
+        if (patch.wall && design.upperFloor) {
+          const ub = computeFootprintBounds(design.upperFloor.footprint);
+          merged.localX = patch.wall === 'east' ? ub.maxX : patch.wall === 'west' ? ub.minX : Math.round(((ub.minX + ub.maxX) * 0.5) * 4) / 4;
+          merged.localZ = patch.wall === 'south' ? ub.maxZ : patch.wall === 'north' ? ub.minZ : Math.round(((ub.minZ + ub.maxZ) * 0.5) * 4) / 4;
+        }
+        return merged;
+      }),
+    });
+  };
 
   // Convert SVG client coordinates to local house meters with generous drag headroom around lot bounds
   const svgSize = 312;
@@ -391,10 +510,24 @@ export function HouseEditorModal() {
     if (drag.kind === 'furniture') {
       const nx = Math.round((p.x - drag.offsetX) * 10) / 10;
       const nz = Math.round((p.z - drag.offsetZ) * 10) / 10;
-      setDesign((prev) => ({
-        ...prev,
-        furniture: prev.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
-      }));
+      if (effectiveFloor === 2 && design.upperFloor) {
+        setDesign((prev) =>
+          prev.upperFloor
+            ? {
+                ...prev,
+                upperFloor: {
+                  ...prev.upperFloor,
+                  furniture: prev.upperFloor.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
+                },
+              }
+            : prev,
+        );
+      } else {
+        setDesign((prev) => ({
+          ...prev,
+          furniture: prev.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
+        }));
+      }
     } else if (drag.kind === 'wall_move') {
       const rawDelta = (p.x - drag.edge.midX) * drag.edge.outNx + (p.z - drag.edge.midZ) * drag.edge.outNz;
       const deltaM = Math.round(rawDelta * 4) / 4;
@@ -713,6 +846,193 @@ export function HouseEditorModal() {
                     <input type="range" min={0} max={359} step={1} value={Math.round(yawDeg)}
                       onChange={(e) => setYawDeg(Number(e.target.value))} className="w-full accent-[var(--lc-accent)]" />
                   </label>
+                </div>
+
+                {/* Second Story, Staircases & Balconies (`02-13`) */}
+                <div className="space-y-2 rounded-xl border border-[var(--lc-border)] bg-white/80 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[var(--lc-ink)]">二层、楼梯与阳台</span>
+                    {hasUpperFloor && (
+                      <span className="rounded-full bg-[#e3f2f7] px-2 py-0.5 text-[11px] font-bold text-[#256b86]">
+                        双层住宅
+                      </span>
+                    )}
+                  </div>
+                  {!hasUpperFloor ? (
+                    <button
+                      type="button"
+                      data-testid="add-upper-floor-btn"
+                      onClick={handleAddUpperFloor}
+                      className="lc-btn flex w-full items-center justify-center gap-1 rounded-lg bg-[var(--lc-accent)] py-1.5 text-[12px] font-bold text-white"
+                    >
+                      <Plus size={14} />
+                      添加局部二层（含楼梯阳台）
+                    </button>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          data-testid="floor-btn-1"
+                          onClick={() => { setActiveFloor(1); setSelectedItemId(null); }}
+                          className={`lc-btn rounded-lg py-1 text-[12px] font-bold ${effectiveFloor === 1 ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)]'}`}
+                        >
+                          1 层
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="floor-btn-2"
+                          onClick={() => { setActiveFloor(2); setSelectedItemId(null); }}
+                          className={`lc-btn rounded-lg py-1 text-[12px] font-bold ${effectiveFloor === 2 ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)]'}`}
+                        >
+                          2 层
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="delete-upper-floor-btn"
+                          onClick={() => setPendingConfirm({ kind: 'delete_upper' })}
+                          className="lc-btn rounded-lg border border-[var(--lc-danger)]/40 bg-[var(--lc-danger-soft)] py-1 text-[11px] font-bold text-[var(--lc-danger)]"
+                        >
+                          删二层
+                        </button>
+                      </div>
+
+                      {/* Staircases */}
+                      <div className="space-y-1 rounded-lg bg-[var(--lc-surface-soft)] p-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span>室内楼梯（{(design.stairs ?? []).length}）</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const bundle = createDefaultUpperFloorBundle(design, makeHouseItemId);
+                              if (bundle.stairs[0]) applyChange({ ...design, stairs: [...(design.stairs ?? []), bundle.stairs[0]] });
+                            }}
+                            className="lc-btn rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-[var(--lc-accent)]"
+                          >
+                            + 楼梯
+                          </button>
+                        </div>
+                        {(design.stairs ?? []).map((st, idx) => (
+                          <div key={st.id} className="flex items-center justify-between gap-1 rounded bg-white/80 px-1.5 py-1 text-[11px]">
+                            <span className="truncate font-semibold">梯#{idx + 1} · {st.dirDeg}°</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                title="旋转楼梯 90°"
+                                onClick={() => handleUpdateStair(st.id, { dirDeg: (((st.dirDeg + 90) % 360) as StairDirDeg) })}
+                                className="lc-btn rounded border border-[var(--lc-border)] px-1 py-0.5 text-[10px]"
+                              >
+                                转90°
+                              </button>
+                              <button
+                                type="button"
+                                title="移除楼梯"
+                                data-testid={`remove-stair-${idx}`}
+                                onClick={() => handleRequestRemoveStair(st.id)}
+                                className="lc-btn rounded px-1 py-0.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger-soft)]"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Balconies */}
+                      <div className="space-y-1 rounded-lg bg-[var(--lc-surface-soft)] p-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span>观景阳台（{(design.balconies ?? []).length}）</span>
+                          <button
+                            type="button"
+                            onClick={handleAddBalcony}
+                            className="lc-btn rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-[var(--lc-accent)]"
+                          >
+                            + 阳台
+                          </button>
+                        </div>
+                        {(design.balconies ?? []).map((b, idx) => (
+                          <div key={b.id} className="flex items-center justify-between gap-1 rounded bg-white/80 px-1.5 py-1 text-[11px]">
+                            <span className="truncate font-semibold">台#{idx + 1} · {WALL_LABELS.find((l) => l.id === b.wall)?.label ?? b.wall}</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateBalcony(b.id, { hasPlanters: !b.hasPlanters })}
+                                className={`lc-btn rounded border px-1 py-0.5 text-[10px] ${b.hasPlanters ? 'border-[var(--lc-accent)] text-[var(--lc-accent)]' : 'border-[var(--lc-border)]'}`}
+                              >
+                                花箱
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const order: WallSide[] = ['south', 'east', 'north', 'west'];
+                                  const nextW = order[(order.indexOf(b.wall) + 1) % 4]!;
+                                  handleUpdateBalcony(b.id, { wall: nextW });
+                                }}
+                                className="lc-btn rounded border border-[var(--lc-border)] px-1 py-0.5 text-[10px]"
+                              >
+                                换边
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyChange({ ...design, balconies: (design.balconies ?? []).filter((x) => x.id !== b.id) })}
+                                className="lc-btn rounded px-1 py-0.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger-soft)]"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {pendingConfirm && (
+                    <div
+                      data-testid="level-confirm-box"
+                      className="space-y-1.5 rounded-xl border border-[var(--lc-danger)] bg-[var(--lc-danger-soft)] p-2 text-[11px] leading-snug text-[#7a231c]"
+                    >
+                      {pendingConfirm.kind === 'delete_upper' ? (
+                        <>
+                          <div className="font-bold">确认删除二层？</div>
+                          <div>
+                            将同时移除 <b>{upperRoomsSummary.furnCount}</b> 件二层家具、<b>{upperRoomsSummary.beds}</b> 个床位、<b>{upperRoomsSummary.stairCount}</b> 座楼梯与 <b>{upperRoomsSummary.balconyCount}</b> 个阳台，差价约 <b>{upperRoomsSummary.costDelta >= 0 ? '+' : ''}${upperRoomsSummary.costDelta}</b>（删除后可随时点撤销恢复）。
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-bold">这是唯一一座通往二层的楼梯</div>
+                          <div>
+                            移除后二层（{upperRoomsSummary.furnCount} 件家具 / {upperRoomsSummary.beds} 个床位）将无法步行到达。是否仍要移除？
+                          </div>
+                        </>
+                      )}
+                      <div className="flex gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          data-testid="level-confirm-cancel"
+                          onClick={() => setPendingConfirm(null)}
+                          className="lc-btn flex-1 rounded-lg border border-[var(--lc-border)] bg-white py-1 font-bold text-[var(--lc-ink)]"
+                        >
+                          取消（保留原状）
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="level-confirm-ok"
+                          onClick={() => {
+                            if (pendingConfirm.kind === 'delete_upper') {
+                              handleConfirmDeleteUpperFloor();
+                            } else {
+                              applyChange({ ...design, stairs: (design.stairs ?? []).filter((s) => s.id !== pendingConfirm.stairId) });
+                              setPendingConfirm(null);
+                            }
+                          }}
+                          className="lc-btn flex-1 rounded-lg bg-[var(--lc-danger)] py-1 font-bold text-white"
+                        >
+                          确认移除
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1093,7 +1413,7 @@ export function HouseEditorModal() {
                       <button
                         type="button"
                         onClick={() => {
-                          applyChange({ ...design, furniture: design.furniture.filter((f) => f.id !== selectedFurn.id) });
+                          updateActiveFurniture((list) => list.filter((f) => f.id !== selectedFurn.id));
                           setSelectedItemId(null);
                         }}
                         className="lc-btn rounded-lg p-1 text-[var(--lc-danger)] hover:bg-white/60"
@@ -1110,30 +1430,21 @@ export function HouseEditorModal() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => applyChange({
-                          ...design,
-                          furniture: design.furniture.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 315) % 360 } : f),
-                        })}
+                        onClick={() => updateActiveFurniture((list) => list.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 315) % 360 } : f))}
                         className="lc-btn flex flex-1 items-center justify-center gap-1 rounded-lg bg-white/80 py-1 font-semibold"
                       >
                         <RotateCcw size={13} />-45°
                       </button>
                       <button
                         type="button"
-                        onClick={() => applyChange({
-                          ...design,
-                          furniture: design.furniture.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 45) % 360 } : f),
-                        })}
+                        onClick={() => updateActiveFurniture((list) => list.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 45) % 360 } : f))}
                         className="lc-btn flex flex-1 items-center justify-center gap-1 rounded-lg bg-white/80 py-1 font-semibold"
                       >
                         <RotateCw size={13} />+45°
                       </button>
                       <button
                         type="button"
-                        onClick={() => applyChange({
-                          ...design,
-                          furniture: design.furniture.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 90) % 360 } : f),
-                        })}
+                        onClick={() => updateActiveFurniture((list) => list.map((f) => f.id === selectedFurn.id ? { ...f, rotDeg: (f.rotDeg + 90) % 360 } : f))}
                         className="lc-btn flex-1 rounded-lg bg-white/80 py-1 font-semibold"
                       >
                         +90°
@@ -1177,7 +1488,27 @@ export function HouseEditorModal() {
         {cameraMode !== 'eye' && (
           <div className="lc-panel pointer-events-auto flex flex-col rounded-2xl p-3">
             <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
-              <span className="font-bold">交互平面图 · {shapeLabel}</span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold">平面图 · {effectiveFloor === 2 ? '2 层' : shapeLabel}</span>
+                {hasUpperFloor && (
+                  <div className="flex rounded-lg bg-[var(--lc-surface-soft)] p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => { setActiveFloor(1); setSelectedItemId(null); }}
+                      className={`rounded-md px-1.5 py-0.5 ${effectiveFloor === 1 ? 'bg-white text-[var(--lc-accent)] shadow-sm' : 'text-[var(--lc-ink-muted)]'}`}
+                    >
+                      1F
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setActiveFloor(2); setSelectedItemId(null); }}
+                      className={`rounded-md px-1.5 py-0.5 ${effectiveFloor === 2 ? 'bg-white text-[var(--lc-accent)] shadow-sm' : 'text-[var(--lc-ink-muted)]'}`}
+                    >
+                      2F
+                    </button>
+                  </div>
+                )}
+              </div>
               <span className="tabular-nums text-[11px] text-[var(--lc-ink-muted)]">
                 {footprintBounds.widthM.toFixed(1)}×{footprintBounds.depthM.toFixed(1)}m · {evaluation.floorAreaM2}㎡
               </span>
@@ -1244,11 +1575,73 @@ export function HouseEditorModal() {
               {/* Exact orthogonal house polygon floor slab */}
               <polygon
                 points={footprint.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
-                fill="#efe6d3"
-                stroke="#5b5040"
-                strokeWidth={3.5}
+                fill={effectiveFloor === 2 ? 'rgba(239,230,211,0.38)' : '#efe6d3'}
+                stroke={effectiveFloor === 2 ? 'rgba(91,80,64,0.35)' : '#5b5040'}
+                strokeWidth={effectiveFloor === 2 ? 1.8 : 3.5}
+                strokeDasharray={effectiveFloor === 2 ? '4 3' : undefined}
                 strokeLinejoin="miter"
               />
+
+              {/* Upper floor reference / active slab overlay + stairwell hole + balconies (`02-13`) */}
+              {design.upperFloor && (
+                <g pointerEvents={effectiveFloor === 2 ? 'auto' : 'none'}>
+                  <polygon
+                    points={design.upperFloor.footprint.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
+                    fill={effectiveFloor === 2 ? '#e9f2f6' : 'rgba(62,135,168,0.08)'}
+                    stroke="#2b7594"
+                    strokeWidth={effectiveFloor === 2 ? 3 : 1.5}
+                    strokeDasharray={effectiveFloor === 2 ? undefined : '5 3'}
+                  />
+                  {/* Balconies */}
+                  {(design.balconies ?? []).map((b) => {
+                    const bg = getBalconyGeometry(design, b);
+                    if (!bg) return null;
+                    return (
+                      <rect
+                        key={`svg_balc_${b.id}`}
+                        x={toSvgX(bg.deckRect.x0)}
+                        y={toSvgY(bg.deckRect.z0)}
+                        width={(bg.deckRect.x1 - bg.deckRect.x0) * scale}
+                        height={(bg.deckRect.z1 - bg.deckRect.z0) * scale}
+                        fill={effectiveFloor === 2 ? '#d7ecf2' : 'rgba(215,236,242,0.4)'}
+                        stroke="#2b7594"
+                        strokeWidth={1.8}
+                      />
+                    );
+                  })}
+                  {/* Stairwell footprints & climb arrows */}
+                  {(design.stairs ?? []).map((st) => {
+                    const sg = getStairGeometry(design, st);
+                    const x0 = toSvgX(sg.holeRect.x0);
+                    const z0 = toSvgY(sg.holeRect.z0);
+                    const sw = (sg.holeRect.x1 - sg.holeRect.x0) * scale;
+                    const sh = (sg.holeRect.z1 - sg.holeRect.z0) * scale;
+                    return (
+                      <g key={`svg_stair_${st.id}`}>
+                        <rect
+                          x={x0}
+                          y={z0}
+                          width={sw}
+                          height={sh}
+                          fill={effectiveFloor === 2 ? '#fff8ec' : 'rgba(204,158,104,0.35)'}
+                          stroke="#7d5324"
+                          strokeWidth={1.6}
+                          strokeDasharray={effectiveFloor === 2 ? '3 2' : undefined}
+                        />
+                        <line
+                          x1={toSvgX(st.startX)}
+                          y1={toSvgY(st.startZ)}
+                          x2={toSvgX(sg.endX)}
+                          y2={toSvgY(sg.endZ)}
+                          stroke="#7d5324"
+                          strokeWidth={2}
+                        />
+                        <circle cx={toSvgX(sg.endX)} cy={toSvgY(sg.endZ)} r={3.2} fill="#7d5324" />
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
 
               {/* Clickable exterior wall segments for placing doors/windows */}
               {footprintEdges.map((edge) => {
@@ -1282,8 +1675,10 @@ export function HouseEditorModal() {
                 strokeWidth={1.5}
               />
 
-              {/* Room labels */}
-              {evaluation.rooms.map((rm) => (
+              {/* Room labels (filtered cleanly to active floor!) */}
+              {evaluation.rooms
+                .filter((rm) => (rm.floor ?? 1) === effectiveFloor)
+                .map((rm) => (
                 <g key={rm.id} pointerEvents="none">
                   <text
                     x={toSvgX(rm.centerX)} y={toSvgY(rm.centerZ) - 3}
@@ -1360,7 +1755,7 @@ export function HouseEditorModal() {
               })}
 
               {/* Furniture items (draggable!) */}
-              {design.furniture.map((item) => {
+              {activeFurnitureList.map((item) => {
                 const def = FURNITURE_DEFS[item.defId];
                 const isSel = selectedItemId === item.id;
                 const isConf = conflictSet.has(item.id) || (dragPreview?.conflictItemIds.includes(item.id) ?? false);

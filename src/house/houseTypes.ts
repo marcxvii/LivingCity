@@ -36,6 +36,51 @@ export interface WallOpening {
   localZ?: number;
 }
 
+export type StairDirDeg = 0 | 90 | 180 | 270;
+
+export interface HouseStaircase {
+  id: string;
+  /** Center X/Z of the bottom entry step at ground level (local meters). */
+  startX: number;
+  startZ: number;
+  /** Climb direction: 0=+Z (south), 90=+X (east), 180=-Z (north), 270=-X (west). */
+  dirDeg: StairDirDeg;
+  /** Clear stair width in meters (default 1.05m). */
+  widthM: number;
+  /** Total horizontal run length in meters (default 3.8m). */
+  runLengthM: number;
+}
+
+export interface HouseBalcony {
+  id: string;
+  /** Upper-floor exterior wall edge this balcony projects outward from. */
+  wall: WallSide;
+  /** Anchor point on the upper-floor exterior wall edge (local meters). */
+  localX: number;
+  localZ: number;
+  /** Span width along the upper-floor wall (meters). */
+  widthM: number;
+  /** Outward projection depth from the upper-floor wall (meters). */
+  depthM: number;
+  /** Door opening width connecting the 2nd floor room to the balcony. */
+  doorWidthM: number;
+  /** Decorative railing flower planters toggle. */
+  hasPlanters?: boolean;
+}
+
+export interface UpperFloorConfig {
+  /** Orthogonal polygon footprint of the 2nd floor in local meters (CW XZ). */
+  footprint: FootprintPoint[];
+  /** Clear ceiling height of the 2nd floor in meters (default 2.75m). */
+  wallHeightM: number;
+  /** Exterior windows on the 2nd floor. */
+  windows: WallOpening[];
+  /** Interior partition walls on the 2nd floor. */
+  interiorWalls: InteriorWall[];
+  /** Furniture placed on the 2nd floor (local XZ; elevation is automatic). */
+  furniture: FurnitureItem[];
+}
+
 export interface InteriorWall {
   id: string;
   /** Axis-aligned interior partition segment in local meters. */
@@ -90,6 +135,12 @@ export interface HouseDesign {
   interiorWalls: InteriorWall[];
   /** Placed furniture items in local meters. */
   furniture: FurnitureItem[];
+  /** Optional partial or full 2nd story (`02-13`). Undefined on all legacy 1-story saves. */
+  upperFloor?: UpperFloorConfig;
+  /** Optional interior staircases connecting ground and upper floors (`02-13`). */
+  stairs?: HouseStaircase[];
+  /** Optional upper-floor balconies with doors, continuous railings, and supports (`02-13`). */
+  balconies?: HouseBalcony[];
   /** Style label when preset-decorated (pure metadata). */
   stylePreset?: string;
 }
@@ -99,12 +150,16 @@ export const HOUSE_LIMITS = {
   exteriorWallThicknessM: 0.22,
   interiorWallThicknessM: 0.14,
   floorSlabHeightM: 0.18,
+  /** Structural thickness of the 2nd-floor slab separating floor 1 ceiling from floor 2 floor. */
+  upperFloorSlabThicknessM: 0.22,
   minWidthM: 4.5,
   maxWidthM: 12.0,
   minDepthM: 4.5,
   maxDepthM: 11.0,
   minWallHeightM: 2.7,
   maxWallHeightM: 3.9,
+  minUpperWallHeightM: 2.5,
+  maxUpperWallHeightM: 3.4,
   /** Compact 1x1 lot cap so `house_detached` fits cleanly even when rotated. */
   compactMaxSizeM: 6.8,
 } as const;
@@ -118,6 +173,8 @@ export interface DetectedRoom {
   isBedroom: boolean;
   reachableFromEntry: boolean;
   furnitureCount: number;
+  /** 1 for ground floor (default), 2 for upper floor (`02-13`). */
+  floor?: 1 | 2;
 }
 
 export interface ValidationIssue {
@@ -127,6 +184,8 @@ export interface ValidationIssue {
   itemId?: string;
   x?: number;
   z?: number;
+  /** Optional floor tag for editor filtering (`02-13`). */
+  floor?: 1 | 2;
 }
 
 export interface HouseEvaluation {
