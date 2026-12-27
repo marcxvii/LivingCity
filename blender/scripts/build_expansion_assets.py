@@ -113,13 +113,18 @@ def build_shop_restaurant(P):
         base.box("perg_rail", col, (5.5, 0.2, 0.22), (4.5, py, 3.15), P["wood"], bevel=0.02)
     for bx in (2.4, 3.6, 4.8, 6.0):
         base.box("perg_b", col, (0.20, 5.2, 0.18), (bx, 0.1, 3.25), P["wood"], bevel=0.02)
-    for ux, uy in [(3.2, -0.7), (5.7, -0.7), (4.4, 1.3)]:
-        base.cyl("t", col, 0.65, 0.65, 0.09, (ux, uy, 0.96), P["awn_cream"], segs=12)
-        base.cyl("ts", col, 0.07, 0.07, 0.72, (ux, uy, 0.60), P["iron"], segs=8)
-        for side in (-1, 1):
-            x = ux + side * 0.87
-            base.cyl("stool", col, 0.23, 0.23, 0.08, (x, uy, 0.70), P["wood"], segs=10)
-            base.cyl("leg", col, 0.09, 0.06, 0.41, (x, uy, 0.455), P["iron"], segs=8)
+    for x, y in [(3.2, -0.7), (5.8, -0.7), (4.5, 1.32)]:
+        base.bistro_set(col, P, x, y, 0.25)
+    for x in (3.05, 5.95):
+        base.planter(col, P, x, -3.04, 0.16, 1.7, flowers=True)
+    for i in range(13):
+        x = 2 + i * 0.42
+        z = 3.32 + .1 * math.sin(i * 1.4)
+        base.ico_blob("vine", col, .35, (1.18, .9, .78), (x, -2.2, z),
+                      P["leaf_sage" if i % 3 else "leaf_olive"], subdiv=1, seed=i)
+        if i % 3 != 1:
+            base.ico_blob("wisteria", col, .15, (.85, .85, 1.85), (x, -2.43, z - .24),
+                          P["flower_lav"], subdiv=1, seed=i)
     return col
 
 
@@ -137,7 +142,24 @@ def build_shop_bookstore(P):
     base.box("sign", col, (3.2, 0.22, 0.55), (0, -2.20, 3.35), P["wood"], bevel=0.03)
     base.add_window(col, P, (-1.2, -2.12, 4.45), 0.0, w=0.95, h=1.15, shutters_mat=P["awn_teal"], flower_box=True)
     base.add_window(col, P, (1.2, -2.12, 4.45), 0.0, w=0.95, h=1.15, shutters_mat=P["awn_teal"], flower_box=True)
-    base.add_bench(col, P, (-1.2, -3.1, 0.16), 0.0)
+    # Open book emblem and brass rules on the walnut fascia.
+    for side in (-1, 1):
+        base.box("page", col, (.4, .055, .31), (side * .207, -2.33, 3.35),
+                 P["trim"], bevel=.015, rot=(0, -side * .18, 0))
+        base.box("rule", col, (.86, .045, .045), (side, -2.33, 3.35), P["brass"], bevel=.008)
+    for x in (-1.82, -.58):
+        base.box("bench_leg", col, (.085, .43, .42), (x, -3.18, .37), P["iron"], bevel=.01)
+        base.box("bench_post", col, (.065, .065, .91), (x, -2.97, .615), P["iron"], bevel=.01)
+    for i in range(3):
+        base.box("seat", col, (1.7, .14, .06), (-1.2, -3.34 + .16 * i, .61), P["wood_warm"], bevel=.012)
+        base.box("back", col, (1.7, .055, .115), (-1.2, -3.01, .75 + .14 * i), P["wood_warm"], bevel=.012)
+    base.planter(col, P, -2.88, -3.08, .16, 1.05, flowers=True)
+    # Display a row of books beside the door.
+    base.box("stand", col, (1.1, .54, .68), (2.65, -2.63, .5), P["wood"], bevel=.025)
+    for i, color in enumerate(("awn_teal", "awn_red", "awn_cream", "roof_slate", "awn_amber", "awn_teal")):
+        h = .37 + .06 * (i % 3)
+        base.box("book", col, (.14, .32, h), (2.25 + i * .16, -2.64, .84 + h / 2), P[color], bevel=.008)
+    base.box("rail", col, (1.1, .06, .12), (2.65, -2.88, .89), P["wood_warm"], bevel=.01)
     return col
 
 

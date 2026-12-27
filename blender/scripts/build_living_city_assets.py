@@ -534,6 +534,49 @@ def build_shop_convenience(P):
     return col
 
 
+def parasol(col, P, x, y, floor, color):
+    cyl("mast", col, 0.035, 0.035, 2.05, (x, y, floor + 1.78), P["wood_warm"], segs=8)
+    cyl("finial", col, 0.09, 0.04, 0.14, (x, y, floor + 2.82), P["brass"], segs=8)
+    # A shallow bend in each panel and a scalloped hem, closed underneath.
+    for i in range(10):
+        a, b = i * math.tau / 10, (i + 1) * math.tau / 10
+        def point(angle, r, z):
+            return (r * math.cos(angle), r * math.sin(angle), z)
+        verts = [(0, 0, 2.8), point(a, .72, 2.61), point(b, .72, 2.61),
+                 point(a, 1.12, 2.35), point(b, 1.12, 2.35),
+                 point(a, 1.12, 2.23), point(b, 1.12, 2.23),
+                 point((a + b) / 2, 1.12 * math.cos(math.pi / 10), 2.16),
+                 (0, 0, 2.71)]
+        faces = [(0, 1, 2), (1, 3, 4, 2), (3, 5, 7, 6, 4), (8, 4, 3)]
+        mesh = bpy.data.meshes.new("canvas")
+        mesh.from_pydata(verts, [], faces)
+        add_obj(mesh, "panel", col, P[color if i % 2 else "awn_cream"], (x, y, floor))
+
+
+def bistro_set(col, P, x, y, floor, umbrella=None):
+    cyl("foot", col, .29, .19, .06, (x, y, floor + .03), P["iron"])
+    cyl("stem", col, .065, .05, .68, (x, y, floor + .38), P["iron"], segs=8)
+    cyl("table", col, .55, .55, .08, (x, y, floor + .75), P["awn_cream"], segs=16)
+    if umbrella:
+        parasol(col, P, x, y, floor, umbrella)
+    else:
+        cyl("vase", col, .09, .05, .19, (x, y, floor + .885), P["awn_teal"])
+        ico_blob("bouquet", col, .13, (1, 1, .9), (x, y, floor + 1.04), P["flower_pink"], subdiv=1)
+    for side in (-1, 1):
+        cx = x + side * .86
+        box("seat", col, (.44, .45, .06), (cx, y, floor + .45), P["wood_warm"], bevel=.025)
+        for dy in (-.18, .18):
+            for dx, h in [(-.17, .43), (.17, .9)]:
+                box("frame", col, (.04, .04, h), (cx + side * dx, y + dy, floor + h / 2),
+                    P["iron"], bevel=0)
+        for z in (.68, .83):
+            box("slat", col, (.055, .47, .11), (cx + side * .19, y, floor + z),
+                P["wood_warm"], bevel=.012)
+        cyl("saucer", col, .12, .14, .02, (x + side * .33, y, floor + .8), P["wood"])
+        cyl("cup", col, .065, .085, .12, (x + side * .33, y, floor + .87), P["trim"])
+        cyl("coffee", col, .069, .069, .006, (x + side * .33, y, floor + .93), P["wood"])
+
+
 def build_shop_cafe(P):
     col = make_collection("shop_cafe")
     box("lot", col, (15.4, 7.4, 0.16), (0, 0, 0.08), P["gravel"], bevel=0.05)
@@ -555,16 +598,12 @@ def build_shop_cafe(P):
     # Upper terrace windows with flower boxes
     for wx in (-5.4, -3.1, -0.8):
         add_window(col, P, (wx, -2.26, 4.55), 0.0, w=0.95, h=1.18, shutters_mat=P["awn_teal"], flower_box=True)
-    # Outdoor café umbrellas & bistro tables!
-    for idx, (ux, uy) in enumerate([(2.4, -1.3), (5.2, -1.2), (3.8, 1.0)]):
-        cyl("tbl_stem", col, 0.06, 0.06, 0.72, (ux, uy, 0.62), P["iron"], segs=8)
-        cyl("tbl_top", col, 0.62, 0.62, 0.07, (ux, uy, 0.98), P["trim"], segs=12)
-        cyl("umb_pole", col, 0.04, 0.04, 1.75, (ux, uy, 1.80), P["wood_warm"], segs=8)
-        cyl("umb_top", col, 1.18, 0.08, 0.56, (ux, uy, 2.55), P["awn_cream"] if idx != 1 else P["awn_amber"], segs=8, smooth=False)
-        for ch_a in (0.4, 3.5):
-            cx, cy = ux + math.cos(ch_a) * 0.85, uy + math.sin(ch_a) * 0.85
-            cyl("chair_s", col, 0.22, 0.22, 0.06, (cx, cy, 0.52), P["wood_warm"], segs=8)
-            cyl("chair_l", col, 0.05, 0.05, 0.40, (cx, cy, 0.30), P["iron"], segs=6)
+    for x, y, color in [(2.45, -1.15, "awn_teal"), (5.55, -1.15, "awn_amber"), (3.55, 1.20, "awn_teal")]:
+        bistro_set(col, P, x, y, 0.26, color)
+    for x in (2.35, 5.65):
+        planter(col, P, x, -2.78, 0.26, 2.3, flowers=True)
+    # Keep the terrace entrance clear between the planters.
+    box("step", col, (1.35, 0.38, 0.06), (4, -3.39, 0.19), P["stone_light"], bevel=0.015)
     # Blossom tree accent
     add_stylized_tree(col, P, (6.15, 1.7, 0.15), height=4.0, leaf_mat_key="leaf_blossom", seed=4.2)
     return col
