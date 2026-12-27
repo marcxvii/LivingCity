@@ -7,6 +7,7 @@ import { mirrorHouseDesign } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
 import type { GameMode, HudSnapshot } from '../simulation/types';
+import type { RoadDrawMode, RoadStyleSelection } from '../world/roadStyles';
 
 export type ActiveTool =
   | { kind: 'select' }
@@ -67,6 +68,8 @@ interface GameUiState {
   activeCategory: BuildingCategory | 'demolish' | null;
   tool: ActiveTool;
   autoRoadEnabled: boolean;
+  roadDrawMode: RoadDrawMode;
+  roadStyleSelection: RoadStyleSelection;
   editingHouse: {
     buildingId: number;
     design: HouseDesign;
@@ -104,6 +107,8 @@ interface GameUiState {
   setActiveCategory: (cat: BuildingCategory | 'demolish' | null) => void;
   setTool: (tool: ActiveTool) => void;
   setAutoRoadEnabled: (v: boolean) => void;
+  setRoadDrawMode: (mode: RoadDrawMode) => void;
+  setRoadStyleSelection: (style: RoadStyleSelection) => void;
   setEditingHouse: (h: { buildingId: number; design: HouseDesign; yawDeg: number } | null) => void;
   rotateBuildTool: (stepDeg?: number) => void;
   mirrorBuildToolX: () => void;
@@ -148,6 +153,8 @@ export const useGameStore = create<GameUiState>((set) => ({
   activeCategory: null,
   tool: { kind: 'select' },
   autoRoadEnabled: true,
+  roadDrawMode: 'line',
+  roadStyleSelection: 'auto',
   editingHouse: null,
   hud: null,
   followResidentId: null,
@@ -181,6 +188,8 @@ export const useGameStore = create<GameUiState>((set) => ({
   setActiveCategory: (activeCategory) => set({ activeCategory }),
   setTool: (tool) => set({ tool }),
   setAutoRoadEnabled: (autoRoadEnabled) => set({ autoRoadEnabled }),
+  setRoadDrawMode: (roadDrawMode) => set({ roadDrawMode }),
+  setRoadStyleSelection: (roadStyleSelection) => set({ roadStyleSelection }),
   setEditingHouse: (editingHouse) => set({ editingHouse }),
   rotateBuildTool: (stepDeg) =>
     set((s) => {

@@ -129,6 +129,7 @@ describe('houseWalkGeometry & CityWalkPhysics (02-05)', () => {
       connectedRoads: [],
       roadSources: {},
       lockedRoads: [],
+      roadStyles: {},
       buildings: [house],
     };
     const phys = new CityWalkPhysics();

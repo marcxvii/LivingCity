@@ -8,6 +8,7 @@ import type {
 } from '../content/residents';
 import type { MilestoneRequirement } from '../content/milestones';
 import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
+import type { RoadStyleId } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
 import type { RngState } from './rng';
 
@@ -318,6 +319,8 @@ export interface CitySimState {
   roadSources?: Record<number, RoadSource>;
   /** Road cell keys explicitly locked by the player (never auto-pruned). */
   lockedRoads?: number[];
+  /** Explicit per-cell road surface style overrides; omitted entries use automatic context styling. */
+  roadStyles?: Record<number, RoadStyleId>;
   buildings: BuildingInstance[];
   residents: Resident[];
   activePolicies: PolicyId[];
@@ -494,6 +497,7 @@ export type UndoAction =
       roadKeys: number[];
       costPaid: number;
       sources?: Array<{ key: number; source: RoadSource }>;
+      styles?: Array<{ key: number; style: RoadStyleId }>;
       freeKeys?: number[];
     }
   | {

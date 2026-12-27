@@ -110,6 +110,10 @@ export class CityWalkPhysics {
         def.id === 'park_small' ||
         def.id === 'plaza_fountain' ||
         def.id === 'decor_tree' ||
+        def.id === 'plaza_paver' ||
+        def.id === 'garden_bed' ||
+        def.id === 'waterfront_deck' ||
+        def.id === 'courtyard_hedge' ||
         def.id === 'civic_sports' ||
         def.id === 'transit_stop'
       ) {

@@ -31,7 +31,11 @@ export type BuildingDefId =
   | 'civic_hospital'
   | 'civic_sports'
   | 'landmark_cathedral'
-  | 'decor_tree';
+  | 'decor_tree'
+  | 'plaza_paver'
+  | 'garden_bed'
+  | 'waterfront_deck'
+  | 'courtyard_hedge';
 
 export interface BuildingDef {
   id: BuildingDefId;
@@ -274,6 +278,34 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
     category: 'landscape', width: 1, depth: 1, cost: 35, dailyUpkeep: 0, requiresRoad: false, unlockMilestone: 0,
     happinessRadiusCells: 3, happinessBonus: 4, healthBonus: 2,
     modelKey: 'decor_tree', swatchColor: '#7eb063', accentColor: '#f0c4cc',
+  },
+  plaza_paver: {
+    ...baseDef,
+    id: 'plaza_paver', name: '广场石板', shortDesc: '可步行的暖米石砖庭院与街前铺装，让相邻商铺和住宅自然衔接',
+    category: 'landscape', width: 1, depth: 1, cost: 18, dailyUpkeep: 0, requiresRoad: false, unlockMilestone: 0,
+    happinessRadiusCells: 2, happinessBonus: 2, socialBonus: 4,
+    modelKey: 'plaza_paver', swatchColor: '#e2d7c3', accentColor: '#b9aa92',
+  },
+  garden_bed: {
+    ...baseDef,
+    id: 'garden_bed', name: '花坛长椅', shortDesc: '繁花石砌花箱配木长椅，为住宅庭院与商业街增添停留空间',
+    category: 'landscape', width: 1, depth: 1, cost: 48, dailyUpkeep: 0, requiresRoad: false, unlockMilestone: 0,
+    happinessRadiusCells: 4, happinessBonus: 6, healthBonus: 3, socialBonus: 6,
+    modelKey: 'garden_bed', swatchColor: '#90b66b', accentColor: '#f09c82',
+  },
+  waterfront_deck: {
+    ...baseDef,
+    id: 'waterfront_deck', name: '滨水平台', shortDesc: '暖木露台与柔光系缆柱，适合沿着晴岚河延伸观景步道与咖啡露台',
+    category: 'landscape', width: 1, depth: 1, cost: 55, dailyUpkeep: 0, requiresRoad: false, unlockMilestone: 0,
+    happinessRadiusCells: 4, happinessBonus: 7, socialBonus: 8,
+    modelKey: 'waterfront_deck', swatchColor: '#b88c60', accentColor: '#6fa7b8',
+  },
+  courtyard_hedge: {
+    ...baseDef,
+    id: 'courtyard_hedge', name: '庭院花篱', shortDesc: '修剪整齐的拱门绿篱与小草坪，勾勒精致前院而不阻挡通行',
+    category: 'landscape', width: 1, depth: 1, cost: 42, dailyUpkeep: 0, requiresRoad: false, unlockMilestone: 0,
+    happinessRadiusCells: 3, happinessBonus: 5, healthBonus: 2,
+    modelKey: 'courtyard_hedge', swatchColor: '#6f9c5d', accentColor: '#e8d9bd',
   },
 };
 

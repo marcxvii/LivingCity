@@ -31,6 +31,7 @@ import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import { isEditableResidentialDef } from '../simulation/cityEngine';
 import type { GameMode, PropertyMode, SimSpeed } from '../simulation/types';
+import type { GridCell, RoadDrawMode, RoadStyleSelection } from '../world/roadStyles';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
 import { useGameStore, type ActiveTool } from './useGameStore';
 
@@ -103,7 +104,9 @@ class GameController {
           useGameStore.getState().setTool({ kind: 'select' });
           this.audio.playClick();
         },
-        onPlaceRoadLine: (x0, z0, x1, z1) => this.placeRoadLine(x0, z0, x1, z1),
+        onPlaceRoadLine: (x0, z0, x1, z1, styleSelection) => this.placeRoadLine(x0, z0, x1, z1, styleSelection),
+        onPlaceRoadCells: (cells, styleSelection) => this.placeRoadCells(cells, styleSelection),
+        onSetRoadStyle: (cells, styleSelection) => this.setRoadStyleCells(cells, styleSelection),
         onDemolish: (gx, gz) => this.demolish(gx, gz),
         onSelectBuilding: (id) => this.selectBuilding(id),
         onSelectResident: (id) => this.selectResident(id),
@@ -139,6 +142,8 @@ class GameController {
     this.renderer.setTitleOrbit(true);
     this.renderer.setTool(useGameStore.getState().tool);
     this.renderer.setAutoRoadEnabled(useGameStore.getState().autoRoadEnabled);
+    this.renderer.setRoadDrawMode(useGameStore.getState().roadDrawMode);
+    this.renderer.setRoadStyleSelection(useGameStore.getState().roadStyleSelection);
     this.renderer.setLightingMode(useGameStore.getState().lightingMode);
 
     (window as unknown as { __livingCity?: unknown }).__livingCity = {
@@ -151,7 +156,14 @@ class GameController {
         this.renderer?.setCameraPose(p),
       startNewGame: (name?: string, gameMode?: GameMode) => this.startNewGame(name, gameMode),
       setGameMode: (mode: GameMode) => this.setGameMode(mode),
-      placeRoadLine: (x0: number, z0: number, x1: number, z1: number) => this.placeRoadLine(x0, z0, x1, z1),
+      placeRoadLine: (x0: number, z0: number, x1: number, z1: number, styleSelection?: RoadStyleSelection) =>
+        this.placeRoadLine(x0, z0, x1, z1, styleSelection),
+      placeRoadCells: (cells: GridCell[], styleSelection?: RoadStyleSelection) =>
+        this.placeRoadCells(cells, styleSelection),
+      setRoadStyleCells: (cells: GridCell[], styleSelection: RoadStyleSelection) =>
+        this.setRoadStyleCells(cells, styleSelection),
+      setRoadDrawMode: (mode: RoadDrawMode) => useGameStore.getState().setRoadDrawMode(mode),
+      setRoadStyleSelection: (style: RoadStyleSelection) => useGameStore.getState().setRoadStyleSelection(style),
       placeBuilding: (
         defId: BuildingDefId,
         gx: number,
@@ -222,6 +234,8 @@ class GameController {
     this.storeUnsub = useGameStore.subscribe((state, prev) => {
       if (state.tool !== prev.tool) this.renderer?.setTool(state.tool);
       if (state.autoRoadEnabled !== prev.autoRoadEnabled) this.renderer?.setAutoRoadEnabled(state.autoRoadEnabled);
+      if (state.roadDrawMode !== prev.roadDrawMode) this.renderer?.setRoadDrawMode(state.roadDrawMode);
+      if (state.roadStyleSelection !== prev.roadStyleSelection) this.renderer?.setRoadStyleSelection(state.roadStyleSelection);
       if (state.lightingMode !== prev.lightingMode) this.renderer?.setLightingMode(state.lightingMode);
       if (state.followResidentId !== prev.followResidentId) {
         this.renderer?.setSelection(this.selectedBuildingId, state.followResidentId);
@@ -320,6 +334,11 @@ class GameController {
     }
     if (e.code === 'KeyF' && store.tool.kind === 'build' && store.tool.blueprintBaseDesign) {
       store.mirrorBuildToolX();
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyF' && store.tool.kind === 'build' && store.tool.defId === 'road' && store.roadDrawMode === 'curve') {
+      this.renderer?.flipCurveBend();
       this.audio.playClick();
       return;
     }
@@ -842,10 +861,35 @@ class GameController {
     this.audio.playClick();
   }
 
-  placeRoadLine(x0: number, z0: number, x1: number, z1: number): void {
+  placeRoadLine(x0: number, z0: number, x1: number, z1: number, styleSelection?: RoadStyleSelection): void {
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'road' });
-    this.post({ type: 'PLACE_ROAD_LINE', requestId: reqId, x0, z0, x1, z1 });
+    this.post({
+      type: 'PLACE_ROAD_LINE',
+      requestId: reqId,
+      x0,
+      z0,
+      x1,
+      z1,
+      styleSelection: styleSelection ?? useGameStore.getState().roadStyleSelection,
+    });
+  }
+
+  placeRoadCells(cells: GridCell[], styleSelection?: RoadStyleSelection): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'road' });
+    this.post({
+      type: 'PLACE_ROAD_CELLS',
+      requestId: reqId,
+      cells,
+      styleSelection: styleSelection ?? useGameStore.getState().roadStyleSelection,
+    });
+  }
+
+  setRoadStyleCells(cells: GridCell[], styleSelection: RoadStyleSelection): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'lock' });
+    this.post({ type: 'SET_ROAD_STYLE', requestId: reqId, cells, styleSelection });
   }
 
   demolish(gx: number, gz: number): void {

@@ -21,6 +21,7 @@ import {
 import { DECOR_STYLE_PRESETS } from '../house/housePresets';
 import { gameController, type HoverHint } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
+import { ROAD_STYLE_LIST, type RoadDrawMode } from '../world/roadStyles';
 
 const CAT_ICONS: Record<BuildingCategory | 'demolish', React.ReactNode> = {
   road: <Route size={18} />,
@@ -36,11 +37,15 @@ export function BuildToolbar() {
   const activeCategory = useGameStore((s) => s.activeCategory);
   const tool = useGameStore((s) => s.tool);
   const autoRoadEnabled = useGameStore((s) => s.autoRoadEnabled);
+  const roadDrawMode = useGameStore((s) => s.roadDrawMode);
+  const roadStyleSelection = useGameStore((s) => s.roadStyleSelection);
   const blueprintCount = useGameStore((s) => s.blueprints.length);
   const hud = useGameStore((s) => s.hud);
   const setActiveCategory = useGameStore((s) => s.setActiveCategory);
   const setTool = useGameStore((s) => s.setTool);
   const setAutoRoadEnabled = useGameStore((s) => s.setAutoRoadEnabled);
+  const setRoadDrawMode = useGameStore((s) => s.setRoadDrawMode);
+  const setRoadStyleSelection = useGameStore((s) => s.setRoadStyleSelection);
   const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
   const rotateBuildTool = useGameStore((s) => s.rotateBuildTool);
   const mirrorBuildToolX = useGameStore((s) => s.mirrorBuildToolX);
@@ -107,18 +112,49 @@ export function BuildToolbar() {
             </>
           ) : tool.defId === 'road' ? (
             <>
-              <span className="font-medium text-[var(--lc-ink)]">
-                拖拽铺设街道
-                {hover.cost !== undefined && hover.cost > 0 ? (
-                  <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">
-                    {isCreative ? `免费（参考 $${hover.cost}）` : `预计 $${hover.cost}`}
-                  </span>
-                ) : null}
-              </span>
+              <div className="flex items-center gap-1">
+                {([
+                  { id: 'line', label: '直线' },
+                  { id: 'curve', label: '辅助曲线' },
+                  { id: 'freehand', label: '自由手绘' },
+                  { id: 'style', label: '材质刷' },
+                ] as Array<{ id: RoadDrawMode; label: string }>).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setRoadDrawMode(m.id)}
+                    className={`lc-btn rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
+                      roadDrawMode === m.id
+                        ? 'bg-[var(--lc-accent)] text-white'
+                        : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              {hover.warning ? (
+                <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
+              ) : (
+                <span className="font-medium text-[var(--lc-ink)]">
+                  {roadDrawMode === 'style'
+                    ? '点击或拖拽已有街道切换材质'
+                    : roadDrawMode === 'freehand'
+                      ? '按住左键自由手绘连续街道'
+                      : roadDrawMode === 'curve'
+                        ? '依次点击起点 / 控制点 / 终点'
+                        : '拖拽铺设街道'}
+                  {hover.cost !== undefined && hover.cost > 0 ? (
+                    <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">
+                      {isCreative ? `免费（参考 $${hover.cost}）` : `预计 $${hover.cost}`}
+                    </span>
+                  ) : null}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setTool({ kind: 'lock_road' })}
-                className="lc-btn flex items-center gap-1 rounded-full bg-[var(--lc-amber-soft)] px-2.5 py-0.5 text-[13px] font-semibold text-[#8a5210]"
+                className="lc-btn flex items-center gap-1 rounded-full bg-[var(--lc-amber-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[#8a5210]"
               >
                 <Lock size={12} />
                 锁路 (L)
@@ -306,26 +342,53 @@ export function BuildToolbar() {
             </button>
           )}
           {activeCategory === 'road' && (
-            <button
-              type="button"
-              onClick={() => setTool(tool.kind === 'lock_road' ? { kind: 'build', defId: 'road', rotation: 0 } : { kind: 'lock_road' })}
-              className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
-                tool.kind === 'lock_road'
-                  ? 'border-[#c98b24] bg-[var(--lc-amber-soft)]'
-                  : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] hover:border-[var(--lc-border-strong)]'
-              }`}
-            >
-              <div className="flex w-full items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Lock size={15} className="text-[#8a5210]" />
-                  <span className="text-[14px] font-bold text-[var(--lc-ink)]">锁定道路</span>
+            <>
+              <button
+                type="button"
+                onClick={() => setTool(tool.kind === 'lock_road' ? { kind: 'build', defId: 'road', rotation: 0 } : { kind: 'lock_road' })}
+                className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                  tool.kind === 'lock_road'
+                    ? 'border-[#c98b24] bg-[var(--lc-amber-soft)]'
+                    : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] hover:border-[var(--lc-border-strong)]'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lock size={15} className="text-[#8a5210]" />
+                    <span className="text-[14px] font-bold text-[var(--lc-ink)]">锁定道路</span>
+                  </div>
+                  <span className="text-[13px] font-semibold text-[#8a5210]">L</span>
                 </div>
-                <span className="text-[13px] font-semibold text-[#8a5210]">L</span>
+                <div className="mt-1 text-[13px] leading-snug text-[var(--lc-ink-muted)]">
+                  点击道路格保护或解锁，自动改路不会删除已锁定道路
+                </div>
+              </button>
+              <div className="w-full basis-full flex flex-wrap items-center justify-center gap-1.5 border-t border-[var(--lc-border)] pt-2">
+                <span className="mr-1 text-[12px] font-semibold text-[var(--lc-ink-muted)]">路面材质：</span>
+                {ROAD_STYLE_LIST.map((st) => {
+                  const active = roadStyleSelection === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      title={st.shortDesc}
+                      onClick={() => setRoadStyleSelection(st.id)}
+                      className={`lc-btn flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold ${
+                        active
+                          ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-white'
+                          : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink)] hover:border-[var(--lc-border-strong)]'
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full border border-black/15 shrink-0"
+                        style={{ background: `linear-gradient(135deg, ${st.swatch} 50%, ${st.accent} 50%)` }}
+                      />
+                      {st.label}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="mt-1 text-[13px] leading-snug text-[var(--lc-ink-muted)]">
-                点击道路格保护或解锁，自动改路不会删除已锁定道路
-              </div>
-            </button>
+            </>
           )}
         </div>
       )}

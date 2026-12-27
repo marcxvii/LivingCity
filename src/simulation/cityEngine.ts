@@ -40,6 +40,13 @@ import {
   getRoadBitmask,
   RoadPathCache,
 } from '../world/roadNetwork';
+import {
+  classifyRoadCells,
+  ROAD_STYLE_MAP,
+  type GridCell,
+  type RoadStyleId,
+  type RoadStyleSelection,
+} from '../world/roadStyles';
 import { nextRandom, pickOne, randInt, randRange } from './rng';
 import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../house/housePresets';
 import { computeBlueprintPlacementCost } from '../house/houseTransforms';
@@ -154,6 +161,7 @@ export class CitySimulation {
   private connectedRoadSet = new Set<number>();
   private roadSourceMap = new Map<number, RoadSource>();
   private lockedRoadSet = new Set<number>();
+  private roadStyleMap = new Map<number, RoadStyleId>();
   private creativeFreeRoadSet = new Set<number>();
   private cellToBuildingId = new Map<number, number>();
   private pathCache = new RoadPathCache();
@@ -200,6 +208,7 @@ export class CitySimulation {
       connectedRoads: [...starterRoads],
       roadSources: starterSources,
       lockedRoads: [],
+      roadStyles: {},
       buildings: [],
       residents: [],
       activePolicies: [],
@@ -288,6 +297,16 @@ export class CitySimulation {
     cloned.lockedRoads = Array.isArray(cloned.lockedRoads)
       ? cloned.lockedRoads.filter((rk) => cloned.roads.includes(rk))
       : [];
+    const normalizedStyles: Record<number, RoadStyleId> = {};
+    if (cloned.roadStyles) {
+      for (const rk of cloned.roads) {
+        const st = cloned.roadStyles[rk];
+        if (st && st in ROAD_STYLE_MAP && (st as string) !== 'auto') {
+          normalizedStyles[rk] = st;
+        }
+      }
+    }
+    cloned.roadStyles = normalizedStyles;
     for (const b of cloned.buildings) {
       b.level = b.level ?? 1;
       b.upgradeProgress = b.upgradeProgress ?? 0;
@@ -350,13 +369,26 @@ export class CitySimulation {
     return Array.from(this.lockedRoadSet).sort((a, b) => a - b);
   }
 
+  getRoadStylesSnapshot(): Record<number, RoadStyleId> {
+    const out: Record<number, RoadStyleId> = {};
+    for (const [k, st] of this.roadStyleMap) {
+      if (this.roadSet.has(k)) out[k] = st;
+    }
+    return out;
+  }
+
   private syncRoadMetaToState(): void {
     const out: Record<number, RoadSource> = {};
+    const styleOut: Record<number, RoadStyleId> = {};
     for (const k of this.roadSet) {
       out[k] = this.getRoadSource(k);
+      const st = this.roadStyleMap.get(k);
+      if (st) styleOut[k] = st;
     }
     this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
     this.state.roadSources = out;
+    this.state.roadStyles = styleOut;
+    this.roadStyleMap = new Map(Object.entries(styleOut).map(([k, v]) => [Number(k), v]));
     this.state.lockedRoads = Array.from(this.lockedRoadSet)
       .filter((k) => this.roadSet.has(k))
       .sort((a, b) => a - b);
@@ -518,6 +550,15 @@ export class CitySimulation {
     this.lockedRoadSet = new Set(
       (this.state.lockedRoads ?? []).filter((k) => this.roadSet.has(k)),
     );
+    this.roadStyleMap.clear();
+    if (this.state.roadStyles) {
+      for (const k of this.roadSet) {
+        const st = this.state.roadStyles[k];
+        if (st && st in ROAD_STYLE_MAP && (st as string) !== 'auto') {
+          this.roadStyleMap.set(k, st);
+        }
+      }
+    }
     this.creativeFreeRoadSet = new Set(
       (this.state.creativeFreeRoads ?? []).filter((k) => this.roadSet.has(k)),
     );
@@ -1156,11 +1197,17 @@ export class CitySimulation {
     return { cells, newCount, cost: newCount * BUILDING_DEFS.road.cost };
   }
 
-  placeRoadLine(x0: number, z0: number, x1: number, z1: number): CommandResult {
+  placeRoadLine(x0: number, z0: number, x1: number, z1: number, styleSelection?: RoadStyleSelection): CommandResult {
     const preview = this.previewRoadLine(x0, z0, x1, z1);
-    const toPlace = preview.cells.filter((c) => c.status === 'new');
+    return this.placeRoadCells(preview.cells, styleSelection);
+  }
+
+  placeRoadCells(rawCells: readonly GridCell[], styleSelection?: RoadStyleSelection): CommandResult {
+    const classified = classifyRoadCells(rawCells, this.roadSet, new Set(this.cellToBuildingId.keys()));
+    const toPlace = classified.filter((c) => c.status === 'new');
+    const overrideStyle = styleSelection && styleSelection !== 'auto' ? styleSelection : undefined;
     if (toPlace.length === 0) {
-      const blocked = preview.cells.some((c) => c.status === 'blocked');
+      const blocked = classified.some((c) => c.status === 'blocked');
       return {
         ok: false,
         code: blocked ? 'road_blocked' : 'road_exists',
@@ -1181,6 +1228,7 @@ export class CitySimulation {
     for (const k of keys) {
       this.roadSet.add(k);
       this.roadSourceMap.set(k, 'manual');
+      if (overrideStyle) this.roadStyleMap.set(k, overrideStyle);
       if (creative) this.creativeFreeRoadSet.add(k);
     }
     this.syncRoadMetaToState();
@@ -1205,14 +1253,47 @@ export class CitySimulation {
     if (this.undoStack.length > 25) this.undoStack.shift();
     this.evaluateMilestones();
 
+    const styleSuffix = overrideStyle ? `·${ROAD_STYLE_MAP[overrideStyle].label}` : '';
     return {
       ok: true,
       code: 'road_placed',
       message: creative
-        ? `铺设了 ${toPlace.length} 段街道（免建设预算）`
-        : `铺设了 ${toPlace.length} 段街道（-$${totalCost}）`,
+        ? `铺设了 ${toPlace.length} 段街道${styleSuffix}（免建设预算）`
+        : `铺设了 ${toPlace.length} 段街道${styleSuffix}（-$${totalCost}）`,
       cost: creative ? 0 : totalCost,
       placedIds: keys,
+    };
+  }
+
+  setRoadStyleCells(cells: readonly GridCell[], styleSelection: RoadStyleSelection): CommandResult {
+    let changed = 0;
+    for (const c of cells) {
+      if (!isInsideGrid(c.x, c.z)) continue;
+      const k = cellKey(c.x, c.z);
+      if (!this.roadSet.has(k)) continue;
+      if (styleSelection === 'auto') {
+        if (this.roadStyleMap.delete(k)) changed++;
+      } else if (this.roadStyleMap.get(k) !== styleSelection) {
+        this.roadStyleMap.set(k, styleSelection);
+        changed++;
+      }
+    }
+    if (changed === 0) {
+      return {
+        ok: false,
+        code: 'style_noop',
+        message: '此处无街道或路面已是该风格',
+      };
+    }
+    this.syncRoadMetaToState();
+    this.geometryVersion++;
+    const label = ROAD_STYLE_MAP[styleSelection].label;
+    return {
+      ok: true,
+      code: 'road_styled',
+      message: styleSelection === 'auto'
+        ? `已将 ${changed} 段街道恢复为环境自动风格`
+        : `已将 ${changed} 段街道切换为「${label}」`,
     };
   }
 
@@ -1228,9 +1309,11 @@ export class CitySimulation {
         return { ok: false, code: 'locked_road', message: '这段道路已锁定，请先解锁后再拆除' };
       }
       const prevSource = this.getRoadSource(k);
+      const prevStyle = this.roadStyleMap.get(k);
       const wasCreativeFree = this.creativeFreeRoadSet.delete(k);
       this.roadSet.delete(k);
       this.roadSourceMap.delete(k);
+      this.roadStyleMap.delete(k);
       this.syncRoadMetaToState();
       // Auto-generated roads and Creative-mode free roads cost $0, so demolishing refunds $0.
       const refund = prevSource === 'auto' || wasCreativeFree ? 0 : round2(BUILDING_DEFS.road.cost * 0.5);
@@ -1245,6 +1328,7 @@ export class CitySimulation {
         roadKeys: [k],
         costPaid: refund,
         sources: [{ key: k, source: prevSource }],
+        ...(prevStyle ? { styles: [{ key: k, style: prevStyle }] } : {}),
         ...(wasCreativeFree ? { freeKeys: [k] } : {}),
       });
       if (this.undoStack.length > 25) this.undoStack.shift();
@@ -1448,6 +1532,7 @@ export class CitySimulation {
       for (const k of action.roadKeys) {
         this.roadSet.delete(k);
         this.roadSourceMap.delete(k);
+        this.roadStyleMap.delete(k);
         this.lockedRoadSet.delete(k);
         this.creativeFreeRoadSet.delete(k);
       }
@@ -1468,10 +1553,13 @@ export class CitySimulation {
     }
     if (action.kind === 'restore_roads') {
       const sourceLookup = new Map(action.sources?.map((s) => [s.key, s.source]));
+      const styleLookup = new Map(action.styles?.map((s) => [s.key, s.style]));
       const freeLookup = new Set(action.freeKeys ?? []);
       for (const k of action.roadKeys) {
         this.roadSet.add(k);
         this.roadSourceMap.set(k, sourceLookup.get(k) ?? 'manual');
+        const st = styleLookup.get(k);
+        if (st) this.roadStyleMap.set(k, st);
         if (freeLookup.has(k)) this.creativeFreeRoadSet.add(k);
       }
       this.syncRoadMetaToState();

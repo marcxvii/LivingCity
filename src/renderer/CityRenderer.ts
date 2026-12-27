@@ -45,7 +45,22 @@ import {
   createTerrainMaterial,
   type SkyUniforms,
 } from './shaders';
-import { createContactShadowTexture, createRoadTextures } from './textures';
+import { createAllRoadTextures, createContactShadowTexture, type AllRoadTextures, type RoadShapeKey } from './textures';
+import { buildLandscapeMesh, isProceduralLandscapeDef } from './LandscapeMeshBuilder';
+import {
+  classifyRoadCells,
+  isCommercialDef,
+  isWaterfrontRoadCell,
+  planCurveRoadCells,
+  planFreehandRoadCells,
+  resolveEffectiveRoadStyle,
+  sampleCurveWorldPoints,
+  suggestCurveControlPoint,
+  type GridCell,
+  type RoadDrawMode,
+  type RoadStyleId,
+  type RoadStyleSelection,
+} from '../world/roadStyles';
 import {
   buildHouseMesh,
   resolveHouseLocalCollision,
@@ -79,7 +94,9 @@ export interface RendererCallbacks {
   onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
   onToggleRoadLock?: (gx: number, gz: number) => void;
   onCancelTool?: () => void;
-  onPlaceRoadLine?: (x0: number, z0: number, x1: number, z1: number) => void;
+  onPlaceRoadLine?: (x0: number, z0: number, x1: number, z1: number, styleSelection?: RoadStyleSelection) => void;
+  onPlaceRoadCells?: (cells: GridCell[], styleSelection?: RoadStyleSelection) => void;
+  onSetRoadStyle?: (cells: GridCell[], styleSelection: RoadStyleSelection) => void;
   onDemolish?: (gx: number, gz: number) => void;
   onSelectBuilding?: (id: number | null) => void;
   onSelectResident?: (id: number | null) => void;
@@ -192,7 +209,7 @@ export class CityRenderer {
   private lampBulbMat = new THREE.MeshBasicNodeMaterial({ color: 0xfff0c8 });
 
   private templates = new Map<string, THREE.Object3D>();
-  private roadTextures!: ReturnType<typeof createRoadTextures>;
+  private roadTextures!: AllRoadTextures;
   private contactShadowTex!: THREE.CanvasTexture;
 
   private roadGroup = new THREE.Group();
@@ -217,13 +234,23 @@ export class CityRenderer {
     connectedRoads: [],
     roadSources: {},
     lockedRoads: [],
+    roadStyles: {},
     buildings: [],
   };
   private roadSet = new Set<number>();
   private connectedRoadSet = new Set<number>();
   private roadSourceMap = new Map<number, RoadSource>();
+  private roadStyleMap = new Map<number, RoadStyleId>();
   private lockedRoadSet = new Set<number>();
   private autoRoadEnabled = true;
+  private roadDrawMode: RoadDrawMode = 'line';
+  private roadStyleSelection: RoadStyleSelection = 'auto';
+  private curveStart: GridCell | null = null;
+  private curveControl: GridCell | null = null;
+  private curveFlip = 1;
+  private freehandTrail: GridCell[] = [];
+  private stylePaintTrail: GridCell[] = [];
+  private stylePaintSeen = new Set<number>();
   private buildingVisuals = new Map<number, BuildingVisual>();
 
   private cars: CommuterCar[] = [];
@@ -359,7 +386,7 @@ export class CityRenderer {
     this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(1050, 32, 20), sky.mat));
 
     this.setupLighting();
-    this.roadTextures = createRoadTextures();
+    this.roadTextures = createAllRoadTextures();
     this.contactShadowTex = createContactShadowTexture();
     this.residentGroup = new StreetResidents(this.contactShadowTex);
 
@@ -867,7 +894,33 @@ export class CityRenderer {
   public setTool(tool: ActiveTool): void {
     this.activeTool = tool;
     this.roadDragStart = null;
+    this.curveStart = null;
+    this.curveControl = null;
+    this.freehandTrail = [];
+    this.stylePaintTrail = [];
+    this.stylePaintSeen.clear();
     this.gridOverlay.visible = this.viewMode === 'city' && tool.kind !== 'select';
+    this.rebuildPreview();
+  }
+
+  public setRoadDrawMode(mode: RoadDrawMode): void {
+    this.roadDrawMode = mode;
+    this.roadDragStart = null;
+    this.curveStart = null;
+    this.curveControl = null;
+    this.freehandTrail = [];
+    this.stylePaintTrail = [];
+    this.stylePaintSeen.clear();
+    this.rebuildPreview();
+  }
+
+  public setRoadStyleSelection(style: RoadStyleSelection): void {
+    this.roadStyleSelection = style;
+    this.rebuildPreview();
+  }
+
+  public flipCurveBend(): void {
+    this.curveFlip *= -1;
     this.rebuildPreview();
   }
 
@@ -1326,6 +1379,13 @@ export class CityRenderer {
       this.roadSourceMap.set(rk, rk === entryKey ? 'external' : (geo.roadSources?.[rk] ?? 'manual'));
     }
     this.lockedRoadSet = new Set((geo.lockedRoads ?? []).filter((k) => this.roadSet.has(k)));
+    this.roadStyleMap.clear();
+    if (geo.roadStyles) {
+      for (const rk of this.roadSet) {
+        const st = geo.roadStyles[rk];
+        if (st) this.roadStyleMap.set(rk, st);
+      }
+    }
     this.rebuildRoads();
     this.rebuildBuildings();
     this.rebuildCommuterCars();
@@ -1386,10 +1446,31 @@ export class CityRenderer {
     const stripeGeo = new THREE.PlaneGeometry(MAP_CONFIG.cellSize * 0.86, MAP_CONFIG.cellSize * 0.86);
     stripeGeo.rotateX(-Math.PI * 0.5);
 
-    const byKey = new Map<string, Array<{ wx: number; wz: number; rotY: number }>>();
+    const byBucket = new Map<string, { style: RoadStyleId; key: RoadShapeKey; list: Array<{ wx: number; wz: number; rotY: number }> }>();
     const lamps: Array<{ wx: number; wz: number }> = [];
     const disconnected: Array<{ wx: number; wz: number }> = [];
     const locked: Array<{ wx: number; wz: number }> = [];
+    const boardwalkEdges: Array<{ wx: number; wz: number; side: 'e' | 'w' | 'n' | 's' }> = [];
+    const commercialProps: Array<{ wx: number; wz: number; gx: number; gz: number; mask: number }> = [];
+
+    const deckOrPlazaCells = new Set<number>();
+    const commercialAdj = new Set<number>();
+    for (const b of this.geometry.buildings) {
+      if (b.defId === 'waterfront_deck' || b.defId === 'plaza_paver') {
+        deckOrPlazaCells.add(cellKey(b.gx, b.gz));
+      }
+      if (!isCommercialDef(b.defId)) continue;
+      const def = BUILDING_DEFS[b.defId];
+      const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
+      for (let dx = 0; dx < w; dx++) {
+        commercialAdj.add(cellKey(b.gx + dx, b.gz - 1));
+        commercialAdj.add(cellKey(b.gx + dx, b.gz + d));
+      }
+      for (let dz = 0; dz < d; dz++) {
+        commercialAdj.add(cellKey(b.gx - 1, b.gz + dz));
+        commercialAdj.add(cellKey(b.gx + w, b.gz + dz));
+      }
+    }
 
     const g = MAP_CONFIG.gridSize;
     for (const rk of this.roadSet) {
@@ -1398,20 +1479,45 @@ export class CityRenderer {
       const [wx, wz] = gridToWorldCenter(gx, gz);
       const mask = getRoadBitmask(this.roadSet, gx, gz);
       const { key, rotY } = selectRoadTextureAndRot(mask);
-      let list = byKey.get(key);
-      if (!list) {
-        list = [];
-        byKey.set(key, list);
+      const style = resolveEffectiveRoadStyle(
+        rk,
+        this.roadSet,
+        this.roadSourceMap,
+        this.roadStyleMap,
+        this.geometry.buildings,
+      );
+      const bucketKey = `${style}:${key}`;
+      let bucket = byBucket.get(bucketKey);
+      if (!bucket) {
+        bucket = { style, key, list: [] };
+        byBucket.set(bucketKey, bucket);
       }
-      list.push({ wx, wz, rotY });
+      bucket.list.push({ wx, wz, rotY });
       if (!this.connectedRoadSet.has(rk)) disconnected.push({ wx, wz });
       if (this.lockedRoadSet.has(rk)) locked.push({ wx, wz });
       if ((gx + gz) % 3 === 0) lamps.push({ wx, wz });
+
+      if (style === 'boardwalk' && isWaterfrontRoadCell(gx, gz)) {
+        const riverX = getRiverCenterX(wz);
+        // Place low warm timber railing on the river-facing edge only when no road or deck continues there
+        if (riverX > wx && (mask & 2) === 0 && !deckOrPlazaCells.has(cellKey(gx + 1, gz))) {
+          boardwalkEdges.push({ wx, wz, side: 'e' });
+        } else if (riverX < wx && (mask & 8) === 0 && !deckOrPlazaCells.has(cellKey(gx - 1, gz))) {
+          boardwalkEdges.push({ wx, wz, side: 'w' });
+        }
+      }
+      if ((style === 'pedestrian' || style === 'cobble' || style === 'boardwalk') && commercialAdj.has(rk)) {
+        commercialProps.push({ wx, wz, gx, gz, mask });
+      }
     }
 
     const dummy = new THREE.Object3D();
-    for (const [key, list] of byKey) {
-      const mat = new THREE.MeshStandardNodeMaterial({ map: this.roadTextures[key as keyof typeof this.roadTextures], roughness: 0.88, metalness: 0.0 });
+    for (const { style, key, list } of byBucket.values()) {
+      const mat = new THREE.MeshStandardNodeMaterial({
+        map: this.roadTextures[style][key],
+        roughness: style === 'boardwalk' ? 0.8 : style === 'pedestrian' || style === 'cobble' ? 0.84 : 0.9,
+        metalness: 0.0,
+      });
       const inst = new THREE.InstancedMesh(tileGeo, mat, list.length);
       inst.receiveShadow = true;
       list.forEach((it, i) => {
@@ -1423,6 +1529,100 @@ export class CityRenderer {
       });
       inst.instanceMatrix.needsUpdate = true;
       this.roadGroup.add(inst);
+    }
+
+    // Waterfront boardwalk timber railings & warm bollard lanterns facing Azure River
+    if (boardwalkEdges.length > 0) {
+      const railGeo = new THREE.BoxGeometry(0.16, 0.14, MAP_CONFIG.cellSize * 0.96);
+      const railPostGeo = new THREE.BoxGeometry(0.22, 0.88, 0.22);
+      const capGeo = new THREE.SphereGeometry(0.13, 8, 6);
+      const railMat = new THREE.MeshStandardNodeMaterial({ color: 0x7a5333, roughness: 0.78 });
+      const railInst = new THREE.InstancedMesh(railGeo, railMat, boardwalkEdges.length * 2);
+      const postInst = new THREE.InstancedMesh(railPostGeo, railMat, boardwalkEdges.length * 2);
+      const capInst = new THREE.InstancedMesh(capGeo, this.lampBulbMat, boardwalkEdges.length);
+      railInst.castShadow = true;
+      postInst.castShadow = true;
+
+      let ri = 0;
+      let pi = 0;
+      boardwalkEdges.forEach((edge, idx) => {
+        const ex = edge.wx + (edge.side === 'e' ? 3.72 : -3.72);
+        // Top & mid rails
+        for (const ry of [0.88, 0.52]) {
+          dummy.position.set(ex, ry, edge.wz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          railInst.setMatrixAt(ri++, dummy.matrix);
+        }
+        for (const dz of [-3.3, 3.3]) {
+          dummy.position.set(ex, 0.52, edge.wz + dz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          postInst.setMatrixAt(pi++, dummy.matrix);
+        }
+        dummy.position.set(ex, 1.04, edge.wz - 3.3);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        capInst.setMatrixAt(idx, dummy.matrix);
+      });
+      railInst.instanceMatrix.needsUpdate = true;
+      postInst.instanceMatrix.needsUpdate = true;
+      capInst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(railInst, postInst, capInst);
+    }
+
+    // Subtle sunlit street planter boxes framing commercial pedestrian aprons
+    if (commercialProps.length > 0) {
+      const boxGeo = new THREE.BoxGeometry(1.15, 0.42, 0.68);
+      const bushGeo = new THREE.IcosahedronGeometry(0.36, 1);
+      const bloomGeo = new THREE.IcosahedronGeometry(0.13, 0);
+      const boxMat = new THREE.MeshStandardNodeMaterial({ color: 0x9b6b45, roughness: 0.85 });
+      const bushMat = new THREE.MeshStandardNodeMaterial({ color: 0x6ea055, roughness: 0.88 });
+      const bloomMat = new THREE.MeshStandardNodeMaterial({ color: 0xf4967c, roughness: 0.72 });
+
+      const placements: Array<{ px: number; pz: number; rotY: number }> = [];
+      for (const cp of commercialProps) {
+        if ((cp.gx + cp.gz) % 2 !== 0) continue;
+        // Put planters tucked onto corner sidewalks away from traffic lanes
+        const offX = (cp.mask & 2) ? -3.15 : 3.15;
+        const offZ = (cp.mask & 4) ? -3.15 : 3.15;
+        placements.push({ px: cp.wx + offX, pz: cp.wz + offZ, rotY: ((cp.gx * 13 + cp.gz * 7) % 4) * Math.PI * 0.5 });
+      }
+      if (placements.length > 0) {
+        const boxInst = new THREE.InstancedMesh(boxGeo, boxMat, placements.length);
+        const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, placements.length);
+        const bloomInst = new THREE.InstancedMesh(bloomGeo, bloomMat, placements.length);
+        boxInst.castShadow = true;
+        bushInst.castShadow = true;
+        placements.forEach((p, i) => {
+          dummy.position.set(p.px, 0.37, p.pz);
+          dummy.rotation.set(0, p.rotY, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          boxInst.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.px, 0.72, p.pz);
+          dummy.scale.set(1.2, 0.75, 0.85);
+          dummy.updateMatrix();
+          bushInst.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.px + 0.16, 0.96, p.pz);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          bloomInst.setMatrixAt(i, dummy.matrix);
+        });
+        boxInst.instanceMatrix.needsUpdate = true;
+        bushInst.instanceMatrix.needsUpdate = true;
+        bloomInst.instanceMatrix.needsUpdate = true;
+        this.roadGroup.add(boxInst, bushInst, bloomInst);
+      } else {
+        boxGeo.dispose();
+        bushGeo.dispose();
+        bloomGeo.dispose();
+      }
     }
 
     if (disconnected.length > 0) {
@@ -1510,6 +1710,8 @@ export class CityRenderer {
         if (effectiveDesign) {
           houseHandle = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
           root.add(houseHandle.group);
+        } else if (isProceduralLandscapeDef(b.defId)) {
+          root.add(buildLandscapeMesh(b.defId));
         } else {
           const modelKey = b.defId === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
           const tmpl = this.templates.get(modelKey);
@@ -1802,6 +2004,8 @@ export class CityRenderer {
           this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
         }
         tmpl = this.editorCustomPreviewTemplate;
+      } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
+        tmpl = buildLandscapeMesh(def.id);
       }
       if (tmpl) {
         const ghost = tmpl.clone(true);
@@ -1837,10 +2041,96 @@ export class CityRenderer {
     }
 
     if (this.activeTool.defId === 'road') {
+      const occupied = new Set<number>();
+      for (const b of this.geometry.buildings) {
+        const bd = BUILDING_DEFS[b.defId];
+        const sz = getFootprintSize(bd.width, bd.depth, b.rotation);
+        for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
+      }
+      const isCreative = this.gameMode === 'creative';
+
+      if (this.roadDrawMode === 'style') {
+        const targets = this.stylePaintTrail.length > 0 ? this.stylePaintTrail : [{ x: gx, z: gz }];
+        for (const c of targets) {
+          const [wx, wz] = gridToWorldCenter(c.x, c.z);
+          const hasRoad = this.roadSet.has(cellKey(c.x, c.z));
+          const m = new THREE.Mesh(
+            new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.94, 0.3, MAP_CONFIG.cellSize * 0.94),
+            new THREE.MeshBasicNodeMaterial({ color: hasRoad ? 0x22b58e : 0x9aa4ad, transparent: true, opacity: 0.56, depthWrite: false }),
+          );
+          m.position.set(wx, 0.25, wz);
+          this.previewGroup.add(m);
+        }
+        const hasHere = this.roadSet.has(cellKey(gx, gz));
+        this.callbacks.onCellHover?.(gx, gz, 0, hasHere ? undefined : '请点击已有街道切换路面材质');
+        return;
+      }
+
+      if (this.roadDrawMode === 'curve') {
+        let cells: Array<GridCell & { status: 'new' | 'exists' | 'blocked' }> = [];
+        let splinePts: Array<[number, number]> | null = null;
+        let warning: string | undefined;
+        if (!this.curveStart) {
+          cells = classifyRoadCells([{ x: gx, z: gz }], this.roadSet, occupied);
+          warning = '步骤 1/3：点击曲线起点';
+        } else if (!this.curveControl) {
+          const ctrl = suggestCurveControlPoint(this.curveStart, { x: gx, z: gz }, this.curveFlip);
+          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, ctrl, { x: gx, z: gz }), this.roadSet, occupied);
+          splinePts = sampleCurveWorldPoints(this.curveStart, ctrl, { x: gx, z: gz }, 24);
+          warning = '步骤 2/3：点击确定弯曲控制点（F 翻转弯向）';
+        } else {
+          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, this.curveControl, { x: gx, z: gz }), this.roadSet, occupied);
+          splinePts = sampleCurveWorldPoints(this.curveStart, this.curveControl, { x: gx, z: gz }, 28);
+          warning = '步骤 3/3：点击确认弧线终点';
+        }
+        const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
+        for (const c of cells) {
+          const [wx, wz] = gridToWorldCenter(c.x, c.z);
+          const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : (isCreative || cost <= this.treasurySnapshot) ? 0x22b58e : 0xd94b45;
+          const m = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.9, 0.28, MAP_CONFIG.cellSize * 0.9), new THREE.MeshBasicNodeMaterial({ color: col, transparent: true, opacity: 0.5, depthWrite: false }));
+          m.position.set(wx, 0.23, wz);
+          this.previewGroup.add(m);
+        }
+        if (splinePts && splinePts.length >= 2) {
+          const pts = splinePts.map(([px, pz]) => new THREE.Vector3(px, 0.52, pz));
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+          const lineMat = new THREE.LineBasicNodeMaterial({ color: 0xfef3c7 });
+          this.previewGroup.add(new THREE.Line(lineGeo, lineMat));
+          if (this.curveStart) {
+            const [sx, sz] = gridToWorldCenter(this.curveStart.x, this.curveStart.z);
+            const pin = new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), new THREE.MeshBasicNodeMaterial({ color: 0x22b58e }));
+            pin.position.set(sx, 1.35, sz);
+            this.previewGroup.add(pin);
+          }
+          if (this.curveControl) {
+            const [cx, cz] = gridToWorldCenter(this.curveControl.x, this.curveControl.z);
+            const pin = new THREE.Mesh(new THREE.OctahedronGeometry(0.75, 0), new THREE.MeshBasicNodeMaterial({ color: 0xf59e0b }));
+            pin.position.set(cx, 1.4, cz);
+            this.previewGroup.add(pin);
+          }
+        }
+        this.callbacks.onCellHover?.(gx, gz, cost, warning);
+        return;
+      }
+
+      if (this.roadDrawMode === 'freehand') {
+        const raw = this.freehandTrail.length > 0 ? planFreehandRoadCells(this.freehandTrail) : [{ x: gx, z: gz }];
+        const cells = classifyRoadCells(raw, this.roadSet, occupied);
+        const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
+        for (const c of cells) {
+          const [wx, wz] = gridToWorldCenter(c.x, c.z);
+          const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : (isCreative || cost <= this.treasurySnapshot) ? 0x1aa89a : 0xd94b45;
+          const m = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.92, 0.3, MAP_CONFIG.cellSize * 0.92), new THREE.MeshBasicNodeMaterial({ color: col, transparent: true, opacity: 0.56, depthWrite: false }));
+          m.position.set(wx, 0.24, wz);
+          this.previewGroup.add(m);
+        }
+        this.callbacks.onCellHover?.(gx, gz, cost);
+        return;
+      }
+
       const s = this.roadDragStart ?? { x: gx, z: gz };
       const cells = this.getRoadLinePreviewCells(s.x, s.z, gx, gz);
       const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
-      const isCreative = this.gameMode === 'creative';
       for (const c of cells) {
         const [wx, wz] = gridToWorldCenter(c.x, c.z);
         const col = c.status === 'blocked' ? 0xd94b45 : c.status === 'exists' ? 0x7b8994 : (isCreative || cost <= this.treasurySnapshot) ? 0x2e94bd : 0xd94b45;
@@ -1914,6 +2204,8 @@ export class CityRenderer {
           this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
         }
         tmpl = this.editorCustomPreviewTemplate;
+      } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
+        tmpl = buildLandscapeMesh(def.id);
       }
     }
     if (tmpl) {
@@ -2023,8 +2315,26 @@ export class CityRenderer {
         if (pt) {
           const g = worldToGrid(pt.x, pt.z);
           if (isInsideGrid(g.x, g.z)) {
-            this.roadDragStart = g;
             this.hoverCell = g;
+            if (this.roadDrawMode === 'line') {
+              this.roadDragStart = g;
+            } else if (this.roadDrawMode === 'freehand') {
+              this.freehandTrail = [g];
+            } else if (this.roadDrawMode === 'style') {
+              this.stylePaintTrail = [g];
+              this.stylePaintSeen = new Set([cellKey(g.x, g.z)]);
+            } else if (this.roadDrawMode === 'curve') {
+              if (!this.curveStart) {
+                this.curveStart = g;
+              } else if (!this.curveControl) {
+                this.curveControl = g;
+              } else {
+                const cells = planCurveRoadCells(this.curveStart, this.curveControl, g);
+                this.callbacks.onPlaceRoadCells?.(cells, this.roadStyleSelection);
+                this.curveStart = null;
+                this.curveControl = null;
+              }
+            }
             this.rebuildPreview();
           }
         }
@@ -2085,7 +2395,7 @@ export class CityRenderer {
         return;
       }
 
-      if (!this.titleOrbit && e.pointerType === 'mouse' && (!e.buttons || this.roadDragStart)) {
+      if (!this.titleOrbit && e.pointerType === 'mouse' && (!e.buttons || this.roadDragStart || this.freehandTrail.length > 0 || this.stylePaintTrail.length > 0)) {
         // Full speed at the outermost pixel, easing in across the last 18 CSS pixels.
         const edge = (v: number, size: number) =>
           Math.max(0, 1 - (size - 1 - v) / 18) - Math.max(0, 1 - v / 18);
@@ -2093,6 +2403,22 @@ export class CityRenderer {
         this.edgeZ = edge(e.clientY, window.innerHeight);
       }
       this.refreshHover();
+      if (this.leftDown && this.activeTool.kind === 'build' && this.activeTool.defId === 'road' && this.hoverCell) {
+        if (this.roadDrawMode === 'freehand' && this.freehandTrail.length > 0) {
+          const last = this.freehandTrail[this.freehandTrail.length - 1]!;
+          if (last.x !== this.hoverCell.x || last.z !== this.hoverCell.z) {
+            this.freehandTrail.push({ ...this.hoverCell });
+            this.rebuildPreview();
+          }
+        } else if (this.roadDrawMode === 'style' && this.stylePaintTrail.length > 0) {
+          const k = cellKey(this.hoverCell.x, this.hoverCell.z);
+          if (!this.stylePaintSeen.has(k)) {
+            this.stylePaintSeen.add(k);
+            this.stylePaintTrail.push({ ...this.hoverCell });
+            this.rebuildPreview();
+          }
+        }
+      }
     }, { signal: sig });
 
     window.addEventListener('pointerup', (e) => {
@@ -2120,12 +2446,31 @@ export class CityRenderer {
       }
 
       const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-      if (this.activeTool.kind === 'build' && this.activeTool.defId === 'road' && this.roadDragStart) {
-        const end = this.hoverCell ?? this.roadDragStart;
-        this.callbacks.onPlaceRoadLine?.(this.roadDragStart.x, this.roadDragStart.z, end.x, end.z);
-        this.roadDragStart = null;
-        this.rebuildPreview();
-        return;
+      if (this.activeTool.kind === 'build' && this.activeTool.defId === 'road') {
+        if (this.roadDrawMode === 'line' && this.roadDragStart) {
+          const end = this.hoverCell ?? this.roadDragStart;
+          this.callbacks.onPlaceRoadLine?.(this.roadDragStart.x, this.roadDragStart.z, end.x, end.z, this.roadStyleSelection);
+          this.roadDragStart = null;
+          this.rebuildPreview();
+          return;
+        }
+        if (this.roadDrawMode === 'freehand' && this.freehandTrail.length > 0) {
+          const cells = planFreehandRoadCells(this.freehandTrail);
+          this.callbacks.onPlaceRoadCells?.(cells, this.roadStyleSelection);
+          this.freehandTrail = [];
+          this.rebuildPreview();
+          return;
+        }
+        if (this.roadDrawMode === 'style' && this.stylePaintTrail.length > 0) {
+          this.callbacks.onSetRoadStyle?.(this.stylePaintTrail, this.roadStyleSelection);
+          this.stylePaintTrail = [];
+          this.stylePaintSeen.clear();
+          this.rebuildPreview();
+          return;
+        }
+        if (this.roadDrawMode === 'curve') {
+          return;
+        }
       }
 
       if (moved > 8 || this.titleOrbit) return;

@@ -2,6 +2,26 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-07：街区、庭院和景观
+
+**可见变化**
+- 新增 `src/world/roadStyles.ts` 纯规则与几何模块：定义 8 类路面材质（`boardwalk` 滨水栈道、`pedestrian` 商业步行街、`cobble` 古街石板、`avenue` 别墅林荫、`park_path` 公园小径、`gravel` 乡间碎石、`driveway` 庄园车道、`modern` 现代街道）与 `auto` 环境自适应推断；新增 `planCurveRoadCells`（严格 4 邻接二次贝塞尔弧线，零斜向断层）、`sampleCurveWorldPoints`、`suggestCurveControlPoint` 与 `planFreehandRoadCells` 连续手绘。
+- 升级 `CitySimulation` 与 Worker 协议：新增 `CitySimState.roadStyles`（旧档缺省无损迁移为 `{}`，不改动既有手工路）、`placeRoadCells` 与 `setRoadStyleCells`；`demolishAtCell` 与 `undo` 完整保留并恢复被拆街道的材质；`CityWalkPhysics` 放行 4 种新增景观构件的可步行穿行。
+- 升级 `src/renderer/textures.ts` 与 `src/renderer/CityRenderer.ts`：为全部 8 类路面生成程序化材质与**四分之一圆弧倒角拐角**（消除生硬 90° 方块弯角）；临河 `boardwalk` 自动生成暖木护栏与灯柱并在紧邻 `waterfront_deck` 或 `plaza_paver` 时自动留口互通；商业步行街沿人行道自动补齐街角花箱；支持直线拖拽、3 击辅助曲线（含样条弧线预览与 `F` 翻转弯向）、按住自由手绘与路面材质刷。
+- 新增 `src/renderer/LandscapeMeshBuilder.ts` 与 4 种开局即解锁、零维护费、无需接路的室外构件：`plaza_paver`（广场石板，砖石纹与商业步行街无缝衔接）、`garden_bed`（花坛长椅）、`waterfront_deck`（滨水木栈观景平台）、`courtyard_hedge`（庭院花篱拱门）。
+- 升级 `src/ui/BuildToolbar.tsx`：道路面板新增绘制模式（直线 / 辅助曲线 / 自由手绘 / 材质刷）、`锁路 (L)` 与 9 档路面材质色卡栏；景观分类扩充至 5 项。
+
+**实际验证**
+- `npm test`：11 个套件共 55 项单测通过（含新增 `tests/streetLandscape.test.ts` 5 项：曲线与自由手绘严格 4 邻接、材质自动推断与显式覆写、曲线撤销/锁路/拆后撤销恢复材质及旧档迁移、4 种庭院构件免接路计费守恒、水域与建筑阻挡校验）。
+- `npm run build`：`tsc --noEmit && vite build` 通过。
+- 后台外部 Chrome WebGPU 两套 E2E 全通过，零控制台错误、零页面异常、零失败请求：
+  - `node tests/e2e_street_landscape.mjs`：验证道路工具栏模式与材质色卡、5 项景观按钮、连续滨水商业街曲线与木栈道、观景平台、砖石广场衔接、住宅花篱庭院、推进至第 6 天（24 栋建筑、16 名真实居民、33 段自定义材质、四账户守恒误差 `$0.00`）、存读档材质完全一致。复审 `sl_01_toolbar.png`、`sl_02_aerial.png`、`sl_03_street.png`、`sl_04_courtyard.png` 后修复了 `plaza_paver` 顶层盖板遮挡砖纹、调整 `garden_bed` 基座齐平并去掉了临河木栈道与 `waterfront_deck` 之间的隔断护栏，重新实机复审通过（画面右上角实时显示 `180 FPS / 5.6 ms`）。
+  - `node tests/e2e_full_plan.mjs`：第 42 天解锁全部六级，141 人（存读档时刻 142 人）、127 人就业、30 栋建筑、幸福度 89%、健康度 96%、6 对伴侣；街道漫游、教堂退出重入与 v2 存读档一致；`2560×1440` NVIDIA WebGPU 单次采样 144 FPS（`6.9 ms`）。
+
+**剩余限制**
+- 底层路网拓扑仍基于 8m 网格（通过圆弧贴图与 4 邻接贝塞尔采样实现平滑视觉与连续寻路），暂未引入自由矢量样条路网拓扑。
+- 尚未进行连续 20～30 分钟真人手玩测试与持续帧率曲线采样；下一步将进入 `02-08 商业蓝图、混合用途与自主创业`。
+
 ## 2026-12-27　第二阶段 02-06：自由创造与生活经营
 
 **可见变化**

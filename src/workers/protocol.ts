@@ -10,6 +10,7 @@ import type {
   SimSpeed,
 } from '../simulation/types';
 import type { RoadSource } from '../world/autoRoad';
+import type { GridCell, RoadStyleId, RoadStyleSelection } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
 
 export interface WorldGeometrySnapshot {
@@ -18,6 +19,7 @@ export interface WorldGeometrySnapshot {
   connectedRoads: number[];
   roadSources: Record<number, RoadSource>;
   lockedRoads: number[];
+  roadStyles: Record<number, RoadStyleId>;
   buildings: BuildingInstance[];
 }
 
@@ -37,7 +39,9 @@ export type WorkerInboundMessage =
   | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'TOGGLE_ROAD_LOCK'; requestId: number; gx: number; gz: number }
-  | { type: 'PLACE_ROAD_LINE'; requestId: number; x0: number; z0: number; x1: number; z1: number }
+  | { type: 'PLACE_ROAD_LINE'; requestId: number; x0: number; z0: number; x1: number; z1: number; styleSelection?: RoadStyleSelection }
+  | { type: 'PLACE_ROAD_CELLS'; requestId: number; cells: GridCell[]; styleSelection?: RoadStyleSelection }
+  | { type: 'SET_ROAD_STYLE'; requestId: number; cells: GridCell[]; styleSelection: RoadStyleSelection }
   | { type: 'DEMOLISH'; requestId: number; gx: number; gz: number }
   | { type: 'UNDO'; requestId: number }
   | { type: 'REQUEST_SAVE'; slotId: string }

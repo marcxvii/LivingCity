@@ -32,6 +32,7 @@ function sendGeometryIfChanged(force = false) {
       connectedRoads: [...st.connectedRoads],
       roadSources: sim.getRoadSourcesSnapshot(),
       lockedRoads: sim.getLockedRoadsSnapshot(),
+      roadStyles: sim.getRoadStylesSnapshot(),
       buildings: structuredClone(st.buildings),
     },
   });
@@ -181,10 +182,25 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       break;
     }
     case 'PLACE_ROAD_LINE': {
-      const result = sim.placeRoadLine(msg.x0, msg.z0, msg.x1, msg.z1);
+      const result = sim.placeRoadLine(msg.x0, msg.z0, msg.x1, msg.z1, msg.styleSelection);
       sendGeometryIfChanged();
       sendHud();
       sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'PLACE_ROAD_CELLS': {
+      const result = sim.placeRoadCells(msg.cells, msg.styleSelection);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_ROAD_STYLE': {
+      const result = sim.setRoadStyleCells(msg.cells, msg.styleSelection);
+      sendGeometryIfChanged();
+      sendHud();
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }
