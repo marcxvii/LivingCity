@@ -30,7 +30,7 @@ import {
 import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import { isEditableResidentialDef } from '../simulation/cityEngine';
-import type { SimSpeed } from '../simulation/types';
+import type { PropertyMode, SimSpeed } from '../simulation/types';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
 import { useGameStore, type ActiveTool } from './useGameStore';
 
@@ -168,6 +168,24 @@ class GameController {
       openHouseEditor: (buildingId: number) => this.openHouseEditor(buildingId),
       saveHouseDesign: (buildingId: number, design: HouseDesign, yawDeg?: number) =>
         this.saveHouseDesign(buildingId, design, yawDeg),
+      acquireProperty: (buildingId: number) => this.acquireProperty(buildingId),
+      setPropertyMode: (
+        buildingId: number,
+        mode: PropertyMode,
+        opts?: { askingRentDaily?: number; askingSalePrice?: number },
+      ) => this.setPropertyMode(buildingId, mode, opts),
+      updatePropertyPrice: (
+        buildingId: number,
+        opts: { askingRentDaily?: number; askingSalePrice?: number },
+      ) => this.updatePropertyPrice(buildingId, opts),
+      openPropertyModal: (tab: 'compare' | 'ledger' = 'compare', compareIds?: [number | null, number | null]) => {
+        const s = useGameStore.getState();
+        if (compareIds) {
+          s.setCompareIds(compareIds);
+          this.post({ type: 'SET_COMPARE_IDS', idA: compareIds[0], idB: compareIds[1] });
+        }
+        s.setShowPropertyModal(true, tab);
+      },
       setHouseEditorCamera: (mode: HouseEditorCameraMode) => this.setHouseEditorCamera(mode),
       closeHouseEditor: () => this.closeHouseEditor(),
       startMoveBuilding: (buildingId: number) => this.startMoveBuilding(buildingId),
@@ -197,6 +215,9 @@ class GameController {
       if (state.lightingMode !== prev.lightingMode) this.renderer?.setLightingMode(state.lightingMode);
       if (state.followResidentId !== prev.followResidentId) {
         this.renderer?.setSelection(this.selectedBuildingId, state.followResidentId);
+      }
+      if (state.compareIds !== prev.compareIds) {
+        this.post({ type: 'SET_COMPARE_IDS', idA: state.compareIds[0], idB: state.compareIds[1] });
       }
       if (state.audioEnabled !== prev.audioEnabled) this.audio.setEnabled(state.audioEnabled);
       if (state.audioVolume !== prev.audioVolume) this.audio.setVolume(state.audioVolume);
@@ -252,6 +273,7 @@ class GameController {
       store.setShowPolicies(false);
       store.setShowDirectory(false);
       store.setShowBlueprints(false);
+      store.setShowPropertyModal(false);
       store.setShowSettings(false);
       store.setShowSaves(false);
       this.selectBuilding(null);
@@ -719,6 +741,44 @@ class GameController {
     this.pendingCommands.set(reqId, { kind: 'design' });
     this.post({ type: 'UPDATE_HOUSE_DESIGN', requestId: reqId, buildingId, design, yawDeg });
     this.closeHouseEditor();
+  }
+
+  acquireProperty(buildingId: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'ACQUIRE_PROPERTY', requestId: reqId, buildingId });
+  }
+
+  setPropertyMode(
+    buildingId: number,
+    mode: PropertyMode,
+    opts?: { askingRentDaily?: number; askingSalePrice?: number },
+  ): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({
+      type: 'SET_PROPERTY_MODE',
+      requestId: reqId,
+      buildingId,
+      mode,
+      askingRentDaily: opts?.askingRentDaily,
+      askingSalePrice: opts?.askingSalePrice,
+    });
+  }
+
+  updatePropertyPrice(
+    buildingId: number,
+    opts: { askingRentDaily?: number; askingSalePrice?: number },
+  ): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({
+      type: 'UPDATE_PROPERTY_PRICE',
+      requestId: reqId,
+      buildingId,
+      askingRentDaily: opts.askingRentDaily,
+      askingSalePrice: opts.askingSalePrice,
+    });
   }
 
   closeHouseEditor(): void {

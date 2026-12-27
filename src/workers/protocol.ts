@@ -5,6 +5,7 @@ import type {
   CitySimState,
   CommandResult,
   HudSnapshot,
+  PropertyMode,
   SimSpeed,
 } from '../simulation/types';
 import type { RoadSource } from '../world/autoRoad';
@@ -26,9 +27,13 @@ export type WorkerInboundMessage =
   | { type: 'SET_CITY_NAME'; name: string }
   | { type: 'SET_POLICY'; requestId: number; policyId: PolicyId; enabled: boolean }
   | { type: 'SELECT'; buildingId: number | null; residentId: number | null }
+  | { type: 'SET_COMPARE_IDS'; idA: number | null; idB: number | null }
   | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean; customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string }
   | { type: 'MOVE_BUILDING'; requestId: number; buildingId: number; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean }
   | { type: 'UPDATE_HOUSE_DESIGN'; requestId: number; buildingId: number; design: HouseDesign; yawDeg?: number }
+  | { type: 'ACQUIRE_PROPERTY'; requestId: number; buildingId: number }
+  | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
+  | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'TOGGLE_ROAD_LOCK'; requestId: number; gx: number; gz: number }
   | { type: 'PLACE_ROAD_LINE'; requestId: number; x0: number; z0: number; x1: number; z1: number }
   | { type: 'DEMOLISH'; requestId: number; gx: number; gz: number }

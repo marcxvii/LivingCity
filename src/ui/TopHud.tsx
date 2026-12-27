@@ -5,6 +5,7 @@ import {
   FastForward,
   FolderOpen,
   Footprints,
+  Home,
   Landmark,
   Pause,
   Play,
@@ -47,6 +48,7 @@ export function TopHud() {
   const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
   const setShowSettings = useGameStore((s) => s.setShowSettings);
   const setShowSaves = useGameStore((s) => s.setShowSaves);
+  const setShowPropertyModal = useGameStore((s) => s.setShowPropertyModal);
 
   if (!hud) return null;
 
@@ -183,7 +185,29 @@ export function TopHud() {
             )}
           </div>
 
-          <div className="lc-panel flex items-center gap-2.5 rounded-2xl px-3 py-1.5">
+          <button
+            type="button"
+            onClick={() => setShowPropertyModal(true, 'ledger')}
+            title="打开个人账户、公共财政与房产对比账本"
+            className="lc-btn lc-panel flex items-center gap-2 rounded-2xl px-2.5 py-1.5 hover:border-[var(--lc-accent)]"
+          >
+            <Home size={15} className="text-[var(--lc-accent)]" />
+            <div className="text-right leading-tight">
+              <div className="tabular-nums text-[14px] font-bold text-[var(--lc-accent)]">
+                ${Math.floor(hud.playerCash).toLocaleString()}
+              </div>
+              <div className="text-[11px] font-medium text-[var(--lc-ink-muted)]">
+                个人账户
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowPropertyModal(true, 'ledger')}
+            title="公共财政与四账户守恒账本"
+            className="lc-btn lc-panel flex items-center gap-2.5 rounded-2xl px-3 py-1.5 hover:border-[var(--lc-accent)]"
+          >
             <Wallet size={16} className="text-[var(--lc-amber)]" />
             <div className="text-right leading-tight">
               <div className="tabular-nums text-[15px] font-bold text-[var(--lc-ink)]">
@@ -193,7 +217,7 @@ export function TopHud() {
                 {netPos ? '+' : ''}${Math.round(hud.estimatedDailyNet)} / 日
               </div>
             </div>
-          </div>
+          </button>
 
           <div className="lc-panel flex items-center gap-0.5 rounded-2xl p-1" role="group" aria-label="模拟速度">
             {speeds.map((sp) => (

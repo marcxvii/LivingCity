@@ -291,8 +291,11 @@ export const CATEGORY_META: Array<{ id: BuildingCategory | 'demolish'; label: st
 
 export const ECONOMY_CONFIG = {
   startingTreasury: 3800,
+  startingPlayerCash: 1200,
   incomeTaxRate: 0.16,
   salesTaxRate: 0.12,
+  propertyTransferTaxRate: 0.05,
+  rentalTaxRate: 0.1,
   dailyPropertyTaxPerResident: 4,
   startingResidentWealthMin: 160,
   startingResidentWealthMax: 320,

@@ -45,6 +45,13 @@ import { createCompactHouseDesign, createDefaultCustomHouseDesign } from '../hou
 import { computeBlueprintPlacementCost } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
+import {
+  classifyResidentHousehold,
+  evaluateHouseForProfile,
+  evaluatePropertyValuation,
+  getDefaultPropertyState,
+  getRepresentativeArchetypes,
+} from './realEstate';
 import type {
   BuildingInstance,
   CityDiagnostic,
@@ -55,8 +62,15 @@ import type {
   OnboardingStep,
   PlaceBuildingOptions,
   PlacementValidation,
+  PropertyCompareEntry,
+  PropertyMode,
+  PropertyState,
+  PropertyTransaction,
+  PropertyValuation,
+  PropertyViewingReport,
   Resident,
   ResidentActivity,
+  ResidentialSummary,
   SimSpeed,
   UndoAction,
 } from './types';
@@ -170,6 +184,10 @@ export class CitySimulation {
       arrivalCooldownHours: 0,
       speed: 1,
       treasury: ECONOMY_CONFIG.startingTreasury,
+      playerCash: ECONOMY_CONFIG.startingPlayerCash,
+      startingPlayerCash: ECONOMY_CONFIG.startingPlayerCash,
+      playerHomeBuildingId: null,
+      propertyTransactions: [],
       roads: starterRoads,
       connectedRoads: [...starterRoads],
       roadSources: starterSources,
@@ -194,6 +212,8 @@ export class CitySimulation {
         incomeTax: 0,
         salesTax: 0,
         propertyTax: 0,
+        rentalTax: 0,
+        transferTax: 0,
       },
       today: {
         incomeTax: 0,
@@ -230,6 +250,16 @@ export class CitySimulation {
     cloned.activePolicies = cloned.activePolicies ?? [];
     cloned.arrivalCooldownHours = cloned.arrivalCooldownHours ?? 0;
     cloned.nextFamilyId = cloned.nextFamilyId ?? (cloned.residents.length + 1);
+    if (cloned.playerCash === undefined) {
+      cloned.playerCash = ECONOMY_CONFIG.startingPlayerCash;
+      cloned.startingPlayerCash = ECONOMY_CONFIG.startingPlayerCash;
+    } else if (cloned.startingPlayerCash === undefined) {
+      cloned.startingPlayerCash = ECONOMY_CONFIG.startingPlayerCash;
+    }
+    cloned.playerHomeBuildingId = cloned.playerHomeBuildingId ?? null;
+    cloned.propertyTransactions = Array.isArray(cloned.propertyTransactions) ? cloned.propertyTransactions : [];
+    cloned.totals.rentalTax = cloned.totals.rentalTax ?? 0;
+    cloned.totals.transferTax = cloned.totals.transferTax ?? 0;
     // Preserve legacy saves: any road without explicit provenance defaults to 'manual' (protected).
     const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
     const normalizedSources: Record<number, RoadSource> = {};
@@ -1171,6 +1201,9 @@ export class CitySimulation {
     if (b.businessFund > 0) {
       this.state.totals.startupCapital = round2(this.state.totals.startupCapital - b.businessFund);
     }
+    if (this.state.playerHomeBuildingId === b.id) {
+      this.state.playerHomeBuildingId = null;
+    }
     const refund = round2(def.cost * 0.5);
     this.state.treasury = round2(this.state.treasury + refund);
     this.state.totals.construction = round2(this.state.totals.construction - refund);
@@ -1343,11 +1376,15 @@ export class CitySimulation {
     return [x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5, z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5];
   }
 
-  private findFreeHome(excludeId = -1): BuildingInstance | null {
+  private findFreeHome(excludeId = -1, allowPublicOnly = false): BuildingInstance | null {
     const candidates = this.state.buildings.filter((b) => {
       if (b.id === excludeId) return false;
       const cap = getEffectiveHousingCap(b);
-      return cap > 0 && b.roadConnected && b.residentIds.length < cap;
+      if (cap <= 0 || !b.roadConnected || b.residentIds.length >= cap) return false;
+      const mode = b.property?.mode ?? 'public';
+      if (mode === 'self_use' || mode === 'sale') return false;
+      if (allowPublicOnly && mode !== 'public') return false;
+      return true;
     });
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => {
@@ -1629,6 +1666,9 @@ export class CitySimulation {
     if (prevHour < ECONOMY_CONFIG.payrollHour && this.state.hour >= ECONOMY_CONFIG.payrollHour) {
       this.runDailyPayroll();
     }
+    if ((prevHour < 10 && this.state.hour >= 10) || (prevHour < 16 && this.state.hour >= 16)) {
+      this.tickPropertyMarket();
+    }
 
     if (this.state.hour >= ECONOMY_CONFIG.dayHours) {
       this.state.hour -= ECONOMY_CONFIG.dayHours;
@@ -1650,10 +1690,27 @@ export class CitySimulation {
       return;
     }
 
-    const freeHome = this.findFreeHome();
+    const freeHome = this.findFreeHome(-1, true);
     if (!freeHome) {
-      this.arrivalCooldownHours = 1.5;
-      this.state.arrivalCooldownHours = 1.5;
+      // Check if there is a vacant rent listing that an arriving resident can genuinely afford
+      const rentHome = this.findAffordableRentalForArrival();
+      if (!rentHome) {
+        this.arrivalCooldownHours = 1.5;
+        this.state.arrivalCooldownHours = 1.5;
+        return;
+      }
+      const openJobsR = this.getOpenJobSlotCount();
+      const newbie = this.spawnResident(rentHome.building);
+      const rp = this.ensurePropertyState(rentHome.building);
+      rp.tenantResidentId = newbie.id;
+      rp.tenantFamilyId = newbie.familyId;
+      rp.leaseRentDaily = rp.askingRentDaily;
+      rp.unpaidRentDays = 0;
+      rp.lastDecisionNote = `新住户「${newbie.name}」认可租金 $${rp.askingRentDaily}/日（可承受 $${Math.round(rentHome.budget)}/日），已签约入住`;
+      this.pushResidentEvent(newbie, `以 $${rp.askingRentDaily}/日 承租「${BUILDING_DEFS[rentHome.building.defId].name}」`, 'move');
+      this.arrivalCooldownHours =
+        openJobsR > 0 ? randRange(this.state.rng, 1.4, 2.5) : randRange(this.state.rng, 3.0, 5.0);
+      this.state.arrivalCooldownHours = this.arrivalCooldownHours;
       return;
     }
 
@@ -2176,6 +2233,8 @@ export class CitySimulation {
       if (b.id === curHome.id || !b.roadConnected) return false;
       const cap = getEffectiveHousingCap(b);
       if (cap <= 0 || b.residentIds.length >= cap) return false;
+      const mode = b.property?.mode ?? 'public';
+      if (mode !== 'public') return false;
       return getEffectiveComfort(b) + this.computeEnvironmentBonus(b) >= curScore + 10;
     });
     if (!better) return;
@@ -2344,6 +2403,9 @@ export class CitySimulation {
   }
 
   private runEndOfDaySettlement(): void {
+    // 0. Collect daily rent strictly from OCCUPIED rental properties. Vacant listings earn $0.
+    this.settleDailyRents();
+
     // 1. Property tax deducted strictly from residents who can afford it
     for (const r of this.state.residents) {
       if (r.lifeStage === 'child') continue;
@@ -2570,18 +2632,525 @@ export class CitySimulation {
     ];
   }
 
+  private getOwnerLabel(prop: PropertyState): string {
+    if (prop.ownerKind === 'player') return '玩家个人';
+    if (prop.ownerKind === 'resident' && prop.ownerResidentId !== undefined) {
+      return this.getResidentById(prop.ownerResidentId)?.name ?? '居民业主';
+    }
+    return '市政府';
+  }
+
+  private pushPropertyTx(tx: Omit<PropertyTransaction, 'id' | 'day' | 'hour'>): void {
+    if (!this.state.propertyTransactions) this.state.propertyTransactions = [];
+    this.state.propertyTransactions.unshift({
+      id: this.state.nextEventId++,
+      day: this.state.day,
+      hour: round2(this.state.hour),
+      ...tx,
+    });
+    if (this.state.propertyTransactions.length > 80) {
+      this.state.propertyTransactions.length = 80;
+    }
+  }
+
+  getValuationContext() {
+    const housingCapacity = this.state.buildings.reduce(
+      (s, b) => s + (b.roadConnected ? getEffectiveHousingCap(b) : 0),
+      0,
+    );
+    return {
+      buildings: this.state.buildings,
+      day: this.state.day,
+      totalPopulation: this.state.residents.length,
+      totalHousingCapacity: housingCapacity,
+    };
+  }
+
+  getPropertyValuation(buildingId: number): PropertyValuation | null {
+    const b = this.getBuildingById(buildingId);
+    if (!b || BUILDING_DEFS[b.defId].housingCapacity <= 0) return null;
+    return evaluatePropertyValuation(b, this.getValuationContext());
+  }
+
+  private ensurePropertyState(b: BuildingInstance): PropertyState {
+    if (!b.property) {
+      const val = evaluatePropertyValuation(b, this.getValuationContext());
+      b.property = getDefaultPropertyState(b, val);
+    }
+    return b.property;
+  }
+
+  getPropertyViewings(buildingId: number): PropertyViewingReport[] {
+    const b = this.getBuildingById(buildingId);
+    if (!b || BUILDING_DEFS[b.defId].housingCapacity <= 0) return [];
+    const val = evaluatePropertyValuation(b, this.getValuationContext());
+    const checkMode = b.property?.mode === 'sale' ? 'sale' : 'rent';
+    return getRepresentativeArchetypes().map((profile) =>
+      evaluateHouseForProfile(b, val, profile, this.state.buildings, { checkMode }),
+    );
+  }
+
+  compareBuildings(idA: number, idB: number): {
+    a: { building: BuildingInstance; valuation: PropertyValuation; viewings: PropertyViewingReport[] } | null;
+    b: { building: BuildingInstance; valuation: PropertyValuation; viewings: PropertyViewingReport[] } | null;
+  } {
+    const ctx = this.getValuationContext();
+    const buildEntry = (id: number) => {
+      const b = this.getBuildingById(id);
+      if (!b || BUILDING_DEFS[b.defId].housingCapacity <= 0) return null;
+      const valuation = evaluatePropertyValuation(b, ctx);
+      const checkMode = b.property?.mode === 'sale' ? 'sale' : 'rent';
+      const viewings = getRepresentativeArchetypes().map((profile) =>
+        evaluateHouseForProfile(b, valuation, profile, this.state.buildings, { checkMode }),
+      );
+      return { building: b, valuation, viewings };
+    };
+    return { a: buildEntry(idA), b: buildEntry(idB) };
+  }
+
+  /** Purchase a city-owned residential deed using the player's personal account (playerCash -> treasury). */
+  acquirePropertyForPlayer(buildingId: number): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
+    if (BUILDING_DEFS[b.defId].housingCapacity <= 0) {
+      return { ok: false, code: 'not_residential', message: '目前仅支持住宅类房产产权变更' };
+    }
+    const val = evaluatePropertyValuation(b, this.getValuationContext());
+    const prop = this.ensurePropertyState(b);
+    if (prop.ownerKind === 'player') {
+      return { ok: false, code: 'already_owned', message: '该房产已在你的个人名下' };
+    }
+    if (prop.ownerKind === 'resident') {
+      return { ok: false, code: 'private_owned', message: '该房产已被居民购入，不能强行回收' };
+    }
+    const price = val.buildCost;
+    const cash = this.state.playerCash ?? 0;
+    if (cash < price) {
+      return {
+        ok: false,
+        code: 'insufficient_personal_cash',
+        message: `个人账户余额不足（购入产权需 $${price}，当前个人余额 $${Math.floor(cash)}）`,
+      };
+    }
+    this.state.playerCash = round2(cash - price);
+    this.state.treasury = round2(this.state.treasury + price);
+    prop.ownerKind = 'player';
+    delete prop.ownerResidentId;
+    prop.lastSalePrice = price;
+    prop.lastSoldDay = this.state.day;
+    this.pushPropertyTx({
+      buildingId: b.id,
+      buildingName: BUILDING_DEFS[b.defId].name,
+      kind: 'acquire',
+      buyerLabel: '玩家个人',
+      sellerLabel: '市政府',
+      grossAmount: price,
+      taxAmount: 0,
+      netAmount: price,
+      note: '按建设造价从市政府购入个人产权',
+    });
+    this.pushCityEvent(`玩家个人以 $${price} 购入「${BUILDING_DEFS[b.defId].name}」产权（资金转入公共财政）`, 'good');
+    this.geometryVersion++;
+    return { ok: true, code: 'acquired', message: `已购入「${BUILDING_DEFS[b.defId].name}」产权（个人 -$${price} → 公共财政）`, cost: price };
+  }
+
+  /** Set residential mode: public, self_use, rent, or sale. */
+  setPropertyMode(
+    buildingId: number,
+    mode: PropertyMode,
+    opts?: { askingRentDaily?: number; askingSalePrice?: number },
+  ): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
+    if (BUILDING_DEFS[b.defId].housingCapacity <= 0) {
+      return { ok: false, code: 'not_residential', message: '仅住宅支持设置自住、出租或出售' };
+    }
+    const val = evaluatePropertyValuation(b, this.getValuationContext());
+    const prop = this.ensurePropertyState(b);
+    if (prop.ownerKind === 'resident' && mode !== prop.mode) {
+      return { ok: false, code: 'private_owned', message: '该房产已出售给居民业主，受私人产权保护' };
+    }
+
+    if (mode === 'self_use') {
+      if (b.residentIds.length > 0 && prop.mode !== 'self_use') {
+        return { ok: false, code: 'occupied', message: '房屋当前有住户入住，请先等待搬离或改选其他空房设为自住' };
+      }
+      if (prop.ownerKind !== 'player') {
+        const acq = this.acquirePropertyForPlayer(buildingId);
+        if (!acq.ok) return acq;
+      }
+      if (this.state.playerHomeBuildingId != null && this.state.playerHomeBuildingId !== b.id) {
+        const oldHome = this.getBuildingById(this.state.playerHomeBuildingId);
+        if (oldHome?.property && oldHome.property.mode === 'self_use') {
+          oldHome.property.mode = 'public';
+        }
+      }
+      prop.mode = 'self_use';
+      delete prop.leaseRentDaily;
+      delete prop.tenantResidentId;
+      delete prop.tenantFamilyId;
+      prop.lastDecisionNote = '已设为玩家私人自住住宅（不对外招租，不产生租金收入）';
+      this.state.playerHomeBuildingId = b.id;
+      this.geometryVersion++;
+      return { ok: true, code: 'mode_self_use', message: `已将「${BUILDING_DEFS[b.defId].name}」设为个人自住` };
+    }
+
+    if (this.state.playerHomeBuildingId === b.id) {
+      this.state.playerHomeBuildingId = null;
+    }
+
+    prop.mode = mode;
+    prop.listedDay = this.state.day;
+    if (mode === 'rent') {
+      prop.askingRentDaily = Math.max(1, Math.round(opts?.askingRentDaily ?? prop.askingRentDaily ?? val.suggestedDailyRent));
+      prop.lastDecisionNote = b.residentIds.length > 0
+        ? `已在住，当前租金挂牌 $${prop.askingRentDaily}/日`
+        : `挂牌待租中（$${prop.askingRentDaily}/日），空置期间无租金收入`;
+      if (b.residentIds.length > 0 && prop.leaseRentDaily === undefined) {
+        prop.leaseRentDaily = prop.askingRentDaily;
+        prop.tenantResidentId = b.residentIds[0];
+      }
+      this.geometryVersion++;
+      return { ok: true, code: 'mode_rent', message: `已挂牌出租（$${prop.askingRentDaily}/日，空置无收益）` };
+    }
+    if (mode === 'sale') {
+      prop.askingSalePrice = Math.max(50, Math.round(opts?.askingSalePrice ?? prop.askingSalePrice ?? val.estimatedValue));
+      prop.lastDecisionNote = `挂牌出售中（$${prop.askingSalePrice}），成交前无收入`;
+      this.geometryVersion++;
+      return { ok: true, code: 'mode_sale', message: `已挂牌出售（$${prop.askingSalePrice}，未成交无收益）` };
+    }
+
+    // public
+    delete prop.leaseRentDaily;
+    delete prop.tenantResidentId;
+    delete prop.tenantFamilyId;
+    prop.lastDecisionNote = '已恢复公有开放入住';
+    this.geometryVersion++;
+    return { ok: true, code: 'mode_public', message: `已将「${BUILDING_DEFS[b.defId].name}」恢复开放入住` };
+  }
+
+  updatePropertyPrice(
+    buildingId: number,
+    opts: { askingRentDaily?: number; askingSalePrice?: number },
+  ): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
+    const prop = this.ensurePropertyState(b);
+    if (opts.askingRentDaily !== undefined && Number.isFinite(opts.askingRentDaily)) {
+      prop.askingRentDaily = Math.max(1, Math.min(500, Math.round(opts.askingRentDaily)));
+      if (prop.mode === 'rent' && b.residentIds.length === 0) {
+        prop.lastDecisionNote = `挂牌待租中（$${prop.askingRentDaily}/日），空置期间无租金收入`;
+      }
+    }
+    if (opts.askingSalePrice !== undefined && Number.isFinite(opts.askingSalePrice)) {
+      prop.askingSalePrice = Math.max(50, Math.min(50000, Math.round(opts.askingSalePrice)));
+      if (prop.mode === 'sale') {
+        prop.lastDecisionNote = `挂牌出售中（$${prop.askingSalePrice}），成交前无收入`;
+      }
+    }
+    return {
+      ok: true,
+      code: 'price_updated',
+      message: prop.mode === 'sale'
+        ? `挂牌售价已调整为 $${prop.askingSalePrice}`
+        : `挂牌日租已调整为 $${prop.askingRentDaily}/日`,
+    };
+  }
+
+  private findAffordableRentalForArrival(): { building: BuildingInstance; budget: number } | null {
+    const rentHomes = this.state.buildings.filter((b) => {
+      const cap = getEffectiveHousingCap(b);
+      return cap > 0 && b.roadConnected && b.residentIds.length < cap && b.property?.mode === 'rent';
+    });
+    if (rentHomes.length === 0) return null;
+    // Realistic newcomer budget range derived from starting wage & savings (never rigged to always accept!)
+    const avgJobWage = this.state.buildings.some((b) => b.defId === 'work_office' || b.defId === 'work_tech') ? 38 : 28;
+    const newcomerNetIncome = avgJobWage * (1 - ECONOMY_CONFIG.incomeTaxRate);
+    const newcomerBudget = round2(newcomerNetIncome * 0.48 + ECONOMY_CONFIG.startingResidentWealthMax * 0.015);
+    const ctx = this.getValuationContext();
+
+    for (const h of rentHomes) {
+      const prop = this.ensurePropertyState(h);
+      const val = evaluatePropertyValuation(h, ctx);
+      if (prop.askingRentDaily <= newcomerBudget && val.bedCapacity >= 1) {
+        return { building: h, budget: newcomerBudget };
+      }
+      prop.lastDecisionNote = `新住户看房后放弃：租金 $${prop.askingRentDaily}/日 高于预算 $${Math.round(newcomerBudget)}/日`;
+    }
+    return null;
+  }
+
+  private tickPropertyMarket(): void {
+    const ctx = this.getValuationContext();
+    const saleHomes = this.state.buildings.filter(
+      (b) => BUILDING_DEFS[b.defId].housingCapacity > 0 && b.roadConnected && b.property?.mode === 'sale' && b.property.ownerKind !== 'resident',
+    );
+    const rentHomes = this.state.buildings.filter(
+      (b) => BUILDING_DEFS[b.defId].housingCapacity > 0 && b.roadConnected && b.property?.mode === 'rent' && b.residentIds.length === 0,
+    );
+
+    // 1. Evaluate FOR SALE homes against real households (one house per evaluation pass)
+    for (const house of saleHomes) {
+      const prop = this.ensurePropertyState(house);
+      const val = evaluatePropertyValuation(house, ctx);
+      let bestBuyer: { r: Resident; score: number; budget: number; reasons: string[]; spouse?: Resident } | null = null;
+      let bestRejection = '暂无合适买家';
+      let highestBudgetSeen = -1;
+
+      for (const r of this.state.residents) {
+        if (r.lifeStage === 'child') continue;
+        // Skip already homeowners
+        const curHome = this.getBuildingById(r.homeBuildingId);
+        if (curHome?.property?.ownerKind === 'resident' && curHome.property.ownerResidentId === r.id) continue;
+        const spouse = r.spouseId !== null ? this.getResidentById(r.spouseId) : undefined;
+        if (spouse && spouse.id < r.id) continue; // evaluate couple once
+
+        const profile = classifyResidentHousehold(r, this.state.residents, this.state.buildings);
+        const report = evaluateHouseForProfile(house, val, profile, this.state.buildings, {
+          askingSalePrice: prop.askingSalePrice,
+          checkMode: 'sale',
+        });
+
+        if (report.eligibleSale) {
+          if (!bestBuyer || report.score > bestBuyer.score) {
+            bestBuyer = {
+              r,
+              spouse: spouse ?? undefined,
+              score: report.score,
+              budget: profile.purchaseBudget,
+              reasons: report.reasons,
+            };
+          }
+        } else if (profile.purchaseBudget > highestBudgetSeen) {
+          highestBudgetSeen = profile.purchaseBudget;
+          bestRejection = `${r.name}（${profile.label}）放弃：${report.blockers[0] ?? '条件不匹配'}`;
+        }
+      }
+
+      if (bestBuyer) {
+        const price = prop.askingSalePrice;
+        const buyer = bestBuyer.r;
+        const spouse = bestBuyer.spouse;
+        const totalAvailable = buyer.wealth + (spouse?.wealth ?? 0);
+        if (totalAvailable < price) continue;
+
+        // Exact cash transfer from buyer (+ spouse if joint) to seller, with 5% transfer tax to city treasury
+        const tax = round2(price * ECONOMY_CONFIG.propertyTransferTaxRate);
+        const netToSeller = round2(price - tax);
+        let buyerPaid = Math.min(buyer.wealth, price);
+        buyer.wealth = round2(buyer.wealth - buyerPaid);
+        const remain = round2(price - buyerPaid);
+        if (remain > 0 && spouse) {
+          spouse.wealth = round2(spouse.wealth - remain);
+        }
+
+        const sellerLabel = this.getOwnerLabel(prop);
+        if (prop.ownerKind === 'player') {
+          this.state.playerCash = round2((this.state.playerCash ?? 0) + netToSeller);
+          this.state.treasury = round2(this.state.treasury + tax);
+        } else {
+          // City is seller: net + tax both end up in treasury (= full price)
+          this.state.treasury = round2(this.state.treasury + price);
+        }
+        this.state.totals.transferTax = round2((this.state.totals.transferTax ?? 0) + tax);
+
+        // Move household into purchased home
+        const moveMember = (m: Resident) => {
+          const oldH = this.getBuildingById(m.homeBuildingId);
+          if (oldH && oldH.id !== house.id) {
+            oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
+          }
+          if (!house.residentIds.includes(m.id) && house.residentIds.length < getEffectiveHousingCap(house)) {
+            house.residentIds.push(m.id);
+          }
+          m.homeBuildingId = house.id;
+        };
+        moveMember(buyer);
+        if (spouse) moveMember(spouse);
+        for (const cid of buyer.childrenIds) {
+          const ch = this.getResidentById(cid);
+          if (ch) moveMember(ch);
+        }
+
+        prop.ownerKind = 'resident';
+        prop.ownerResidentId = buyer.id;
+        prop.lastSalePrice = price;
+        prop.lastSoldDay = this.state.day;
+        prop.mode = 'public'; // now owner-occupied private home
+        prop.lastDecisionNote = `${buyer.name} 以 $${price} 购入（估值 $${val.estimatedValue}，${bestBuyer.reasons[0] ?? '条件契合'}）`;
+
+        this.pushPropertyTx({
+          buildingId: house.id,
+          buildingName: BUILDING_DEFS[house.defId].name,
+          kind: 'sale',
+          buyerLabel: buyer.name,
+          sellerLabel,
+          grossAmount: price,
+          taxAmount: tax,
+          netAmount: netToSeller,
+          note: `交易过户税 $${tax}（5%）`,
+        });
+        this.pushResidentEvent(buyer, `以 $${price} 购入「${BUILDING_DEFS[house.defId].name}」成为业主`, 'move');
+        this.pushCityEvent(`房产成交！「${buyer.name}」以 $${price} 从${sellerLabel}购入「${BUILDING_DEFS[house.defId].name}」`, 'good');
+        this.geometryVersion++;
+      } else {
+        prop.lastDecisionNote = bestRejection;
+      }
+    }
+
+    // 2. Evaluate vacant FOR RENT homes against existing residents seeking a better fit
+    for (const house of rentHomes) {
+      const prop = this.ensurePropertyState(house);
+      const val = evaluatePropertyValuation(house, ctx);
+      let bestTenant: { r: Resident; score: number; reasons: string[]; spouse?: Resident } | null = null;
+      let bestRejection = '暂无合适租客';
+      let bestAttemptScore = -1;
+
+      for (const r of this.state.residents) {
+        if (r.lifeStage === 'child') continue;
+        const curHome = this.getBuildingById(r.homeBuildingId);
+        if (!curHome || curHome.id === house.id) continue;
+        if (curHome.property?.ownerKind === 'resident' && curHome.property.ownerResidentId === r.id) continue;
+        const spouse = r.spouseId !== null ? this.getResidentById(r.spouseId) : undefined;
+        if (spouse && spouse.id < r.id) continue;
+
+        const curVal = evaluatePropertyValuation(curHome, ctx);
+        const profile = classifyResidentHousehold(r, this.state.residents, this.state.buildings);
+        const report = evaluateHouseForProfile(house, val, profile, this.state.buildings, {
+          askingRentDaily: prop.askingRentDaily,
+          checkMode: 'rent',
+        });
+        const curReport = evaluateHouseForProfile(curHome, curVal, profile, this.state.buildings, {
+          askingRentDaily: curHome.property?.leaseRentDaily ?? curVal.suggestedDailyRent,
+          checkMode: 'rent',
+        });
+
+        if (report.eligibleRent && report.score >= curReport.score + 6) {
+          if (!bestTenant || report.score > bestTenant.score) {
+            bestTenant = { r, spouse: spouse ?? undefined, score: report.score, reasons: report.reasons };
+          }
+        } else if (report.score > bestAttemptScore && report.blockers.length > 0) {
+          bestAttemptScore = report.score;
+          bestRejection = `${r.name}（${profile.label}）看房后放弃：${report.blockers[0]}`;
+        }
+      }
+
+      if (bestTenant) {
+        const tenant = bestTenant.r;
+        const spouse = bestTenant.spouse;
+        const moveMember = (m: Resident) => {
+          const oldH = this.getBuildingById(m.homeBuildingId);
+          if (oldH) oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
+          if (!house.residentIds.includes(m.id) && house.residentIds.length < getEffectiveHousingCap(house)) {
+            house.residentIds.push(m.id);
+          }
+          m.homeBuildingId = house.id;
+        };
+        moveMember(tenant);
+        if (spouse) moveMember(spouse);
+        for (const cid of tenant.childrenIds) {
+          const ch = this.getResidentById(cid);
+          if (ch) moveMember(ch);
+        }
+        prop.tenantResidentId = tenant.id;
+        prop.tenantFamilyId = tenant.familyId;
+        prop.leaseRentDaily = prop.askingRentDaily;
+        prop.unpaidRentDays = 0;
+        prop.lastDecisionNote = `${tenant.name} 已签约入住（$${prop.askingRentDaily}/日，${bestTenant.reasons[0] ?? '匹配度更高'}）`;
+        this.pushResidentEvent(tenant, `以 $${prop.askingRentDaily}/日 迁入「${BUILDING_DEFS[house.defId].name}」`, 'move');
+        this.geometryVersion++;
+      } else {
+        prop.lastDecisionNote = bestRejection;
+      }
+    }
+  }
+
+  private settleDailyRents(): void {
+    for (const b of this.state.buildings) {
+      const prop = b.property;
+      if (!prop || prop.mode !== 'rent') continue;
+      // Vacant rental properties strictly earn $0!
+      if (b.residentIds.length === 0) {
+        prop.tenantResidentId = undefined;
+        prop.leaseRentDaily = undefined;
+        continue;
+      }
+      const rent = prop.leaseRentDaily ?? prop.askingRentDaily;
+      if (rent <= 0) continue;
+      const payer =
+        (prop.tenantResidentId !== undefined ? this.getResidentById(prop.tenantResidentId) : null) ??
+        this.getResidentById(b.residentIds[0]!);
+      if (!payer) continue;
+
+      if (payer.wealth >= rent) {
+        payer.wealth = round2(payer.wealth - rent);
+        const tax = prop.ownerKind === 'city' ? 0 : round2(rent * ECONOMY_CONFIG.rentalTaxRate);
+        const net = round2(rent - tax);
+        if (prop.ownerKind === 'player') {
+          this.state.playerCash = round2((this.state.playerCash ?? 0) + net);
+          this.state.treasury = round2(this.state.treasury + tax);
+        } else if (prop.ownerKind === 'resident' && prop.ownerResidentId !== undefined) {
+          const owner = this.getResidentById(prop.ownerResidentId);
+          if (owner) {
+            owner.wealth = round2(owner.wealth + net);
+            this.state.treasury = round2(this.state.treasury + tax);
+          } else {
+            this.state.treasury = round2(this.state.treasury + rent);
+          }
+        } else {
+          this.state.treasury = round2(this.state.treasury + rent);
+        }
+        this.state.totals.rentalTax = round2((this.state.totals.rentalTax ?? 0) + tax);
+        prop.totalRentCollected = round2(prop.totalRentCollected + rent);
+        prop.unpaidRentDays = 0;
+        this.pushPropertyTx({
+          buildingId: b.id,
+          buildingName: BUILDING_DEFS[b.defId].name,
+          kind: 'rent',
+          buyerLabel: payer.name,
+          sellerLabel: this.getOwnerLabel(prop),
+          grossAmount: rent,
+          taxAmount: tax,
+          netAmount: net,
+          note: tax > 0 ? `含租赁所得税 $${tax}（10%）` : '市属公租直接入库',
+        });
+      } else {
+        prop.unpaidRentDays = (prop.unpaidRentDays ?? 0) + 1;
+        prop.lastDecisionNote = `租客「${payer.name}」资金不足，已欠租 ${prop.unpaidRentDays} 天（当日实收 $0）`;
+        if (prop.unpaidRentDays >= 2) {
+          const alt = this.findFreeHome(b.id, true);
+          if (alt) {
+            b.residentIds = b.residentIds.filter((id) => id !== payer.id);
+            alt.residentIds.push(payer.id);
+            payer.homeBuildingId = alt.id;
+            prop.tenantResidentId = b.residentIds[0];
+            prop.unpaidRentDays = 0;
+            this.pushResidentEvent(payer, `因无法负担租金搬出「${BUILDING_DEFS[b.defId].name}」`, 'warn');
+          }
+        }
+      }
+    }
+  }
+
   checkMoneyConservation(): { left: number; right: number; diff: number } {
     const sumWealth = this.state.residents.reduce((s, r) => s + r.wealth, 0);
     const sumBiz = this.state.buildings.reduce((s, b) => s + b.businessFund, 0);
-    const left = round2(this.state.treasury + sumWealth + sumBiz);
+    const playerCash = this.state.playerCash ?? 0;
+    const startingPlayerCash = this.state.startingPlayerCash ?? 0;
+    const left = round2(this.state.treasury + playerCash + sumWealth + sumBiz);
     const t = this.state.totals;
     const inflow = t.residentArrivals + t.exports + t.tourism + t.milestoneGrants + t.startupCapital;
     const outflow = t.construction + t.upkeep + t.imports + t.residentDepartures;
-    const right = round2(ECONOMY_CONFIG.startingTreasury + inflow - outflow);
+    const right = round2(ECONOMY_CONFIG.startingTreasury + startingPlayerCash + inflow - outflow);
     return { left, right, diff: round2(Math.abs(left - right)) };
   }
 
-  buildHudSnapshot(selectedBuildingId: number | null, selectedResidentId: number | null): HudSnapshot {
+  buildHudSnapshot(
+    selectedBuildingId: number | null,
+    selectedResidentId: number | null,
+    compareIdA: number | null = null,
+    compareIdB: number | null = null,
+  ): HudSnapshot {
     const stats = this.getMilestoneStats();
     const housingCapacity = this.state.buildings.reduce(
       (s, b) => s + (b.roadConnected ? getEffectiveHousingCap(b) : 0),
@@ -2664,12 +3233,124 @@ export class CitySimulation {
           }))
       : [];
 
+    const ctx = this.getValuationContext();
+    const audit = this.checkMoneyConservation();
+    const totalResidentWealth = round2(this.state.residents.reduce((s, r) => s + r.wealth, 0));
+    const totalBusinessFund = round2(this.state.buildings.reduce((s, b) => s + b.businessFund, 0));
+    const propertyPortfolio = {
+      playerOwned: 0,
+      selfUse: 0,
+      rentedOccupied: 0,
+      rentedVacant: 0,
+      forSale: 0,
+      soldPrivate: 0,
+      totalRentCollected: 0,
+    };
+    const residentialSummaries: ResidentialSummary[] = [];
+    for (const b of this.state.buildings) {
+      if (BUILDING_DEFS[b.defId].housingCapacity <= 0) continue;
+      const val = evaluatePropertyValuation(b, ctx);
+      const p = b.property;
+      const mode: PropertyMode = p?.mode ?? 'public';
+      const ownerKind = p?.ownerKind ?? 'city';
+      if (ownerKind === 'player') propertyPortfolio.playerOwned++;
+      if (ownerKind === 'resident') propertyPortfolio.soldPrivate++;
+      if (mode === 'self_use') propertyPortfolio.selfUse++;
+      if (mode === 'rent') {
+        if (b.residentIds.length > 0) propertyPortfolio.rentedOccupied++;
+        else propertyPortfolio.rentedVacant++;
+      }
+      if (mode === 'sale') propertyPortfolio.forSale++;
+      propertyPortfolio.totalRentCollected = round2(
+        propertyPortfolio.totalRentCollected + (p?.totalRentCollected ?? 0),
+      );
+      residentialSummaries.push({
+        id: b.id,
+        label: `${BUILDING_DEFS[b.defId].name} #${b.id}${b.sourceBlueprintName ? ` (${b.sourceBlueprintName})` : ''}`,
+        defId: b.defId,
+        sourceBlueprintName: b.sourceBlueprintName,
+        gx: b.gx,
+        gz: b.gz,
+        mode,
+        ownerKind,
+        occupancy: b.residentIds.length,
+        capacity: getEffectiveHousingCap(b),
+        buildCost: val.buildCost,
+        estimatedValue: val.estimatedValue,
+        suggestedDailyRent: val.suggestedDailyRent,
+        askingRentDaily: p?.askingRentDaily ?? val.suggestedDailyRent,
+        askingSalePrice: p?.askingSalePrice ?? val.estimatedValue,
+        lastSalePrice: p?.lastSalePrice,
+        totalRentCollected: p?.totalRentCollected ?? 0,
+        leaseRentDaily: p?.leaseRentDaily,
+      });
+    }
+    const selectedBuildingValuation =
+      selB && BUILDING_DEFS[selB.defId].housingCapacity > 0
+        ? evaluatePropertyValuation(selB, ctx)
+        : null;
+    const selectedBuildingViewings =
+      selB && selectedBuildingValuation
+        ? getRepresentativeArchetypes().map((profile) =>
+            evaluateHouseForProfile(selB, selectedBuildingValuation, profile, this.state.buildings, {
+              checkMode: selB.property?.mode === 'sale' ? 'sale' : 'rent',
+            }),
+          )
+        : [];
+    const selectedBuildingOwnerName =
+      selB && BUILDING_DEFS[selB.defId].housingCapacity > 0
+        ? selB.property
+          ? this.getOwnerLabel(selB.property)
+          : '市政府'
+        : null;
+    const makeCompareEntry = (id: number | null): PropertyCompareEntry | null => {
+      if (id === null) return null;
+      const b = this.getBuildingById(id);
+      if (!b || BUILDING_DEFS[b.defId].housingCapacity <= 0) return null;
+      const val = evaluatePropertyValuation(b, ctx);
+      const checkMode = b.property?.mode === 'sale' ? 'sale' : 'rent';
+      const viewings = getRepresentativeArchetypes().map((profile) =>
+        evaluateHouseForProfile(b, val, profile, this.state.buildings, { checkMode }),
+      );
+      return {
+        id: b.id,
+        label: `${BUILDING_DEFS[b.defId].name} #${b.id}${b.sourceBlueprintName ? ` (${b.sourceBlueprintName})` : ''}`,
+        defId: b.defId,
+        sourceBlueprintName: b.sourceBlueprintName,
+        gx: b.gx,
+        gz: b.gz,
+        mode: b.property?.mode ?? 'public',
+        ownerName: b.property ? this.getOwnerLabel(b.property) : '市政府',
+        occupancy: b.residentIds.length,
+        capacity: getEffectiveHousingCap(b),
+        askingRentDaily: b.property?.askingRentDaily ?? val.suggestedDailyRent,
+        askingSalePrice: b.property?.askingSalePrice ?? val.estimatedValue,
+        lastSalePrice: b.property?.lastSalePrice,
+        totalRentCollected: b.property?.totalRentCollected ?? 0,
+        lastDecisionNote: b.property?.lastDecisionNote,
+        valuation: val,
+        viewings,
+      };
+    };
+    const comparePair =
+      compareIdA !== null || compareIdB !== null
+        ? { a: makeCompareEntry(compareIdA), b: makeCompareEntry(compareIdB) }
+        : undefined;
+
     return {
       cityName: this.state.cityName,
       day: this.state.day,
       hour: this.currentHour,
       speed: this.state.speed,
       treasury: round2(this.state.treasury),
+      playerCash: round2(this.state.playerCash ?? 0),
+      playerHomeBuildingId: this.state.playerHomeBuildingId ?? null,
+      conservationDiff: audit.diff,
+      totalResidentWealth,
+      totalBusinessFund,
+      propertyPortfolio,
+      propertyTransactions: (this.state.propertyTransactions ?? []).slice(0, 40),
+      residentialSummaries,
       estimatedDailyNet,
       lastFullDayNet: lastHist?.netTreasury ?? 0,
       population: stats.population,
@@ -2719,6 +3400,10 @@ export class CitySimulation {
       })),
       cathedralVisitors,
       selectedBuilding: selB ? structuredClone(selB) : null,
+      selectedBuildingValuation,
+      selectedBuildingViewings,
+      selectedBuildingOwnerName,
+      comparePair,
       selectedResident: selR ? structuredClone(selR) : null,
       selectedResidentHomeName: selR
         ? BUILDING_DEFS[this.getBuildingById(selR.homeBuildingId)?.defId ?? 'house_detached'].name

@@ -15,6 +15,102 @@ export type SimSpeed = 0 | 1 | 2 | 4 | 20;
 
 export type BusinessStatus = 'active' | 'no_road' | 'no_staff' | 'struggling' | 'suspended' | 'n_a';
 
+export type PropertyMode = 'public' | 'self_use' | 'rent' | 'sale';
+export type PropertyOwnerKind = 'city' | 'player' | 'resident';
+export type HouseholdArchetypeId = 'graduate' | 'family_with_kids' | 'senior' | 'artist' | 'worker';
+
+export interface PropertyState {
+  ownerKind: PropertyOwnerKind;
+  ownerResidentId?: number;
+  mode: PropertyMode;
+  askingRentDaily: number;
+  askingSalePrice: number;
+  lastSalePrice?: number;
+  totalRentCollected: number;
+  leaseRentDaily?: number;
+  tenantFamilyId?: number;
+  tenantResidentId?: number;
+  unpaidRentDays?: number;
+  listedDay?: number;
+  lastSoldDay?: number;
+  lastDecisionNote?: string;
+}
+
+export interface PropertyTransaction {
+  id: number;
+  day: number;
+  hour: number;
+  buildingId: number;
+  buildingName: string;
+  kind: 'sale' | 'rent' | 'acquire' | 'tax' | 'refund';
+  buyerLabel: string;
+  sellerLabel: string;
+  grossAmount: number;
+  taxAmount: number;
+  netAmount: number;
+  note: string;
+}
+
+export interface PropertyValuation {
+  buildingId: number;
+  buildCost: number;
+  landValue: number;
+  riverViewBonus: number;
+  structureValue: number;
+  decorValue: number;
+  locationBonus: number;
+  schoolBonus: number;
+  healthBonus: number;
+  quietBonus: number;
+  commerceBonus: number;
+  ageAdjustment: number;
+  supplyDemandAdjustment: number;
+  estimatedValue: number;
+  suggestedDailyRent: number;
+  areaM2: number;
+  bedroomCount: number;
+  bedCapacity: number;
+  windowCount: number;
+  comfortScore: number;
+  breakdown: Array<{ key: string; label: string; value: number }>;
+}
+
+export interface PropertyViewingReport {
+  archetype: HouseholdArchetypeId;
+  label: string;
+  householdSize: number;
+  requiredBeds: number;
+  dailyRentBudget: number;
+  purchaseBudget: number;
+  eligibleRent: boolean;
+  eligibleSale: boolean;
+  score: number;
+  reasons: string[];
+  blockers: string[];
+  residentName?: string;
+}
+
+export interface ResidentialSummary {
+  id: number;
+  label: string;
+  defId: BuildingDefId;
+  sourceBlueprintName?: string;
+  gx: number;
+  gz: number;
+  mode: PropertyMode;
+  ownerKind: PropertyOwnerKind;
+  occupancy: number;
+  capacity: number;
+  buildCost: number;
+  estimatedValue: number;
+  suggestedDailyRent: number;
+  askingRentDaily: number;
+  askingSalePrice: number;
+  lastSalePrice?: number;
+  totalRentCollected: number;
+  leaseRentDaily?: number;
+}
+
 export type ResidentActivity =
   | 'home_rest'
   | 'commuting_work'
@@ -38,6 +134,8 @@ export interface BuildingInstance {
   /** Pure provenance metadata when placed from the personal blueprint library. */
   sourceBlueprintId?: string;
   sourceBlueprintName?: string;
+  /** Optional real estate ownership & market listing state (`02-04`). */
+  property?: PropertyState;
   level: 1 | 2 | 3; // autonomous residential upgrade tier!
   upgradeProgress: number; // 0..100
   roadConnected: boolean;
@@ -142,6 +240,8 @@ export interface FinancialTotals {
   incomeTax: number;
   salesTax: number;
   propertyTax: number;
+  rentalTax?: number;
+  transferTax?: number;
 }
 
 export interface DailyLedgerSnapshot {
@@ -197,6 +297,11 @@ export interface CitySimState {
   arrivalCooldownHours?: number;
   speed: SimSpeed;
   treasury: number;
+  /** Player personal cash account, strictly separate from public city treasury (`02-04`). */
+  playerCash?: number;
+  startingPlayerCash?: number;
+  playerHomeBuildingId?: number | null;
+  propertyTransactions?: PropertyTransaction[];
   roads: number[];
   connectedRoads: number[];
   /** Per-cell road provenance; missing entries default to 'manual' to protect legacy saves. */
@@ -242,12 +347,48 @@ export interface ResidentListItem {
   spouseId: number | null;
 }
 
+export interface PropertyCompareEntry {
+  id: number;
+  label: string;
+  defId: BuildingDefId;
+  sourceBlueprintName?: string;
+  gx: number;
+  gz: number;
+  mode: PropertyMode;
+  ownerName: string;
+  occupancy: number;
+  capacity: number;
+  askingRentDaily: number;
+  askingSalePrice: number;
+  lastSalePrice?: number;
+  totalRentCollected: number;
+  lastDecisionNote?: string;
+  valuation: PropertyValuation;
+  viewings: PropertyViewingReport[];
+}
+
 export interface HudSnapshot {
   cityName: string;
   day: number;
   hour: number;
   speed: SimSpeed;
   treasury: number;
+  playerCash: number;
+  playerHomeBuildingId: number | null;
+  conservationDiff: number;
+  totalResidentWealth: number;
+  totalBusinessFund: number;
+  propertyPortfolio: {
+    playerOwned: number;
+    selfUse: number;
+    rentedOccupied: number;
+    rentedVacant: number;
+    forSale: number;
+    soldPrivate: number;
+    totalRentCollected: number;
+  };
+  propertyTransactions: PropertyTransaction[];
+  residentialSummaries: ResidentialSummary[];
   estimatedDailyNet: number;
   lastFullDayNet: number;
   population: number;
@@ -276,6 +417,10 @@ export interface HudSnapshot {
   residentList: ResidentListItem[];
   cathedralVisitors: Array<{ id: number; name: string; outfitColor: number; activity: 'visiting' | 'praying' }>;
   selectedBuilding: BuildingInstance | null;
+  selectedBuildingValuation: PropertyValuation | null;
+  selectedBuildingViewings: PropertyViewingReport[];
+  selectedBuildingOwnerName: string | null;
+  comparePair?: { a: PropertyCompareEntry | null; b: PropertyCompareEntry | null };
   selectedResident: Resident | null;
   selectedResidentHomeName: string | null;
   selectedResidentJobName: string | null;

@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { BookMarked, Briefcase, Check, Eye, Heart, HeartHandshake, Home, Landmark, Move, PencilRuler, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowLeftRight, BookMarked, Briefcase, Check, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Tag, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import { getEffectiveHousingCap, isEditableResidentialDef } from '../simulation/cityEngine';
+import { PROPERTY_MODE_LABELS } from '../simulation/realEstate';
 import type { BusinessStatus, ResidentActivity } from '../simulation/types';
 
 const ACTIVITY_LABELS: Record<ResidentActivity, string> = {
@@ -46,8 +47,20 @@ function NeedBar({ label, value }: { label: string; value: number }) {
 export function InspectorDrawer() {
   const hud = useGameStore((s) => s.hud);
   const followId = useGameStore((s) => s.followResidentId);
+  const activeCategory = useGameStore((s) => s.activeCategory);
+  const addCompareBuilding = useGameStore((s) => s.addCompareBuilding);
   const [bpOpen, setBpOpen] = useState(false);
   const [bpName, setBpName] = useState('');
+  const [rentInput, setRentInput] = useState('');
+  const [saleInput, setSaleInput] = useState('');
+
+  const selB = hud?.selectedBuilding;
+  const selVal = hud?.selectedBuildingValuation;
+  useEffect(() => {
+    if (!selB || !selVal) return;
+    setRentInput(String(selB.property?.askingRentDaily ?? selVal.suggestedDailyRent));
+    setSaleInput(String(selB.property?.askingSalePrice ?? selVal.estimatedValue));
+  }, [selB?.id, selB?.property?.askingRentDaily, selB?.property?.askingSalePrice, selVal?.suggestedDailyRent, selVal?.estimatedValue]);
 
   if (!hud) return null;
   const b = hud.selectedBuilding;
@@ -55,7 +68,11 @@ export function InspectorDrawer() {
   if (!b && !r) return null;
 
   return (
-    <aside className="lc-panel lc-scroll fixed right-3 top-[102px] bottom-[104px] z-20 w-[316px] overflow-y-auto rounded-2xl p-4">
+    <aside
+      className={`lc-panel lc-scroll fixed right-3 top-[102px] z-20 w-[316px] overflow-y-auto rounded-2xl p-4 transition-[bottom] duration-150 ${
+        activeCategory ? 'bottom-[292px]' : 'bottom-[104px]'
+      }`}
+    >
       {b && (() => {
         const def = BUILDING_DEFS[b.defId];
         const status = BIZ_STATUS[b.businessStatus];
@@ -214,6 +231,191 @@ export function InspectorDrawer() {
               )}
               <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">每日维护费</span><span className="tabular-nums">${def.dailyUpkeep}</span></div>
             </div>
+
+            {def.housingCapacity > 0 && hud.selectedBuildingValuation && (() => {
+              const val = hud.selectedBuildingValuation;
+              const prop = b.property;
+              const mode = prop?.mode ?? 'public';
+              const isPrivateResident = prop?.ownerKind === 'resident';
+              const isPlayerOwner = prop?.ownerKind === 'player';
+              return (
+                <div className="mt-3.5 space-y-2 border-t border-[var(--lc-border)] pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[14px] font-bold">
+                      <KeyRound size={14} className="text-[var(--lc-accent)]" />
+                      房产与经营
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => addCompareBuilding(b.id)}
+                      className="lc-btn flex items-center gap-1 rounded-lg bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--lc-ink)] hover:bg-[var(--lc-accent-soft)] hover:text-[var(--lc-accent)]"
+                    >
+                      <ArrowLeftRight size={12} />
+                      加入对比
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl bg-[var(--lc-surface-soft)] p-2.5 text-[12px] space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">产权归属</span>
+                      <span className="font-semibold">
+                        {hud.selectedBuildingOwnerName ?? '市政府'} · {PROPERTY_MODE_LABELS[mode]}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">造价 / 市场估值</span>
+                      <span className="tabular-nums font-semibold">${val.buildCost} / ${val.estimatedValue}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">建议日租 / 累计已收</span>
+                      <span className="tabular-nums font-semibold">${val.suggestedDailyRent}/日 · ${Math.round(prop?.totalRentCollected ?? 0)}</span>
+                    </div>
+                    {prop?.lastSalePrice !== undefined && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--lc-ink-muted)]">实际成交价</span>
+                        <span className="tabular-nums font-bold text-[var(--lc-accent)]">${prop.lastSalePrice}</span>
+                      </div>
+                    )}
+                    {mode === 'rent' && b.residentIds.length === 0 && (
+                      <div className="font-semibold text-[#8a5210]">当前空置待租（无租金收益）</div>
+                    )}
+                    {mode === 'sale' && (
+                      <div className="font-semibold text-[#8a5210]">挂牌待售中（成交前无收益）</div>
+                    )}
+                  </div>
+
+                  {!isPrivateResident && (
+                    <div className="space-y-1.5">
+                      {!isPlayerOwner && (
+                        <button
+                          type="button"
+                          onClick={() => gameController.acquireProperty(b.id)}
+                          className="lc-btn flex w-full items-center justify-center gap-1 rounded-xl border border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] py-1.5 text-[12px] font-bold text-[var(--lc-accent)] hover:bg-[var(--lc-accent)] hover:text-white"
+                        >
+                          <Tag size={13} />
+                          私人购入产权（个人 -${val.buildCost} → 市政）
+                        </button>
+                      )}
+                      <div className="grid grid-cols-4 gap-1">
+                        {([
+                          ['public', '开放'],
+                          ['self_use', '自住'],
+                          ['rent', '出租'],
+                          ['sale', '出售'],
+                        ] as const).map(([m, label]) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() =>
+                              gameController.setPropertyMode(b.id, m, {
+                                askingRentDaily: Number(rentInput) || val.suggestedDailyRent,
+                                askingSalePrice: Number(saleInput) || val.estimatedValue,
+                              })
+                            }
+                            className={`lc-btn rounded-lg py-1 text-[12px] font-semibold ${
+                              mode === m
+                                ? 'bg-[var(--lc-accent)] text-white'
+                                : 'border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink)] hover:border-[var(--lc-accent)]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {mode === 'rent' && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12px] text-[var(--lc-ink-muted)] shrink-0">日租</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={rentInput}
+                            onChange={(e) => setRentInput(e.target.value)}
+                            className="w-20 rounded-lg border border-[var(--lc-border)] bg-white px-2 py-1 text-[12px] tabular-nums outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => gameController.updatePropertyPrice(b.id, { askingRentDaily: Number(rentInput) || val.suggestedDailyRent })}
+                            className="lc-btn rounded-lg bg-[var(--lc-accent)] px-2.5 py-1 text-[12px] font-semibold text-white"
+                          >
+                            改价
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRentInput(String(val.suggestedDailyRent));
+                              gameController.updatePropertyPrice(b.id, { askingRentDaily: val.suggestedDailyRent });
+                            }}
+                            className="lc-btn rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1 text-[12px] text-[var(--lc-ink-muted)]"
+                          >
+                            建议价
+                          </button>
+                        </div>
+                      )}
+
+                      {mode === 'sale' && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12px] text-[var(--lc-ink-muted)] shrink-0">售价</span>
+                          <input
+                            type="number"
+                            min={50}
+                            max={50000}
+                            value={saleInput}
+                            onChange={(e) => setSaleInput(e.target.value)}
+                            className="w-24 rounded-lg border border-[var(--lc-border)] bg-white px-2 py-1 text-[12px] tabular-nums outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => gameController.updatePropertyPrice(b.id, { askingSalePrice: Number(saleInput) || val.estimatedValue })}
+                            className="lc-btn rounded-lg bg-[var(--lc-accent)] px-2.5 py-1 text-[12px] font-semibold text-white"
+                          >
+                            改价
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSaleInput(String(val.estimatedValue));
+                              gameController.updatePropertyPrice(b.id, { askingSalePrice: val.estimatedValue });
+                            }}
+                            className="lc-btn rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1 text-[12px] text-[var(--lc-ink-muted)]"
+                          >
+                            估值价
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {prop?.lastDecisionNote && (
+                    <div className="rounded-lg border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] px-2.5 py-1.5 text-[12px] leading-snug text-[var(--lc-ink-muted)]">
+                      最新看房：{prop.lastDecisionNote}
+                    </div>
+                  )}
+
+                  {hud.selectedBuildingViewings.length > 0 && (
+                    <div className="grid grid-cols-2 gap-1">
+                      {hud.selectedBuildingViewings.map((v) => {
+                        const ok = mode === 'sale' ? v.eligibleSale : v.eligibleRent;
+                        return (
+                          <div
+                            key={v.archetype}
+                            title={ok ? v.reasons.join('；') : v.blockers.join('；')}
+                            className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                              ok
+                                ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                                : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+                            }`}
+                          >
+                            {v.label.split('（')[0]} · {ok ? `${v.score}分` : '不符合'}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {hud.selectedBuildingPeople.length > 0 && (
               <div className="mt-3.5 border-t border-[var(--lc-border)] pt-3">

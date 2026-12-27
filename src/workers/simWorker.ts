@@ -5,6 +5,8 @@ import type { WorkerInboundMessage, WorkerOutboundMessage } from './protocol';
 let sim = CitySimulation.createNew();
 let selectedBuildingId: number | null = null;
 let selectedResidentId: number | null = null;
+let compareIdA: number | null = null;
+let compareIdB: number | null = null;
 let lastGeoVersion = -1;
 let lastTickMs = performance.now();
 let hudAccumMs = 0;
@@ -38,7 +40,7 @@ function sendGeometryIfChanged(force = false) {
 function sendHud() {
   post({
     type: 'HUD_SNAPSHOT',
-    hud: sim.buildHudSnapshot(selectedBuildingId, selectedResidentId),
+    hud: sim.buildHudSnapshot(selectedBuildingId, selectedResidentId, compareIdA, compareIdB),
   });
 }
 
@@ -101,6 +103,11 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       selectedResidentId = msg.residentId;
       sendHud();
       break;
+    case 'SET_COMPARE_IDS':
+      compareIdA = msg.idA;
+      compareIdB = msg.idB;
+      sendHud();
+      break;
     case 'PLACE_BUILDING': {
       const result = sim.placeBuilding(msg.defId, msg.gx, msg.gz, msg.rotation, {
         autoRoad: msg.autoRoad,
@@ -128,6 +135,33 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       sendGeometryIfChanged();
       sendHud();
       sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'ACQUIRE_PROPERTY': {
+      const result = sim.acquirePropertyForPlayer(msg.buildingId);
+      sendGeometryIfChanged();
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_PROPERTY_MODE': {
+      const result = sim.setPropertyMode(msg.buildingId, msg.mode, {
+        askingRentDaily: msg.askingRentDaily,
+        askingSalePrice: msg.askingSalePrice,
+      });
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'UPDATE_PROPERTY_PRICE': {
+      const result = sim.updatePropertyPrice(msg.buildingId, {
+        askingRentDaily: msg.askingRentDaily,
+        askingSalePrice: msg.askingSalePrice,
+      });
+      sendHud();
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }

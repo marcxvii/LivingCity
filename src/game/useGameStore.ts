@@ -75,6 +75,9 @@ interface GameUiState {
   showDirectory: boolean;
   showBlueprints: boolean;
   blueprints: HouseBlueprint[];
+  showPropertyModal: boolean;
+  propertyModalTab: 'compare' | 'ledger';
+  compareIds: [number | null, number | null];
   showSettings: boolean;
   showSaves: boolean;
   showPerfHud: boolean;
@@ -106,6 +109,10 @@ interface GameUiState {
   setShowDirectory: (v: boolean) => void;
   setShowBlueprints: (v: boolean) => void;
   setBlueprints: (list: HouseBlueprint[]) => void;
+  setShowPropertyModal: (v: boolean, tab?: 'compare' | 'ledger') => void;
+  setPropertyModalTab: (tab: 'compare' | 'ledger') => void;
+  setCompareIds: (ids: [number | null, number | null]) => void;
+  addCompareBuilding: (id: number) => void;
   setShowSettings: (v: boolean) => void;
   setShowSaves: (v: boolean) => void;
   setShowPerfHud: (v: boolean) => void;
@@ -141,6 +148,9 @@ export const useGameStore = create<GameUiState>((set) => ({
   showDirectory: false,
   showBlueprints: false,
   blueprints: [],
+  showPropertyModal: false,
+  propertyModalTab: 'compare',
+  compareIds: [null, null],
   showSettings: false,
   showSaves: false,
   showPerfHud: true,
@@ -212,6 +222,20 @@ export const useGameStore = create<GameUiState>((set) => ({
   setShowDirectory: (showDirectory) => set({ showDirectory }),
   setShowBlueprints: (showBlueprints) => set({ showBlueprints }),
   setBlueprints: (blueprints) => set({ blueprints }),
+  setShowPropertyModal: (showPropertyModal, tab) =>
+    set((s) => ({ showPropertyModal, propertyModalTab: tab ?? s.propertyModalTab })),
+  setPropertyModalTab: (propertyModalTab) => set({ propertyModalTab }),
+  setCompareIds: (compareIds) => set({ compareIds }),
+  addCompareBuilding: (id) =>
+    set((s) => {
+      const [a, b] = s.compareIds;
+      if (a === id || b === id) {
+        return { showPropertyModal: true, propertyModalTab: 'compare' };
+      }
+      if (a === null) return { compareIds: [id, b], showPropertyModal: true, propertyModalTab: 'compare' };
+      if (b === null) return { compareIds: [a, id], showPropertyModal: true, propertyModalTab: 'compare' };
+      return { compareIds: [b, id], showPropertyModal: true, propertyModalTab: 'compare' };
+    }),
   setShowSettings: (showSettings) => set({ showSettings }),
   setShowSaves: (showSaves) => set({ showSaves }),
   setShowPerfHud: (showPerfHud) => set({ showPerfHud }),
