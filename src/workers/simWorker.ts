@@ -28,6 +28,8 @@ function sendGeometryIfChanged(force = false) {
       version: v,
       roads: [...st.roads],
       connectedRoads: [...st.connectedRoads],
+      roadSources: sim.getRoadSourcesSnapshot(),
+      lockedRoads: sim.getLockedRoadsSnapshot(),
       buildings: structuredClone(st.buildings),
     },
   });
@@ -100,10 +102,27 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       sendHud();
       break;
     case 'PLACE_BUILDING': {
-      const result = sim.placeBuilding(msg.defId, msg.gx, msg.gz, msg.rotation);
+      const result = sim.placeBuilding(msg.defId, msg.gx, msg.gz, msg.rotation, {
+        autoRoad: msg.autoRoad,
+      });
       sendGeometryIfChanged();
       sendHud();
       sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'MOVE_BUILDING': {
+      const result = sim.moveBuilding(msg.buildingId, msg.gx, msg.gz, msg.rotation, msg.autoRoad ?? true);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'TOGGLE_ROAD_LOCK': {
+      const result = sim.toggleRoadLock(msg.gx, msg.gz);
+      sendGeometryIfChanged();
+      sendHud();
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }

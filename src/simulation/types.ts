@@ -7,6 +7,7 @@ import type {
   RelationshipType,
 } from '../content/residents';
 import type { MilestoneRequirement } from '../content/milestones';
+import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
 import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
@@ -190,6 +191,10 @@ export interface CitySimState {
   treasury: number;
   roads: number[];
   connectedRoads: number[];
+  /** Per-cell road provenance; missing entries default to 'manual' to protect legacy saves. */
+  roadSources?: Record<number, RoadSource>;
+  /** Road cell keys explicitly locked by the player (never auto-pruned). */
+  lockedRoads?: number[];
   buildings: BuildingInstance[];
   residents: Resident[];
   activePolicies: PolicyId[];
@@ -278,6 +283,11 @@ export interface CommandResult {
   cost?: number;
   placedIds?: number[];
   warning?: string;
+  autoRoad?: AutoRoadPlan;
+}
+
+export interface PlaceBuildingOptions {
+  autoRoad?: boolean;
 }
 
 export interface PlacementValidation {
@@ -286,10 +296,36 @@ export interface PlacementValidation {
   warning?: string;
   cost: number;
   roadConnected: boolean;
+  autoRoad?: AutoRoadPlan;
 }
 
 export type UndoAction =
-  | { kind: 'remove_building'; buildingId: number; refund: number }
+  | {
+      kind: 'remove_building';
+      buildingId: number;
+      refund: number;
+      addedAutoRoads?: number[];
+      removedAutoRoads?: Array<{ key: number; source: RoadSource }>;
+    }
   | { kind: 'remove_roads'; roadKeys: number[]; refund: number }
-  | { kind: 'restore_building'; building: BuildingInstance; costPaid: number }
-  | { kind: 'restore_roads'; roadKeys: number[]; costPaid: number };
+  | {
+      kind: 'restore_building';
+      building: BuildingInstance;
+      costPaid: number;
+    }
+  | {
+      kind: 'restore_roads';
+      roadKeys: number[];
+      costPaid: number;
+      sources?: Array<{ key: number; source: RoadSource }>;
+    }
+  | {
+      kind: 'move_building';
+      buildingId: number;
+      prevGx: number;
+      prevGz: number;
+      prevRotation: number;
+      addedAutoRoads: number[];
+      removedAutoRoads: Array<{ key: number; source: RoadSource }>;
+      prevResidentCoords: Array<{ id: number; x: number; z: number }>;
+    };

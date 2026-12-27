@@ -121,13 +121,13 @@ export function TopHud() {
             <div className="lc-panel-sm flex items-center gap-2.5 rounded-full px-3.5 py-1">
               <span className="h-2 w-2 rounded-full bg-[var(--lc-accent)] shrink-0" />
               <span className="text-[13px] font-semibold text-[var(--lc-ink)]">下一步：{nextStep.title}</span>
-              {nextStep.id === 'road' && (
+              {nextStep.id === 'home' && (
                 <button
                   type="button"
                   onClick={() => gameController.focusStarterRoad()}
                   className="lc-btn rounded-full bg-[var(--lc-accent-soft)] px-2 py-0.5 text-[13px] font-semibold text-[var(--lc-accent)]"
                 >
-                  定位道路
+                  定位起点
                 </button>
               )}
               <button

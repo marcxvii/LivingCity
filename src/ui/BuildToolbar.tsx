@@ -4,6 +4,7 @@ import {
   Home,
   Landmark,
   Lock,
+  Move,
   RotateCw,
   Route,
   Store,
@@ -31,9 +32,11 @@ const CAT_ICONS: Record<BuildingCategory | 'demolish', React.ReactNode> = {
 export function BuildToolbar() {
   const activeCategory = useGameStore((s) => s.activeCategory);
   const tool = useGameStore((s) => s.tool);
+  const autoRoadEnabled = useGameStore((s) => s.autoRoadEnabled);
   const hud = useGameStore((s) => s.hud);
   const setActiveCategory = useGameStore((s) => s.setActiveCategory);
   const setTool = useGameStore((s) => s.setTool);
+  const setAutoRoadEnabled = useGameStore((s) => s.setAutoRoadEnabled);
   const rotateBuildTool = useGameStore((s) => s.rotateBuildTool);
   const [hover, setHover] = useState<HoverHint>({ gx: null, gz: null });
 
@@ -51,26 +54,90 @@ export function BuildToolbar() {
     <div className="pointer-events-none fixed inset-x-0 bottom-3.5 z-20 flex flex-col items-center gap-2 px-4">
       {/* Live placement tooltip / price feedback */}
       {tool.kind !== 'select' && (
-        <div className="lc-panel-sm pointer-events-auto flex items-center gap-3 rounded-full px-4 py-1 text-[13px]">
+        <div className="lc-panel-sm pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-full px-4 py-1 text-[13px]">
           {tool.kind === 'demolish' ? (
-            <span className="font-semibold text-[var(--lc-danger)]">拆除模式 · 点击建筑或街道拆除（返还 50%）</span>
-          ) : tool.defId === 'road' ? (
-            <span className="font-medium text-[var(--lc-ink)]">
-              拖拽铺设街道
-              {hover.cost !== undefined && hover.cost > 0 ? (
-                <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">预计 ${hover.cost}</span>
-              ) : null}
+            <span className="font-semibold text-[var(--lc-danger)]">拆除模式 · 点击建筑或街道拆除（手工路返还 50%，自动路无退款）</span>
+          ) : tool.kind === 'lock_road' ? (
+            <span className="font-semibold text-[#8a5210]">
+              锁路模式 · 点击道路格锁定或解锁（自动改路会保留锁定路）
             </span>
+          ) : tool.kind === 'move' ? (
+            <>
+              <span className="flex items-center gap-1 font-semibold text-[var(--lc-ink)]">
+                <Move size={13} />
+                移动建筑（免费改路）· {tool.rotation * 90}° (R)
+              </span>
+              {hover.autoAdded !== undefined && hover.autoAdded > 0 && (
+                <span className="tabular-nums font-semibold text-[var(--lc-accent)]">新增 +{hover.autoAdded}</span>
+              )}
+              {hover.autoRemoved !== undefined && hover.autoRemoved > 0 && (
+                <span className="tabular-nums font-semibold text-[var(--lc-danger)]">清理 -{hover.autoRemoved}</span>
+              )}
+              {hover.autoKept !== undefined && hover.autoKept > 0 && (
+                <span className="tabular-nums font-medium text-[#2c6e8c]">保留 {hover.autoKept}</span>
+              )}
+              {hover.warning ? (
+                <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
+              ) : (
+                <span className="text-[var(--lc-ink-muted)]">左键确认，右键或 Esc 取消</span>
+              )}
+              <button
+                type="button"
+                onClick={() => rotateBuildTool()}
+                className="lc-btn flex items-center gap-1 rounded-full bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[13px] font-semibold"
+              >
+                <RotateCw size={13} />
+                旋转
+              </button>
+              <button
+                type="button"
+                onClick={() => setTool({ kind: 'select' })}
+                className="lc-btn rounded-full bg-[var(--lc-surface-soft)] px-2.5 py-0.5 text-[13px] font-semibold text-[var(--lc-danger)]"
+              >
+                取消
+              </button>
+            </>
+          ) : tool.defId === 'road' ? (
+            <>
+              <span className="font-medium text-[var(--lc-ink)]">
+                拖拽铺设街道
+                {hover.cost !== undefined && hover.cost > 0 ? (
+                  <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">预计 ${hover.cost}</span>
+                ) : null}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTool({ kind: 'lock_road' })}
+                className="lc-btn flex items-center gap-1 rounded-full bg-[var(--lc-amber-soft)] px-2.5 py-0.5 text-[13px] font-semibold text-[#8a5210]"
+              >
+                <Lock size={12} />
+                锁路 (L)
+              </button>
+            </>
           ) : (
             <>
               <span className="font-semibold text-[var(--lc-ink)]">
                 旋转 {tool.rotation * 90}° (R)
               </span>
+              {autoRoadEnabled && hover.autoAdded !== undefined && hover.autoAdded > 0 && (
+                <span className="tabular-nums font-semibold text-[var(--lc-accent)]">免费接路 +{hover.autoAdded} 段</span>
+              )}
               {hover.warning ? (
                 <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
               ) : (
-                <span className="text-[var(--lc-ink-muted)]">单击放置，按住左键拖动旋转镜头，Esc 退出</span>
+                <span className="text-[var(--lc-ink-muted)]">单击放置，拖左键转镜头，右键/Esc 取消</span>
               )}
+              <button
+                type="button"
+                onClick={() => setAutoRoadEnabled(!autoRoadEnabled)}
+                className={`lc-btn rounded-full px-2.5 py-0.5 text-[13px] font-semibold ${
+                  autoRoadEnabled
+                    ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                    : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                自动接路：{autoRoadEnabled ? '开' : '关'}
+              </button>
               <button
                 type="button"
                 onClick={() => rotateBuildTool()}
@@ -139,6 +206,28 @@ export function BuildToolbar() {
               </button>
             );
           })}
+          {activeCategory === 'road' && (
+            <button
+              type="button"
+              onClick={() => setTool(tool.kind === 'lock_road' ? { kind: 'build', defId: 'road', rotation: 0 } : { kind: 'lock_road' })}
+              className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                tool.kind === 'lock_road'
+                  ? 'border-[#c98b24] bg-[var(--lc-amber-soft)]'
+                  : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] hover:border-[var(--lc-border-strong)]'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock size={15} className="text-[#8a5210]" />
+                  <span className="text-[14px] font-bold text-[var(--lc-ink)]">锁定道路</span>
+                </div>
+                <span className="text-[13px] font-semibold text-[#8a5210]">L</span>
+              </div>
+              <div className="mt-1 text-[13px] leading-snug text-[var(--lc-ink-muted)]">
+                点击道路格保护或解锁，自动改路不会删除已锁定道路
+              </div>
+            </button>
+          )}
         </div>
       )}
 

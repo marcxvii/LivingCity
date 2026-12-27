@@ -119,8 +119,8 @@ try {
     api.placeBuilding('work_workshop', 23, 32, 0);      // 6 jobs, faces z=31
     api.placeBuilding('shop_convenience', 21, 32, 2);   // 2 jobs, faces z=31
     api.placeBuilding('park_small', 27, 29, 0);         // faces z=31 & x=26
-    // One deliberate isolated house north-west to verify problem diagnostics!
-    api.placeBuilding('house_detached', 16, 18, 0);
+    // One deliberate isolated house north-west (autoRoad=false) to verify problem diagnostics!
+    api.placeBuilding('house_detached', 16, 18, 0, false);
     api.setCameraPose({ targetX: -40, targetZ: -4, distance: 108, yaw: -0.78, pitch: 0.48 });
   });
   await wait(1200);

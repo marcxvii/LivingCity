@@ -7,6 +7,8 @@ import type { HudSnapshot } from '../simulation/types';
 export type ActiveTool =
   | { kind: 'select' }
   | { kind: 'build'; defId: BuildingDefId; rotation: number }
+  | { kind: 'move'; buildingId: number; rotation: number }
+  | { kind: 'lock_road' }
   | { kind: 'demolish' };
 
 export interface ToastItem {
@@ -39,6 +41,7 @@ interface GameUiState {
   lightingMode: LightingMode;
   activeCategory: BuildingCategory | 'demolish' | null;
   tool: ActiveTool;
+  autoRoadEnabled: boolean;
   hud: HudSnapshot | null;
   followResidentId: number | null;
   cathedralState: CathedralInteractionState | null;
@@ -63,6 +66,7 @@ interface GameUiState {
   setLightingMode: (m: LightingMode) => void;
   setActiveCategory: (cat: BuildingCategory | 'demolish' | null) => void;
   setTool: (tool: ActiveTool) => void;
+  setAutoRoadEnabled: (v: boolean) => void;
   rotateBuildTool: () => void;
   setHud: (hud: HudSnapshot) => void;
   setFollowResidentId: (id: number | null) => void;
@@ -95,6 +99,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   lightingMode: 'auto',
   activeCategory: null,
   tool: { kind: 'select' },
+  autoRoadEnabled: true,
   hud: null,
   followResidentId: null,
   cathedralState: null,
@@ -119,7 +124,13 @@ export const useGameStore = create<GameUiState>((set) => ({
   setLightingMode: (lightingMode) => set({ lightingMode }),
   setActiveCategory: (activeCategory) => set({ activeCategory }),
   setTool: (tool) => set({ tool }),
-  rotateBuildTool: () => set((s) => (s.tool.kind === 'build' ? { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } } : s)),
+  setAutoRoadEnabled: (autoRoadEnabled) => set({ autoRoadEnabled }),
+  rotateBuildTool: () =>
+    set((s) => {
+      if (s.tool.kind === 'build') return { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } };
+      if (s.tool.kind === 'move') return { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } };
+      return s;
+    }),
   setHud: (hud) => set({ hud }),
   setFollowResidentId: (followResidentId) => set({ followResidentId }),
   setCathedralState: (cathedralState) => set({ cathedralState }),

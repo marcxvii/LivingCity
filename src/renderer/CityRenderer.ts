@@ -17,7 +17,8 @@ import {
   MAP_CONFIG,
   worldToGrid,
 } from '../world/mapConfig';
-import { cellKey, getRoadBitmask } from '../world/roadNetwork';
+import { planAutoRoad, type BuildingFootprintInput, type RoadSource } from '../world/autoRoad';
+import { cellKey, getRoadBitmask, keyToCell } from '../world/roadNetwork';
 import type { ActiveTool, PerfStats } from '../game/useGameStore';
 import type { WorldGeometrySnapshot } from '../workers/protocol';
 import {
@@ -38,8 +39,17 @@ export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior';
 export type LightingMode = 'auto' | 'day' | 'dusk' | 'night';
 
 export interface RendererCallbacks {
-  onCellHover?: (gx: number | null, gz: number | null, previewCost?: number, warning?: string) => void;
+  onCellHover?: (
+    gx: number | null,
+    gz: number | null,
+    previewCost?: number,
+    warning?: string,
+    autoMeta?: { autoAdded?: number; autoRemoved?: number; autoKept?: number; autoBlocked?: boolean },
+  ) => void;
   onPlaceBuilding?: (defId: BuildingDefId, gx: number, gz: number, rotation: number) => void;
+  onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number) => void;
+  onToggleRoadLock?: (gx: number, gz: number) => void;
+  onCancelTool?: () => void;
   onPlaceRoadLine?: (x0: number, z0: number, x1: number, z1: number) => void;
   onDemolish?: (gx: number, gz: number) => void;
   onSelectBuilding?: (id: number | null) => void;
@@ -169,9 +179,19 @@ export class CityRenderer {
   private alertAmberMat = new THREE.MeshBasicNodeMaterial({ color: 0xe39b2e });
   private crownMat = new THREE.MeshStandardNodeMaterial({ color: 0xe6bc5c, roughness: 0.35, metalness: 0.6 });
   // State mirrors
-  private geometry: WorldGeometrySnapshot = { version: 0, roads: [], connectedRoads: [], buildings: [] };
+  private geometry: WorldGeometrySnapshot = {
+    version: 0,
+    roads: [],
+    connectedRoads: [],
+    roadSources: {},
+    lockedRoads: [],
+    buildings: [],
+  };
   private roadSet = new Set<number>();
   private connectedRoadSet = new Set<number>();
+  private roadSourceMap = new Map<number, RoadSource>();
+  private lockedRoadSet = new Set<number>();
+  private autoRoadEnabled = true;
   private buildingVisuals = new Map<number, BuildingVisual>();
 
   private cars: CommuterCar[] = [];
@@ -205,6 +225,7 @@ export class CityRenderer {
   private hoverCell: { x: number; z: number } | null = null;
   private roadDragStart: { x: number; z: number } | null = null;
   private isRotating = false;
+  private rightDownPos = { x: 0, y: 0 };
   private leftDown = false;
   private leftRotated = false;
   private edgeX = 0;
@@ -794,6 +815,15 @@ export class CityRenderer {
     this.rebuildPreview();
   }
 
+  public setAutoRoadEnabled(enabled: boolean): void {
+    this.autoRoadEnabled = enabled;
+    this.rebuildPreview();
+  }
+
+  public getGeometrySnapshot(): WorldGeometrySnapshot {
+    return this.geometry;
+  }
+
   public setSelection(buildingId: number | null, followResidentId: number | null): void {
     this.selectedBuildingId = buildingId;
     this.followResidentId = followResidentId;
@@ -1004,6 +1034,12 @@ export class CityRenderer {
     this.geometry = geo;
     this.roadSet = new Set(geo.roads);
     this.connectedRoadSet = new Set(geo.connectedRoads);
+    this.roadSourceMap.clear();
+    const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
+    for (const rk of this.roadSet) {
+      this.roadSourceMap.set(rk, rk === entryKey ? 'external' : (geo.roadSources?.[rk] ?? 'manual'));
+    }
+    this.lockedRoadSet = new Set((geo.lockedRoads ?? []).filter((k) => this.roadSet.has(k)));
     this.rebuildRoads();
     this.rebuildBuildings();
     this.rebuildCommuterCars();
@@ -1037,6 +1073,7 @@ export class CityRenderer {
     const byKey = new Map<string, Array<{ wx: number; wz: number; rotY: number }>>();
     const lamps: Array<{ wx: number; wz: number }> = [];
     const disconnected: Array<{ wx: number; wz: number }> = [];
+    const locked: Array<{ wx: number; wz: number }> = [];
 
     const g = MAP_CONFIG.gridSize;
     for (const rk of this.roadSet) {
@@ -1052,6 +1089,7 @@ export class CityRenderer {
       }
       list.push({ wx, wz, rotY });
       if (!this.connectedRoadSet.has(rk)) disconnected.push({ wx, wz });
+      if (this.lockedRoadSet.has(rk)) locked.push({ wx, wz });
       if ((gx + gz) % 3 === 0) lamps.push({ wx, wz });
     }
 
@@ -1085,6 +1123,23 @@ export class CityRenderer {
       this.roadGroup.add(inst);
     } else {
       stripeGeo.dispose();
+    }
+
+    if (locked.length > 0) {
+      const lockGeo = new THREE.RingGeometry(MAP_CONFIG.cellSize * 0.36, MAP_CONFIG.cellSize * 0.45, 4);
+      lockGeo.rotateX(-Math.PI * 0.5);
+      lockGeo.rotateY(Math.PI * 0.25);
+      const lockMat = new THREE.MeshBasicNodeMaterial({ color: 0xe6b43c, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false });
+      const lockInst = new THREE.InstancedMesh(lockGeo, lockMat, locked.length);
+      locked.forEach((it, i) => {
+        dummy.position.set(it.wx, 0.22, it.wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        lockInst.setMatrixAt(i, dummy.matrix);
+      });
+      lockInst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(lockInst);
     }
 
     if (lamps.length > 0) {
@@ -1148,6 +1203,11 @@ export class CityRenderer {
         this.buildingVisuals.set(b.id, vis);
       } else {
         vis.instance = b;
+        const def2 = BUILDING_DEFS[b.defId];
+        const sz2 = getFootprintSize(def2.width, def2.depth, b.rotation);
+        const [nx0, nz0] = gridToWorldCenter(b.gx, b.gz);
+        vis.root.position.set(nx0 + (sz2.w - 1) * MAP_CONFIG.cellSize * 0.5, 0, nz0 + (sz2.d - 1) * MAP_CONFIG.cellSize * 0.5);
+        vis.root.rotation.y = b.rotation * (Math.PI * 0.5);
         if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
 
@@ -1229,10 +1289,80 @@ export class CityRenderer {
     });
   }
 
+  private buildFootprintInputs(): BuildingFootprintInput[] {
+    return this.geometry.buildings.map((b) => {
+      const def = BUILDING_DEFS[b.defId];
+      return {
+        id: b.id,
+        gx: b.gx,
+        gz: b.gz,
+        width: def.width,
+        depth: def.depth,
+        rotation: b.rotation,
+        requiresRoad: def.requiresRoad,
+      };
+    });
+  }
+
+  private addAutoRoadOverlay(plan: {
+    added: number[];
+    removed: number[];
+    kept: number[];
+    entryCell: { x: number; z: number } | null;
+    blockerCell?: { x: number; z: number };
+  }): void {
+    const padSize = MAP_CONFIG.cellSize * 0.88;
+    const addTile = (x: number, z: number, color: number, opacity: number, y: number, h = 0.22) => {
+      const [wx, wz] = gridToWorldCenter(x, z);
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(padSize, h, padSize),
+        new THREE.MeshBasicNodeMaterial({ color, transparent: true, opacity, depthWrite: false }),
+      );
+      m.position.set(wx, y, wz);
+      this.previewGroup.add(m);
+    };
+    for (const rk of plan.kept) {
+      const c = keyToCell(rk);
+      addTile(c.x, c.z, 0x56a8c7, 0.42, 0.22, 0.14);
+    }
+    for (const rk of plan.added) {
+      const c = keyToCell(rk);
+      addTile(c.x, c.z, 0x22b58e, 0.62, 0.25, 0.20);
+    }
+    for (const rk of plan.removed) {
+      const c = keyToCell(rk);
+      addTile(c.x, c.z, 0xe05a52, 0.66, 0.27, 0.24);
+    }
+    if (plan.entryCell) {
+      const [ex, ez] = gridToWorldCenter(plan.entryCell.x, plan.entryCell.z);
+      const pin = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.95, 0),
+        new THREE.MeshBasicNodeMaterial({ color: 0x199973, transparent: true, opacity: 0.92 }),
+      );
+      pin.position.set(ex, 2.2, ez);
+      this.previewGroup.add(pin);
+    }
+    if (plan.blockerCell) {
+      addTile(plan.blockerCell.x, plan.blockerCell.z, 0xe6952e, 0.72, 0.30, 0.30);
+    }
+  }
+
   private rebuildPreview(): void {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
     while (this.previewGroup.children.length > 0) {
       const c = this.previewGroup.children.pop()!;
-      if ((c as THREE.Mesh).geometry) (c as THREE.Mesh).geometry.dispose();
+      c.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        if (mesh.material && !Array.isArray(mesh.material) && !disposedMats.has(mesh.material)) {
+          disposedMats.add(mesh.material);
+          mesh.material.dispose();
+        }
+      });
     }
     if (this.viewMode !== 'city' || !this.hoverCell || this.activeTool.kind === 'select') {
       this.callbacks.onCellHover?.(this.hoverCell?.x ?? null, this.hoverCell?.z ?? null);
@@ -1246,6 +1376,109 @@ export class CityRenderer {
       pad.position.set(wx, 0.25, wz);
       this.previewGroup.add(pad);
       this.callbacks.onCellHover?.(gx, gz);
+      return;
+    }
+
+    if (this.activeTool.kind === 'lock_road') {
+      const [wx, wz] = gridToWorldCenter(gx, gz);
+      const rk = cellKey(gx, gz);
+      const hasRoad = this.roadSet.has(rk);
+      const isLocked = this.lockedRoadSet.has(rk);
+      const color = !hasRoad ? 0x9aa4ad : isLocked ? 0xe05a52 : 0xe6b43c;
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.94, 0.30, MAP_CONFIG.cellSize * 0.94), new THREE.MeshBasicNodeMaterial({ color, transparent: true, opacity: 0.52, depthWrite: false }));
+      pad.position.set(wx, 0.24, wz);
+      this.previewGroup.add(pad);
+      this.callbacks.onCellHover?.(gx, gz, undefined, hasRoad ? (isLocked ? '点击解锁这段道路' : '点击锁定这段道路') : '此处无道路');
+      return;
+    }
+
+    if (this.activeTool.kind === 'move') {
+      const moveTool = this.activeTool;
+      const b = this.geometry.buildings.find((item) => item.id === moveTool.buildingId);
+      if (!b) {
+        this.callbacks.onCellHover?.(gx, gz);
+        return;
+      }
+      const def = BUILDING_DEFS[b.defId];
+      const rot = this.activeTool.rotation;
+      const prevSz = getFootprintSize(def.width, def.depth, b.rotation);
+      const [px0, pz0] = gridToWorldCenter(b.gx, b.gz);
+      const oldPad = new THREE.Mesh(
+        new THREE.BoxGeometry(prevSz.w * MAP_CONFIG.cellSize * 0.92, 0.26, prevSz.d * MAP_CONFIG.cellSize * 0.92),
+        new THREE.MeshBasicNodeMaterial({ color: 0xffffff, transparent: true, opacity: 0.30, depthWrite: false }),
+      );
+      oldPad.position.set(px0 + (prevSz.w - 1) * MAP_CONFIG.cellSize * 0.5, 0.16, pz0 + (prevSz.d - 1) * MAP_CONFIG.cellSize * 0.5);
+      this.previewGroup.add(oldPad);
+
+      const { w, d } = getFootprintSize(def.width, def.depth, rot);
+      const [x0, z0] = gridToWorldCenter(gx, gz);
+      const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+      const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+
+      const occupied = new Set<number>();
+      for (const ob of this.geometry.buildings) {
+        if (ob.id === b.id) continue;
+        const bd = BUILDING_DEFS[ob.defId];
+        const sz = getFootprintSize(bd.width, bd.depth, ob.rotation);
+        for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(ob.gx + ix, ob.gz + iz));
+      }
+      let blocked = gx === b.gx && gz === b.gz && rot === b.rotation;
+      for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
+        const k = cellKey(gx + ix, gz + iz);
+        if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
+      }
+
+      const plan =
+        !blocked && this.autoRoadEnabled
+          ? planAutoRoad({
+              roads: this.roadSet,
+              connectedRoads: this.connectedRoadSet,
+              roadSources: this.roadSourceMap,
+              lockedRoads: this.lockedRoadSet,
+              buildings: this.buildFootprintInputs(),
+              target: { gx, gz, width: def.width, depth: def.depth, rotation: rot, requiresRoad: def.requiresRoad },
+              movingBuilding: { id: b.id, prevGx: b.gx, prevGz: b.gz, prevRotation: b.rotation },
+            })
+          : undefined;
+
+      if (plan) this.addAutoRoadOverlay(plan);
+
+      const disconnected = def.requiresRoad && plan ? !plan.connected : false;
+      const baseColor = blocked ? 0xd94b45 : disconnected ? 0xe39b2e : 0x2c9e82;
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(w * MAP_CONFIG.cellSize * 0.96, 0.34, d * MAP_CONFIG.cellSize * 0.96),
+        new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.44, depthWrite: false }),
+      );
+      pad.position.set(cx, 0.20, cz);
+      this.previewGroup.add(pad);
+
+      const modelKey = def.id === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
+      const tmpl = this.templates.get(modelKey);
+      if (tmpl) {
+        const ghost = tmpl.clone(true);
+        const gm = new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.56, depthWrite: false });
+        ghost.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) { m.material = gm; m.castShadow = false; }
+        });
+        ghost.position.set(cx, 0.08, cz);
+        ghost.rotation.y = rot * (Math.PI * 0.5);
+        this.previewGroup.add(ghost);
+      }
+      this.callbacks.onCellHover?.(
+        gx,
+        gz,
+        0,
+        disconnected ? (plan?.blockerReason ?? '新位置未连通街道') : blocked ? '此处无法移动放置' : undefined,
+        plan
+          ? {
+              autoAdded: plan.added.length,
+              autoRemoved: plan.removed.length,
+              autoKept: plan.kept.length,
+              autoBlocked: plan.blocked,
+            }
+          : undefined,
+      );
       return;
     }
 
@@ -1278,15 +1511,29 @@ export class CityRenderer {
       for (let ix = 0; ix < sz.w; ix++) for (let iz = 0; iz < sz.d; iz++) occupied.add(cellKey(b.gx + ix, b.gz + iz));
     }
     let blocked = (def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < def.cost;
-    let adjConnected = !def.requiresRoad;
     for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
       const k = cellKey(gx + ix, gz + iz);
       if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
     }
-    if (def.requiresRoad) {
+
+    let autoPlan: ReturnType<typeof planAutoRoad> | undefined;
+    let adjConnected = !def.requiresRoad;
+    if (!blocked && def.requiresRoad && this.autoRoadEnabled) {
+      autoPlan = planAutoRoad({
+        roads: this.roadSet,
+        connectedRoads: this.connectedRoadSet,
+        roadSources: this.roadSourceMap,
+        lockedRoads: this.lockedRoadSet,
+        buildings: this.buildFootprintInputs(),
+        target: { gx, gz, width: def.width, depth: def.depth, rotation: rot, requiresRoad: def.requiresRoad },
+      });
+      adjConnected = autoPlan.connected;
+      this.addAutoRoadOverlay(autoPlan);
+    } else if (def.requiresRoad) {
       for (let ix = 0; ix < w; ix++) if (this.connectedRoadSet.has(cellKey(gx + ix, gz - 1)) || this.connectedRoadSet.has(cellKey(gx + ix, gz + d))) adjConnected = true;
       for (let iz = 0; iz < d; iz++) if (this.connectedRoadSet.has(cellKey(gx - 1, gz + iz)) || this.connectedRoadSet.has(cellKey(gx + w, gz + iz))) adjConnected = true;
     }
+
     const baseColor = blocked ? 0xd94b45 : !adjConnected ? 0xe39b2e : 0x2c9e82;
     const pad = new THREE.Mesh(new THREE.BoxGeometry(w * MAP_CONFIG.cellSize * 0.96, 0.34, d * MAP_CONFIG.cellSize * 0.96), new THREE.MeshBasicNodeMaterial({ color: baseColor, transparent: true, opacity: 0.44, depthWrite: false }));
     pad.position.set(cx, 0.20, cz);
@@ -1305,7 +1552,20 @@ export class CityRenderer {
       ghost.rotation.y = rot * (Math.PI * 0.5);
       this.previewGroup.add(ghost);
     }
-    this.callbacks.onCellHover?.(gx, gz, def.cost, !blocked && !adjConnected ? '未连通街道' : undefined);
+    this.callbacks.onCellHover?.(
+      gx,
+      gz,
+      def.cost,
+      !blocked && !adjConnected ? (autoPlan?.blockerReason ?? '未连通街道') : undefined,
+      autoPlan
+        ? {
+            autoAdded: autoPlan.added.length,
+            autoRemoved: autoPlan.removed.length,
+            autoKept: autoPlan.kept.length,
+            autoBlocked: autoPlan.blocked,
+          }
+        : undefined,
+    );
   }
 
   private refreshHover(): void {
@@ -1374,7 +1634,10 @@ export class CityRenderer {
 
       this.edgeX = this.edgeZ = 0;
       if (e.button === 0) this.leftDown = true;
-      if (e.button === 2) this.isRotating = true;
+      if (e.button === 2) {
+        this.isRotating = true;
+        this.rightDownPos = { x: e.clientX, y: e.clientY };
+      }
       else if (e.button === 1) this.isPanningDrag = true;
       else if (e.button === 0 && this.activeTool.kind === 'build' && this.activeTool.defId === 'road') {
         this.updatePointerNDC(e);
@@ -1440,7 +1703,17 @@ export class CityRenderer {
     }, { signal: sig });
 
     window.addEventListener('pointerup', (e) => {
-      if (e.button === 2) { this.isRotating = false; return; }
+      if (e.button === 2) {
+        this.isRotating = false;
+        if (
+          this.viewMode === 'city' &&
+          this.activeTool.kind !== 'select' &&
+          Math.hypot(e.clientX - this.rightDownPos.x, e.clientY - this.rightDownPos.y) <= 5
+        ) {
+          this.callbacks.onCancelTool?.();
+        }
+        return;
+      }
       if (e.button === 1) { this.isPanningDrag = false; return; }
       this.isFPLooking = false;
       this.isPanningDrag = false;
@@ -1468,6 +1741,14 @@ export class CityRenderer {
 
       if (this.activeTool.kind === 'demolish' && this.hoverCell) {
         this.callbacks.onDemolish?.(this.hoverCell.x, this.hoverCell.z);
+        return;
+      }
+      if (this.activeTool.kind === 'lock_road' && this.hoverCell) {
+        this.callbacks.onToggleRoadLock?.(this.hoverCell.x, this.hoverCell.z);
+        return;
+      }
+      if (this.activeTool.kind === 'move' && this.hoverCell) {
+        this.callbacks.onMoveBuilding?.(this.activeTool.buildingId, this.hoverCell.x, this.hoverCell.z, this.activeTool.rotation);
         return;
       }
       if (this.activeTool.kind === 'build' && this.activeTool.defId !== 'road' && this.hoverCell) {

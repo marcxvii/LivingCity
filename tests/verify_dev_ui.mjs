@@ -34,6 +34,9 @@ try {
   console.log('AFTER START:', { roads: startHud.roadCount, buildings: startHud.buildingCount, speed: startHud.speed });
   await page.screenshot({ path: path.join(SHOT_DIR, 'dev_01_start.png'), timeout: 15000 });
 
+  // Switch to Road tool first (new games start directly in Residential with auto-road enabled)
+  await page.click('button:has-text("交通")');
+  await wait(250);
   // Move mouse to center-ish meadow and drag a road with REAL mouse events!
   await page.mouse.move(620, 440);
   await wait(250);

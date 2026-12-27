@@ -1,4 +1,4 @@
-import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Sparkles, X } from 'lucide-react';
+import { Briefcase, Eye, Heart, HeartHandshake, Home, Landmark, Move, Sparkles, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
@@ -76,6 +76,15 @@ export function InspectorDrawer() {
             </div>
 
             <p className="mt-2 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">{def.shortDesc}</p>
+
+            <button
+              type="button"
+              onClick={() => gameController.startMoveBuilding(b.id)}
+              className="lc-btn mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] py-1.5 text-[14px] font-semibold text-[var(--lc-ink)] hover:border-[var(--lc-accent)] hover:text-[var(--lc-accent)]"
+            >
+              <Move size={15} />
+              移动位置（免费改路 · M）
+            </button>
 
             {b.defId === 'landmark_cathedral' && (
               <button

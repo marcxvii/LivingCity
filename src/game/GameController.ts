@@ -11,13 +11,17 @@ import {
 import { CityRenderer, type LightingMode } from '../renderer/CityRenderer';
 import type { SimSpeed } from '../simulation/types';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from '../workers/protocol';
-import { useGameStore } from './useGameStore';
+import { useGameStore, type ActiveTool } from './useGameStore';
 
 export interface HoverHint {
   gx: number | null;
   gz: number | null;
   cost?: number;
   warning?: string;
+  autoAdded?: number;
+  autoRemoved?: number;
+  autoKept?: number;
+  autoBlocked?: boolean;
 }
 
 class GameController {
@@ -64,10 +68,16 @@ class GameController {
     const renderer = await CityRenderer.create(
       container,
       {
-        onCellHover: (gx, gz, cost, warning) => {
-          if (token === this.mountToken) this.emitHover({ gx, gz, cost, warning });
+        onCellHover: (gx, gz, cost, warning, autoMeta) => {
+          if (token === this.mountToken) this.emitHover({ gx, gz, cost, warning, ...autoMeta });
         },
         onPlaceBuilding: (defId, gx, gz, rotation) => this.placeBuilding(defId, gx, gz, rotation),
+        onMoveBuilding: (buildingId, gx, gz, rotation) => this.moveBuilding(buildingId, gx, gz, rotation),
+        onToggleRoadLock: (gx, gz) => this.toggleRoadLock(gx, gz),
+        onCancelTool: () => {
+          useGameStore.getState().setTool({ kind: 'select' });
+          this.audio.playClick();
+        },
         onPlaceRoadLine: (x0, z0, x1, z1) => this.placeRoadLine(x0, z0, x1, z1),
         onDemolish: (gx, gz) => this.demolish(gx, gz),
         onSelectBuilding: (id) => this.selectBuilding(id),
@@ -100,19 +110,27 @@ class GameController {
     this.post({ type: 'SET_SPEED', speed: 0 });
     this.renderer.setTitleOrbit(true);
     this.renderer.setTool(useGameStore.getState().tool);
+    this.renderer.setAutoRoadEnabled(useGameStore.getState().autoRoadEnabled);
     this.renderer.setLightingMode(useGameStore.getState().lightingMode);
 
     (window as unknown as { __livingCity?: unknown }).__livingCity = {
       getHud: () => useGameStore.getState().hud,
       getPerf: () => useGameStore.getState().perf,
+      getGeometry: () => this.renderer?.getGeometrySnapshot(),
       getViewMode: () => this.renderer?.getViewMode(),
       getCameraPose: () => this.renderer?.getCameraPose(),
       setCameraPose: (p: { targetX: number; targetZ: number; distance: number; yaw: number; pitch: number }) =>
         this.renderer?.setCameraPose(p),
       startNewGame: (name?: string) => this.startNewGame(name),
       placeRoadLine: (x0: number, z0: number, x1: number, z1: number) => this.placeRoadLine(x0, z0, x1, z1),
-      placeBuilding: (defId: BuildingDefId, gx: number, gz: number, rotation = 0) =>
-        this.placeBuilding(defId, gx, gz, rotation),
+      placeBuilding: (defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean) =>
+        this.placeBuilding(defId, gx, gz, rotation, autoRoad),
+      moveBuilding: (buildingId: number, gx: number, gz: number, rotation?: number, autoRoad?: boolean) =>
+        this.moveBuilding(buildingId, gx, gz, rotation, autoRoad),
+      startMoveBuilding: (buildingId: number) => this.startMoveBuilding(buildingId),
+      toggleRoadLock: (gx: number, gz: number) => this.toggleRoadLock(gx, gz),
+      setAutoRoadEnabled: (v: boolean) => this.setAutoRoadEnabled(v),
+      setTool: (t: ActiveTool) => useGameStore.getState().setTool(t),
       setPolicy: (id: PolicyId, enabled: boolean) => this.setPolicy(id, enabled),
       setLightingMode: (m: LightingMode) => this.setLightingMode(m),
       enterFirstPersonCity: () => this.enterFirstPersonCity(),
@@ -132,6 +150,7 @@ class GameController {
 
     this.storeUnsub = useGameStore.subscribe((state, prev) => {
       if (state.tool !== prev.tool) this.renderer?.setTool(state.tool);
+      if (state.autoRoadEnabled !== prev.autoRoadEnabled) this.renderer?.setAutoRoadEnabled(state.autoRoadEnabled);
       if (state.lightingMode !== prev.lightingMode) this.renderer?.setLightingMode(state.lightingMode);
       if (state.followResidentId !== prev.followResidentId) {
         this.renderer?.setSelection(this.selectedBuildingId, state.followResidentId);
@@ -196,8 +215,18 @@ class GameController {
       this.setSpeed((store.hud?.speed ?? 1) === 0 ? 1 : 0);
       return;
     }
-    if (e.code === 'KeyR' && store.tool.kind === 'build') {
+    if (e.code === 'KeyR' && (store.tool.kind === 'build' || store.tool.kind === 'move')) {
       store.rotateBuildTool();
+      this.audio.playClick();
+      return;
+    }
+    if (e.code === 'KeyM' && store.hud?.selectedBuilding) {
+      this.startMoveBuilding(store.hud.selectedBuilding.id);
+      return;
+    }
+    if (e.code === 'KeyL') {
+      store.setActiveCategory('road');
+      store.setTool(store.tool.kind === 'lock_road' ? { kind: 'select' } : { kind: 'lock_road' });
       this.audio.playClick();
       return;
     }
@@ -258,8 +287,13 @@ class GameController {
         this.pendingCommands.delete(msg.requestId);
         if (msg.result.ok) {
           if (pending?.kind === 'demolish') this.audio.playDemolish();
-          else if (pending?.kind === 'place' || pending?.kind === 'road') this.audio.playPlace(pending.kind === 'road' ? 1.08 : 0.96);
-          else this.audio.playClick();
+          else if (pending?.kind === 'place' || pending?.kind === 'road' || pending?.kind === 'move') {
+            this.audio.playPlace(pending.kind === 'road' ? 1.08 : 0.96);
+            if (pending.kind === 'move') {
+              const st = useGameStore.getState();
+              if (st.tool.kind === 'move') st.setTool({ kind: 'select' });
+            }
+          } else this.audio.playClick();
           if (msg.result.warning) store.pushToast(msg.result.warning, 'warn');
           else if (pending?.kind !== 'road' || (msg.result.placedIds?.length ?? 0) > 1) store.pushToast(msg.result.message, 'info');
         } else {
@@ -300,8 +334,8 @@ class GameController {
     store.setStarted(true);
     this.renderer?.setTitleOrbit(false);
     this.renderer?.setCameraPose({ targetX: -72, targetZ: -4, distance: 120, yaw: -0.46, pitch: 0.52 });
-    store.setActiveCategory('road');
-    store.setTool({ kind: 'build', defId: 'road', rotation: 0 });
+    store.setActiveCategory('residential');
+    store.setTool({ kind: 'build', defId: 'house_detached', rotation: 0 });
     this.post({ type: 'INIT', cityName, seed: 20261227 });
     this.post({ type: 'SET_SPEED', speed: 1 });
     this.audio.playMilestone();
@@ -383,11 +417,53 @@ class GameController {
     this.post({ type: 'SET_CITY_NAME', name });
   }
 
-  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0): void {
+  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0, autoRoad?: boolean): void {
     if (!BUILDING_DEFS[defId]) return;
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'place' });
-    this.post({ type: 'PLACE_BUILDING', requestId: reqId, defId, gx, gz, rotation });
+    this.post({
+      type: 'PLACE_BUILDING',
+      requestId: reqId,
+      defId,
+      gx,
+      gz,
+      rotation,
+      autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
+    });
+  }
+
+  startMoveBuilding(buildingId: number): void {
+    const hud = useGameStore.getState().hud;
+    const b = hud?.selectedBuilding?.id === buildingId ? hud.selectedBuilding : null;
+    const rotation = b?.rotation ?? 0;
+    useGameStore.getState().setActiveCategory(null);
+    useGameStore.getState().setTool({ kind: 'move', buildingId, rotation });
+    this.audio.playClick();
+  }
+
+  moveBuilding(buildingId: number, gx: number, gz: number, rotation = 0, autoRoad?: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'move' });
+    this.post({
+      type: 'MOVE_BUILDING',
+      requestId: reqId,
+      buildingId,
+      gx,
+      gz,
+      rotation,
+      autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
+    });
+  }
+
+  toggleRoadLock(gx: number, gz: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'lock' });
+    this.post({ type: 'TOGGLE_ROAD_LOCK', requestId: reqId, gx, gz });
+  }
+
+  setAutoRoadEnabled(enabled: boolean): void {
+    useGameStore.getState().setAutoRoadEnabled(enabled);
+    this.audio.playClick();
   }
 
   placeRoadLine(x0: number, z0: number, x1: number, z1: number): void {

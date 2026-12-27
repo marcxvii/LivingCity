@@ -27,6 +27,13 @@ import {
   worldToGrid,
 } from '../world/mapConfig';
 import {
+  getRoadSource as lookupRoadSource,
+  planAutoRoad,
+  type AutoRoadPlan,
+  type BuildingFootprintInput,
+  type RoadSource,
+} from '../world/autoRoad';
+import {
   cellKey,
   computeConnectedRoads,
   getAdjacentRoadCells,
@@ -42,6 +49,7 @@ import type {
   CommandResult,
   HudSnapshot,
   OnboardingStep,
+  PlaceBuildingOptions,
   PlacementValidation,
   Resident,
   ResidentActivity,
@@ -115,6 +123,8 @@ export class CitySimulation {
   private state: CitySimState;
   private roadSet = new Set<number>();
   private connectedRoadSet = new Set<number>();
+  private roadSourceMap = new Map<number, RoadSource>();
+  private lockedRoadSet = new Set<number>();
   private cellToBuildingId = new Map<number, number>();
   private pathCache = new RoadPathCache();
   private undoStack: UndoAction[] = [];
@@ -129,8 +139,11 @@ export class CitySimulation {
 
   static createNew(cityName = '晴岚湾', seed = 20261227): CitySimulation {
     const starterRoads: number[] = [];
+    const starterSources: Record<number, RoadSource> = {};
     for (let x = 0; x <= MAP_CONFIG.starterRoadEndX; x++) {
-      starterRoads.push(cellKey(x, MAP_CONFIG.externalEntryCell.z));
+      const k = cellKey(x, MAP_CONFIG.externalEntryCell.z);
+      starterRoads.push(k);
+      starterSources[k] = x === MAP_CONFIG.externalEntryCell.x ? 'external' : 'manual';
     }
 
     const state: CitySimState = {
@@ -145,6 +158,8 @@ export class CitySimulation {
       treasury: ECONOMY_CONFIG.startingTreasury,
       roads: starterRoads,
       connectedRoads: [...starterRoads],
+      roadSources: starterSources,
+      lockedRoads: [],
       buildings: [],
       residents: [],
       activePolicies: [],
@@ -182,7 +197,7 @@ export class CitySimulation {
           id: 1,
           day: 1,
           hour: 7.5,
-          text: `「${cityName}」建立完成！从西侧主干道青绿信标处拖拽铺设街道，迎接首批居民吧。`,
+          text: `「${cityName}」建立完成！直接选择住宅落在草地上，道路会免费自动接好。`,
           severity: 'info',
         },
       ],
@@ -201,6 +216,17 @@ export class CitySimulation {
     cloned.activePolicies = cloned.activePolicies ?? [];
     cloned.arrivalCooldownHours = cloned.arrivalCooldownHours ?? 0;
     cloned.nextFamilyId = cloned.nextFamilyId ?? (cloned.residents.length + 1);
+    // Preserve legacy saves: any road without explicit provenance defaults to 'manual' (protected).
+    const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
+    const normalizedSources: Record<number, RoadSource> = {};
+    for (const rk of cloned.roads) {
+      normalizedSources[rk] =
+        rk === entryKey ? 'external' : (cloned.roadSources?.[rk] ?? 'manual');
+    }
+    cloned.roadSources = normalizedSources;
+    cloned.lockedRoads = Array.isArray(cloned.lockedRoads)
+      ? cloned.lockedRoads.filter((rk) => cloned.roads.includes(rk))
+      : [];
     for (const b of cloned.buildings) {
       b.level = b.level ?? 1;
       b.upgradeProgress = b.upgradeProgress ?? 0;
@@ -237,6 +263,78 @@ export class CitySimulation {
 
   getRoadSet(): ReadonlySet<number> {
     return this.roadSet;
+  }
+
+  getRoadSource(key: number): RoadSource {
+    return lookupRoadSource(this.roadSourceMap, key);
+  }
+
+  getLockedRoadSet(): ReadonlySet<number> {
+    return this.lockedRoadSet;
+  }
+
+  isRoadLocked(gx: number, gz: number): boolean {
+    return this.lockedRoadSet.has(cellKey(gx, gz));
+  }
+
+  getRoadSourcesSnapshot(): Record<number, RoadSource> {
+    const out: Record<number, RoadSource> = {};
+    for (const k of this.roadSet) {
+      out[k] = this.getRoadSource(k);
+    }
+    return out;
+  }
+
+  getLockedRoadsSnapshot(): number[] {
+    return Array.from(this.lockedRoadSet).sort((a, b) => a - b);
+  }
+
+  private syncRoadMetaToState(): void {
+    const out: Record<number, RoadSource> = {};
+    for (const k of this.roadSet) {
+      out[k] = this.getRoadSource(k);
+    }
+    this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
+    this.state.roadSources = out;
+    this.state.lockedRoads = Array.from(this.lockedRoadSet)
+      .filter((k) => this.roadSet.has(k))
+      .sort((a, b) => a - b);
+    this.lockedRoadSet = new Set(this.state.lockedRoads);
+  }
+
+  private buildFootprintInputs(): BuildingFootprintInput[] {
+    return this.state.buildings.map((b) => {
+      const def = BUILDING_DEFS[b.defId];
+      return {
+        id: b.id,
+        gx: b.gx,
+        gz: b.gz,
+        width: def.width,
+        depth: def.depth,
+        rotation: b.rotation,
+        requiresRoad: def.requiresRoad,
+      };
+    });
+  }
+
+  toggleRoadLock(gx: number, gz: number): CommandResult {
+    if (!isInsideGrid(gx, gz)) {
+      return { ok: false, code: 'out_of_bounds', message: '超出地图边界' };
+    }
+    const k = cellKey(gx, gz);
+    if (!this.roadSet.has(k)) {
+      return { ok: false, code: 'no_road', message: '此处没有可锁定的道路' };
+    }
+    if (this.lockedRoadSet.has(k)) {
+      this.lockedRoadSet.delete(k);
+      this.syncRoadMetaToState();
+      this.geometryVersion++;
+      return { ok: true, code: 'road_unlocked', message: `已解锁道路 (${gx}, ${gz})` };
+    }
+    this.lockedRoadSet.add(k);
+    this.syncRoadMetaToState();
+    this.geometryVersion++;
+    return { ok: true, code: 'road_locked', message: `已锁定道路 (${gx}, ${gz})，自动改路将保留它` };
   }
 
   getRoadMask(gx: number, gz: number): number {
@@ -315,6 +413,15 @@ export class CitySimulation {
 
   private rebuildSpatialIndices(): void {
     this.roadSet = new Set(this.state.roads);
+    this.roadSourceMap.clear();
+    const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
+    for (const k of this.roadSet) {
+      const src: RoadSource = k === entryKey ? 'external' : (this.state.roadSources?.[k] ?? 'manual');
+      this.roadSourceMap.set(k, src);
+    }
+    this.lockedRoadSet = new Set(
+      (this.state.lockedRoads ?? []).filter((k) => this.roadSet.has(k)),
+    );
     this.cellToBuildingId.clear();
     for (const b of this.state.buildings) {
       const def = BUILDING_DEFS[b.defId];
@@ -373,7 +480,13 @@ export class CitySimulation {
     return this.state.unlockedMilestones.includes(def.unlockMilestone);
   }
 
-  validatePlacement(defId: BuildingDefId, gx: number, gz: number, rotation = 0): PlacementValidation {
+  validatePlacement(
+    defId: BuildingDefId,
+    gx: number,
+    gz: number,
+    rotation = 0,
+    options?: PlaceBuildingOptions,
+  ): PlacementValidation {
     const def = BUILDING_DEFS[defId];
     if (!this.isBuildingUnlocked(defId)) {
       const m = MILESTONES.find((ms) => ms.id === def.unlockMilestone);
@@ -411,6 +524,19 @@ export class CitySimulation {
       };
     }
 
+    if (options?.autoRoad && def.requiresRoad) {
+      const autoRoad = planAutoRoad({
+        roads: this.roadSet,
+        connectedRoads: this.connectedRoadSet,
+        roadSources: this.roadSourceMap,
+        lockedRoads: this.lockedRoadSet,
+        buildings: this.buildFootprintInputs(),
+        target: { gx, gz, width: def.width, depth: def.depth, rotation, requiresRoad: def.requiresRoad },
+      });
+      const warning = autoRoad.connected ? undefined : (autoRoad.blockerReason ?? '未能自动接路');
+      return { valid: true, warning, cost: def.cost, roadConnected: autoRoad.connected, autoRoad };
+    }
+
     const { w, d } = getFootprintSize(def.width, def.depth, rotation);
     const adjRoads = getAdjacentRoadCells(gx, gz, w, d, this.roadSet);
     const roadConnected =
@@ -427,9 +553,52 @@ export class CitySimulation {
     return { valid: true, warning, cost: def.cost, roadConnected };
   }
 
-  placeBuilding(defId: BuildingDefId, gx: number, gz: number, rotation = 0): CommandResult {
+  previewAutoRoadForMove(
+    buildingId: number,
+    gx: number,
+    gz: number,
+    rotation?: number,
+  ): { valid: boolean; reason?: string; autoRoad?: AutoRoadPlan } {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { valid: false, reason: '建筑不存在' };
+    const def = BUILDING_DEFS[b.defId];
+    const nextRot = ((rotation ?? b.rotation) % 4 + 4) % 4;
+    if (gx === b.gx && gz === b.gz && nextRot === b.rotation) {
+      return {
+        valid: false,
+        reason: '建筑仍在原位置',
+      };
+    }
+    const cells = getFootprintCells(gx, gz, def.width, def.depth, nextRot);
+    for (const c of cells) {
+      if (!isInsideGrid(c.x, c.z)) return { valid: false, reason: '超出可建设地图范围' };
+      if (isWaterCell(c.x, c.z)) return { valid: false, reason: '无法移动到晴岚河水面或河岸斜坡上' };
+      const k = cellKey(c.x, c.z);
+      if (this.roadSet.has(k)) return { valid: false, reason: '目标位置已有街道，不能重叠放置' };
+      const occId = this.cellToBuildingId.get(k);
+      if (occId !== undefined && occId !== b.id) return { valid: false, reason: '目标位置已有其他建筑' };
+    }
+    const autoRoad = planAutoRoad({
+      roads: this.roadSet,
+      connectedRoads: this.connectedRoadSet,
+      roadSources: this.roadSourceMap,
+      lockedRoads: this.lockedRoadSet,
+      buildings: this.buildFootprintInputs(),
+      target: { gx, gz, width: def.width, depth: def.depth, rotation: nextRot, requiresRoad: def.requiresRoad },
+      movingBuilding: { id: b.id, prevGx: b.gx, prevGz: b.gz, prevRotation: b.rotation },
+    });
+    return { valid: true, autoRoad };
+  }
+
+  placeBuilding(
+    defId: BuildingDefId,
+    gx: number,
+    gz: number,
+    rotation = 0,
+    options?: PlaceBuildingOptions,
+  ): CommandResult {
     if (defId === 'road') return this.placeRoadLine(gx, gz, gx, gz);
-    const check = this.validatePlacement(defId, gx, gz, rotation);
+    const check = this.validatePlacement(defId, gx, gz, rotation, options);
     if (!check.valid) {
       return { ok: false, code: 'invalid_placement', message: check.reason ?? '无法放置' };
     }
@@ -440,6 +609,18 @@ export class CitySimulation {
     this.state.today.construction = round2(this.state.today.construction + def.cost);
     if (def.seedBusinessFund > 0) {
       this.state.totals.startupCapital = round2(this.state.totals.startupCapital + def.seedBusinessFund);
+    }
+
+    const addedAutoRoads: number[] = [];
+    if (check.autoRoad && check.autoRoad.added.length > 0) {
+      for (const rk of check.autoRoad.added) {
+        if (!this.roadSet.has(rk)) {
+          this.roadSet.add(rk);
+          this.roadSourceMap.set(rk, 'auto');
+          addedAutoRoads.push(rk);
+        }
+      }
+      this.syncRoadMetaToState();
     }
 
     const building: BuildingInstance = {
@@ -475,11 +656,19 @@ export class CitySimulation {
     for (const c of cells) this.cellToBuildingId.set(cellKey(c.x, c.z), building.id);
     this.refreshConnectivity();
     this.geometryVersion++;
-    this.undoStack.push({ kind: 'remove_building', buildingId: building.id, refund: def.cost });
+    this.undoStack.push({
+      kind: 'remove_building',
+      buildingId: building.id,
+      refund: def.cost,
+      addedAutoRoads,
+    });
     if (this.undoStack.length > 25) this.undoStack.shift();
 
+    const roadHint = addedAutoRoads.length > 0 ? `（免费自动接路 ${addedAutoRoads.length} 段）` : '';
     this.pushCityEvent(
-      check.warning ? `建造了「${def.name}」（提示：${check.warning}）` : `建造了「${def.name}」（-$${def.cost}）`,
+      check.warning
+        ? `建造了「${def.name}」（提示：${check.warning}）`
+        : `建造了「${def.name}」${roadHint}（-$${def.cost}）`,
       check.warning ? 'warn' : 'info',
     );
     this.evaluateMilestones();
@@ -487,11 +676,200 @@ export class CitySimulation {
     return {
       ok: true,
       code: 'placed',
-      message: `已建造「${def.name}」`,
+      message: addedAutoRoads.length > 0
+        ? `已建造「${def.name}」，免费自动接路 ${addedAutoRoads.length} 段`
+        : `已建造「${def.name}」`,
       cost: def.cost,
       placedIds: [building.id],
       warning: check.warning,
+      autoRoad: check.autoRoad,
     };
+  }
+
+  /** Move an existing building without destroying residents, funds, upgrades, or history. Auto-rerouting is free. */
+  moveBuilding(
+    buildingId: number,
+    gx: number,
+    gz: number,
+    rotation?: number,
+    autoRoadEnabled = true,
+  ): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b) return { ok: false, code: 'not_found', message: '目标建筑不存在' };
+    const def = BUILDING_DEFS[b.defId];
+    const prevGx = b.gx;
+    const prevGz = b.gz;
+    const prevRotation = b.rotation;
+    const nextRot = ((rotation ?? b.rotation) % 4 + 4) % 4;
+
+    if (gx === prevGx && gz === prevGz && nextRot === prevRotation) {
+      return { ok: false, code: 'no_change', message: '位置和朝向没有变化' };
+    }
+
+    const cells = getFootprintCells(gx, gz, def.width, def.depth, nextRot);
+    for (const c of cells) {
+      if (!isInsideGrid(c.x, c.z)) {
+        return { ok: false, code: 'invalid_move', message: '超出可建设地图范围' };
+      }
+      if (isWaterCell(c.x, c.z)) {
+        return { ok: false, code: 'invalid_move', message: '无法移动到晴岚河水面或河岸斜坡上' };
+      }
+      const k = cellKey(c.x, c.z);
+      if (this.roadSet.has(k)) {
+        return { ok: false, code: 'invalid_move', message: '目标位置已有街道，不能重叠放置' };
+      }
+      const occId = this.cellToBuildingId.get(k);
+      if (occId !== undefined && occId !== b.id) {
+        return { ok: false, code: 'invalid_move', message: '目标位置已有其他建筑' };
+      }
+    }
+
+    let plan: AutoRoadPlan | undefined;
+    if (autoRoadEnabled) {
+      plan = planAutoRoad({
+        roads: this.roadSet,
+        connectedRoads: this.connectedRoadSet,
+        roadSources: this.roadSourceMap,
+        lockedRoads: this.lockedRoadSet,
+        buildings: this.buildFootprintInputs(),
+        target: { gx, gz, width: def.width, depth: def.depth, rotation: nextRot, requiresRoad: def.requiresRoad },
+        movingBuilding: { id: b.id, prevGx, prevGz, prevRotation },
+      });
+    }
+
+    const [oldCx, oldCz] = this.getBuildingWorldCenter(b);
+    const oldCells = getFootprintCells(prevGx, prevGz, def.width, def.depth, prevRotation);
+    for (const c of oldCells) this.cellToBuildingId.delete(cellKey(c.x, c.z));
+
+    b.gx = gx;
+    b.gz = gz;
+    b.rotation = nextRot;
+    for (const c of cells) this.cellToBuildingId.set(cellKey(c.x, c.z), b.id);
+    const [newCx, newCz] = this.getBuildingWorldCenter(b);
+
+    const addedAutoRoads: number[] = [];
+    const removedAutoRoads: Array<{ key: number; source: RoadSource }> = [];
+    if (plan) {
+      for (const rk of plan.added) {
+        if (!this.roadSet.has(rk)) {
+          this.roadSet.add(rk);
+          this.roadSourceMap.set(rk, 'auto');
+          addedAutoRoads.push(rk);
+        }
+      }
+      for (const rk of plan.removed) {
+        if (this.roadSet.has(rk) && !this.lockedRoadSet.has(rk) && this.getRoadSource(rk) === 'auto') {
+          removedAutoRoads.push({ key: rk, source: 'auto' });
+          this.roadSet.delete(rk);
+          this.roadSourceMap.delete(rk);
+        }
+      }
+      this.syncRoadMetaToState();
+    }
+
+    this.refreshConnectivity();
+    this.geometryVersion++;
+
+    const removedSet = new Set(removedAutoRoads.map((x) => x.key));
+    const prevResidentCoords: Array<{ id: number; x: number; z: number }> = [];
+    this.rerouteResidentsAfterMove(b, oldCx, oldCz, newCx, newCz, removedSet, prevResidentCoords);
+
+    this.undoStack.push({
+      kind: 'move_building',
+      buildingId: b.id,
+      prevGx,
+      prevGz,
+      prevRotation,
+      addedAutoRoads,
+      removedAutoRoads,
+      prevResidentCoords,
+    });
+    if (this.undoStack.length > 25) this.undoStack.shift();
+
+    const parts: string[] = [];
+    if (addedAutoRoads.length > 0) parts.push(`新增自动路 ${addedAutoRoads.length} 段`);
+    if (removedAutoRoads.length > 0) parts.push(`清理旧支路 ${removedAutoRoads.length} 段`);
+    const summary = parts.length > 0 ? `（免费改路：${parts.join('，')}）` : '';
+    const warning =
+      def.requiresRoad && !b.roadConnected
+        ? (plan?.blockerReason ?? '新位置未连通街道，居民暂时无法往返')
+        : undefined;
+
+    this.pushCityEvent(
+      warning
+        ? `移动了「${def.name}」（提示：${warning}）`
+        : `移动了「${def.name}」${summary}`,
+      warning ? 'warn' : 'info',
+    );
+
+    return {
+      ok: true,
+      code: 'moved',
+      message: `已移动「${def.name}」${summary}`,
+      cost: 0,
+      placedIds: [b.id],
+      warning,
+      autoRoad: plan,
+    };
+  }
+
+  private rerouteResidentsAfterMove(
+    moved: BuildingInstance,
+    oldCx: number,
+    oldCz: number,
+    newCx: number,
+    newCz: number,
+    removedRoadKeys: ReadonlySet<number>,
+    recordPrevCoords?: Array<{ id: number; x: number; z: number }>,
+  ): void {
+    const dx = newCx - oldCx;
+    const dz = newCz - oldCz;
+
+    for (const r of this.state.residents) {
+      const insideMoved =
+        (r.activity === 'home_rest' && r.homeBuildingId === moved.id) ||
+        (r.activity === 'working' && r.workplaceId === moved.id) ||
+        ((r.activity === 'shopping' || r.activity === 'leisure') && r.targetBuildingId === moved.id);
+
+      if (insideMoved) {
+        recordPrevCoords?.push({ id: r.id, x: r.x, z: r.z });
+        r.x += dx;
+        r.z += dz;
+        r.path = [];
+        r.pathIndex = 0;
+        continue;
+      }
+
+      if (r.activity.startsWith('commuting_')) {
+        const headingToMoved = r.targetBuildingId === moved.id;
+        const curGrid = worldToGrid(r.x, r.z);
+        const onRemoved = removedRoadKeys.has(cellKey(curGrid.x, curGrid.z));
+        const pathUsesRemoved =
+          removedRoadKeys.size > 0 &&
+          r.path.slice(r.pathIndex).some((pt) => {
+            const pg = worldToGrid(pt.x, pt.z);
+            return removedRoadKeys.has(cellKey(pg.x, pg.z));
+          });
+
+        if (headingToMoved || onRemoved || pathUsesRemoved) {
+          recordPrevCoords?.push({ id: r.id, x: r.x, z: r.z });
+          if (onRemoved && moved.accessCell) {
+            const [ax, az] = gridToWorldCenter(moved.accessCell.x, moved.accessCell.z);
+            r.x = ax;
+            r.z = az;
+          }
+          const target =
+            r.targetBuildingId !== null
+              ? this.getBuildingById(r.targetBuildingId)
+              : this.getBuildingById(r.homeBuildingId);
+          if (target) {
+            this.assignPathToBuilding(r, target);
+          } else {
+            this.headHome(r);
+          }
+        }
+      }
+    }
   }
 
   previewRoadLine(x0: number, z0: number, x1: number, z1: number): {
@@ -551,8 +929,11 @@ export class CitySimulation {
     }
 
     const keys = toPlace.map((c) => cellKey(c.x, c.z));
-    for (const k of keys) this.roadSet.add(k);
-    this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
+    for (const k of keys) {
+      this.roadSet.add(k);
+      this.roadSourceMap.set(k, 'manual');
+    }
+    this.syncRoadMetaToState();
     this.state.treasury = round2(this.state.treasury - totalCost);
     this.state.totals.construction = round2(this.state.totals.construction + totalCost);
     this.state.today.construction = round2(this.state.today.construction + totalCost);
@@ -580,16 +961,31 @@ export class CitySimulation {
     }
 
     if (this.roadSet.has(k)) {
+      if (this.lockedRoadSet.has(k)) {
+        return { ok: false, code: 'locked_road', message: '这段道路已锁定，请先解锁后再拆除' };
+      }
+      const prevSource = this.getRoadSource(k);
       this.roadSet.delete(k);
-      this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
-      const refund = round2(BUILDING_DEFS.road.cost * 0.5);
+      this.roadSourceMap.delete(k);
+      this.syncRoadMetaToState();
+      // Auto-generated roads cost $0, so demolishing them refunds $0 to prevent money exploits.
+      const refund = prevSource === 'auto' ? 0 : round2(BUILDING_DEFS.road.cost * 0.5);
       this.state.treasury = round2(this.state.treasury + refund);
       this.state.totals.construction = round2(this.state.totals.construction - refund);
       this.refreshConnectivity();
       this.geometryVersion++;
-      this.undoStack.push({ kind: 'restore_roads', roadKeys: [k], costPaid: refund });
+      this.undoStack.push({
+        kind: 'restore_roads',
+        roadKeys: [k],
+        costPaid: refund,
+        sources: [{ key: k, source: prevSource }],
+      });
       if (this.undoStack.length > 25) this.undoStack.shift();
-      return { ok: true, code: 'road_demolished', message: `已拆除街道（返还 $${refund}）` };
+      return {
+        ok: true,
+        code: 'road_demolished',
+        message: refund > 0 ? `已拆除街道（返还 $${refund}）` : '已清理自动支路（免费生成，无退款）',
+      };
     }
 
     const bId = this.cellToBuildingId.get(k);
@@ -662,14 +1058,89 @@ export class CitySimulation {
       const def = BUILDING_DEFS[b.defId];
       const res = this.demolishBuilding(b.id, false);
       if (!res.ok) return res;
+      if (action.addedAutoRoads && action.addedAutoRoads.length > 0) {
+        for (const rk of action.addedAutoRoads) {
+          if (this.getRoadSource(rk) === 'auto' && !this.lockedRoadSet.has(rk)) {
+            this.roadSet.delete(rk);
+            this.roadSourceMap.delete(rk);
+          }
+        }
+        this.syncRoadMetaToState();
+        this.refreshConnectivity();
+        this.geometryVersion++;
+      }
       const extraRefund = round2(def.cost * 0.5);
       this.state.treasury = round2(this.state.treasury + extraRefund);
       this.state.totals.construction = round2(this.state.totals.construction - extraRefund);
       return { ok: true, code: 'undone', message: `已撤销建造「${def.name}」` };
     }
+    if (action.kind === 'move_building') {
+      const b = this.getBuildingById(action.buildingId);
+      if (!b) return { ok: false, code: 'undo_stale', message: '目标建筑已不存在' };
+      const def = BUILDING_DEFS[b.defId];
+      const prevCells = getFootprintCells(action.prevGx, action.prevGz, def.width, def.depth, action.prevRotation);
+      for (const c of prevCells) {
+        const k = cellKey(c.x, c.z);
+        const occId = this.cellToBuildingId.get(k);
+        if (occId !== undefined && occId !== b.id) {
+          return { ok: false, code: 'undo_blocked', message: '原位置已被新建筑占用，无法撤销移动' };
+        }
+      }
+      const [curCx, curCz] = this.getBuildingWorldCenter(b);
+      const curCells = getFootprintCells(b.gx, b.gz, def.width, def.depth, b.rotation);
+      for (const c of curCells) this.cellToBuildingId.delete(cellKey(c.x, c.z));
+
+      b.gx = action.prevGx;
+      b.gz = action.prevGz;
+      b.rotation = action.prevRotation;
+      for (const c of prevCells) this.cellToBuildingId.set(cellKey(c.x, c.z), b.id);
+      const [prevCx, prevCz] = this.getBuildingWorldCenter(b);
+
+      const removedNow = new Set<number>();
+      for (const rk of action.addedAutoRoads) {
+        if (this.getRoadSource(rk) === 'auto' && !this.lockedRoadSet.has(rk)) {
+          this.roadSet.delete(rk);
+          this.roadSourceMap.delete(rk);
+          removedNow.add(rk);
+        }
+      }
+      for (const item of action.removedAutoRoads) {
+        const k = item.key;
+        if (!this.cellToBuildingId.has(k) && !this.roadSet.has(k)) {
+          this.roadSet.add(k);
+          this.roadSourceMap.set(k, item.source);
+        }
+      }
+      this.syncRoadMetaToState();
+      this.refreshConnectivity();
+      this.geometryVersion++;
+
+      // Re-sync moved/rerouted residents without rolling back subsequent wages or life events.
+      const prevMap = new Map(action.prevResidentCoords.map((p) => [p.id, p]));
+      this.rerouteResidentsAfterMove(b, curCx, curCz, prevCx, prevCz, removedNow);
+      for (const r of this.state.residents) {
+        const saved = prevMap.get(r.id);
+        if (!saved) continue;
+        if (
+          (r.activity === 'home_rest' && r.homeBuildingId === b.id) ||
+          (r.activity === 'working' && r.workplaceId === b.id) ||
+          ((r.activity === 'shopping' || r.activity === 'leisure') && r.targetBuildingId === b.id)
+        ) {
+          r.x = saved.x;
+          r.z = saved.z;
+        } else if (r.activity.startsWith('commuting_') && r.targetBuildingId === b.id) {
+          this.assignPathToBuilding(r, b);
+        }
+      }
+      return { ok: true, code: 'undone', message: `已撤销移动「${def.name}」并恢复受影响道路` };
+    }
     if (action.kind === 'remove_roads') {
-      for (const k of action.roadKeys) this.roadSet.delete(k);
-      this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
+      for (const k of action.roadKeys) {
+        this.roadSet.delete(k);
+        this.roadSourceMap.delete(k);
+        this.lockedRoadSet.delete(k);
+      }
+      this.syncRoadMetaToState();
       this.state.treasury = round2(this.state.treasury + action.refund);
       this.state.totals.construction = round2(this.state.totals.construction - action.refund);
       this.refreshConnectivity();
@@ -677,8 +1148,12 @@ export class CitySimulation {
       return { ok: true, code: 'undone', message: `已撤销 ${action.roadKeys.length} 段街道` };
     }
     if (action.kind === 'restore_roads') {
-      for (const k of action.roadKeys) this.roadSet.add(k);
-      this.state.roads = Array.from(this.roadSet).sort((a, b) => a - b);
+      const sourceLookup = new Map(action.sources?.map((s) => [s.key, s.source]));
+      for (const k of action.roadKeys) {
+        this.roadSet.add(k);
+        this.roadSourceMap.set(k, sourceLookup.get(k) ?? 'manual');
+      }
+      this.syncRoadMetaToState();
       this.state.treasury = round2(this.state.treasury - action.costPaid);
       this.state.totals.construction = round2(this.state.totals.construction + action.costPaid);
       this.refreshConnectivity();
@@ -1926,14 +2401,12 @@ export class CitySimulation {
   }
 
   getOnboardingSteps(): OnboardingStep[] {
-    const hasExtraRoad = this.connectedRoadSet.size > MAP_CONFIG.starterRoadEndX + 2;
     const hasHome = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].housingCapacity > 0 && b.roadConnected);
     const hasJob = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'employment' && b.roadConnected);
     const hasShop = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'commercial' && b.roadConnected);
     const hasCivic = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'civic' && b.roadConnected);
     return [
-      { id: 'road', title: '从青绿信标拖拽延伸街道', why: '建筑必须连通西侧主干道才能正常入住与营业', done: hasExtraRoad },
-      { id: 'home', title: '建造独栋或联排住宅', why: '吸引拥有独立人生与积蓄的新居民迁入', done: hasHome },
+      { id: 'home', title: '直接建造独栋或联排住宅', why: '无需先铺路，系统会自动免费接通主干道并迎接新居民', done: hasHome },
       { id: 'job', title: '建造创意工坊提供岗位', why: '居民有工资后才能消费并缴纳个人所得税', done: hasJob },
       { id: 'shop', title: '开设便利店形成内循环', why: '承接居民日常消费并带来销售税收', done: hasShop },
       { id: 'park', title: '点缀街心公园提升幸福', why: '居民健康交友并向「初建社区」里程碑迈进', done: hasCivic },
