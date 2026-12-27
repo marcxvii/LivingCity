@@ -1,3 +1,5 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BRIDGE_Z, riverbankScenery, valleyGeometry } from './Riverbank';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
@@ -381,23 +383,17 @@ export class CityRenderer {
 
   private buildTerrainAndRiver(): void {
     const size = 1480;
-    const segs = 156;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
-    geo.rotateX(-Math.PI * 0.5);
-    const pos = geo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      pos.setY(i, getTerrainHeight(pos.getX(i), pos.getZ(i)));
-    }
-    geo.computeVertexNormals();
+    const geo = valleyGeometry(size);
     const terrain = new THREE.Mesh(geo, createTerrainMaterial());
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
-    const waterGeo = new THREE.PlaneGeometry(160, size, 16, 48);
+    const waterGeo = new THREE.PlaneGeometry(2, size, 2, 370);
     waterGeo.rotateX(-Math.PI * 0.5);
     const waterPos = waterGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < waterPos.count; i++) {
-      waterPos.setX(i, getRiverCenterX(waterPos.getZ(i)) + waterPos.getX(i));
+      const z = waterPos.getZ(i);
+      waterPos.setX(i, getRiverCenterX(z) + waterPos.getX(i) * (getRiverHalfWidth(z) + 6));
     }
     waterGeo.computeVertexNormals();
     const water = new THREE.Mesh(waterGeo, createRiverWaterMaterial());
@@ -458,29 +454,59 @@ export class CityRenderer {
   }
 
   private buildRiverFootbridge(): void {
-    const bz = -36;
+    const bz = BRIDGE_Z;
     const cx = getRiverCenterX(bz);
     const span = getRiverHalfWidth(bz) * 2 + 18;
     const g = new THREE.Group();
     const stone = new THREE.MeshStandardNodeMaterial({ color: 0xded6c5, roughness: 0.84 });
     const trim = new THREE.MeshStandardNodeMaterial({ color: 0xc9b99e, roughness: 0.82 });
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 1.2, 6.4), stone);
-    deck.position.set(cx, 2.4, bz);
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    g.add(deck);
-    for (const s of [-1, 1]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(span, 0.9, 0.55), trim);
-      rail.position.set(cx, 3.3, bz + s * 2.95);
-      rail.castShadow = true;
-      g.add(rail);
+    const half = span / 2;
+    const end = half - 6;
+    const bay = end * 2 / 3;
+    const profile = new THREE.Shape();
+    profile.moveTo(-end, -2);
+    for (let i = 0; i < 3; i++) {
+      const left = -end + i * bay + 1;
+      const right = left + bay - 2;
+      profile.lineTo(left, -2);
+      profile.lineTo(left, 0);
+      profile.absellipse((left + right) / 2, 0, (right - left) / 2, 2.35, Math.PI, 0, true);
+      profile.lineTo(right, -2);
     }
-    for (const px of [-16, 0, 16]) {
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(3.2, 5.4, 7.0), trim);
-      pier.position.set(cx + px, -0.5, bz);
-      pier.castShadow = true;
-      g.add(pier);
+    profile.lineTo(end, -2);
+    profile.lineTo(end, 3);
+    profile.lineTo(-end, 3);
+    profile.closePath();
+    const arches = new THREE.ExtrudeGeometry(profile, {
+      depth: 6.2, bevelSize: 0.06, bevelThickness: 0.06, bevelSegments: 1, curveSegments: 10,
+    });
+    const bridge = new THREE.Mesh(arches, stone);
+    bridge.position.set(cx, 0, bz - 3.1);
+    bridge.castShadow = bridge.receiveShadow = true;
+    g.add(bridge);
+
+    // Merge masonry by finish so the stair treads and balusters share draw calls.
+    const blocks: THREE.BoxGeometry[] = [];
+    function block(x: number, y: number, z: number, w: number, h: number, d: number) {
+      blocks.push(new THREE.BoxGeometry(w, h, d).translate(cx + x, y, bz + z));
     }
+    block(0, 3.08, 0, end * 2, 0.16, 6.6);
+    for (const side of [-1, 1]) {
+      for (let step = 0; step < 16; step++) {
+        const top = 3.16 * (16 - step) / 16;
+        block(side * (end + (step + 0.5) * 6 / 16), (top - 1) / 2, 0, 6 / 16, top + 1, 6.4);
+      }
+      block(0, 4.08, side * 3, end * 2, 0.2, 0.48);
+      for (let i = 0; i <= 42; i++) {
+        const post = i % 14 === 0;
+        const x = end * (i / 21 - 1);
+        block(x, 3.62, side * 3, post ? 0.64 : 0.2, post ? 1.22 : 0.9, post ? 0.64 : 0.23);
+        if (post) block(x, 4.31, side * 3, 0.8, 0.17, 0.8);
+      }
+    }
+    const details = new THREE.Mesh(mergeGeometries(blocks), trim);
+    details.castShadow = details.receiveShadow = true;
+    g.add(details);
     this.scene.add(g);
   }
 
@@ -619,23 +645,7 @@ export class CityRenderer {
       placements[pick]!.push({ x: jx, y: h - 0.1, z: jz, s: 0.88 + rand() * 0.92, rot: rand() * Math.PI * 2 });
     }
 
-    const rockGeo = new THREE.DodecahedronGeometry(1.3, 1);
-    const rockMat = new THREE.MeshStandardNodeMaterial({ color: 0xc2bcb0, roughness: 0.92 });
-    const rockIm = new THREE.InstancedMesh(rockGeo, rockMat, 72);
-    const rDummy = new THREE.Object3D();
-    for (let i = 0; i < 72; i++) {
-      const wz = (rand() - 0.5) * 440;
-      const side = rand() > 0.5 ? 1 : -1;
-      const wx = getRiverCenterX(wz) + side * (getRiverHalfWidth(wz) + 2.5 + rand() * 6.5);
-      rDummy.position.set(wx, getTerrainHeight(wx, wz) + 0.15, wz);
-      rDummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
-      rDummy.scale.set(0.8 + rand() * 1.4, 0.45 + rand() * 0.55, 0.8 + rand() * 1.4);
-      rDummy.updateMatrix();
-      rockIm.setMatrixAt(i, rDummy.matrix);
-    }
-    rockIm.instanceMatrix.needsUpdate = true;
-    rockIm.receiveShadow = true;
-    this.scene.add(rockIm);
+    this.scene.add(riverbankScenery(rand));
 
     const dummy = new THREE.Object3D();
     for (const [key, list] of Object.entries(placements)) {

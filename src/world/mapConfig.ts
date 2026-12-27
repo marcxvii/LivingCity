@@ -58,33 +58,25 @@ export function getTerrainHeight(wx: number, wz: number): number {
   const rw = getRiverHalfWidth(wz);
   const rDist = Math.abs(wx - rc);
 
-  // Riverbed channel
-  if (rDist < rw + 9) {
-    const t = Math.max(0, Math.min(1, (rDist - rw * 0.42) / (rw * 0.58 + 9)));
-    const smooth = t * t * (3 - 2 * t);
-    return -3.2 * (1 - smooth);
-  }
-
-  // Playable flat meadow plateau (west of river, smooth zero height for clean building placement!)
+  const bank = rDist - rw;
+  const bed = -3.2 * (1 - smoothRamp(rw * 0.42, rw + 9, rDist));
   const edgeDist = Math.max(Math.abs(wx), Math.abs(wz));
-  if (edgeDist < 228) {
-    // Gentle scenic bluff strictly beyond east bank far away from starter town
-    if (wx > rc + rw + 20) {
-      const bluffT = Math.min(1, (wx - (rc + rw + 20)) / 36);
-      const smooth = bluffT * bluffT * (3 - 2 * bluffT);
-      return smooth * 2.2 + Math.sin(wz * 0.025) * smooth * 0.8;
-    }
-    return 0;
-  }
+  const bluff = smoothRamp(20, 56, wx - rc - rw) * (2.2 + Math.sin(wz * 0.025) * 0.8);
+  if (edgeDist <= 228) return bed + bluff;
 
-  // Outer rolling hills surrounding the valley diorama (wide gentle slope, zero harsh cliffs!)
-  const rimT = Math.min(1, (edgeDist - 228) / 260);
-  const s = rimT * rimT * (3 - 2 * rimT);
+  // Fade the east bluff into the rim and gradually close the valley beyond the map.
+  const s = smoothRamp(228, 488, edgeDist);
   const hills =
     Math.sin(wx * 0.009 + 0.7) * Math.cos(wz * 0.008) * 14 +
     Math.sin(wx * 0.005 - wz * 0.006) * 16 +
     24;
-  return s * Math.max(5, hills);
+  const rise = Math.max(smoothRamp(9, 80, bank), smoothRamp(430, 630, Math.abs(wz)));
+  return bed + bluff * (1 - s) + s * rise * Math.max(5, hills);
+}
+
+function smoothRamp(start: number, end: number, value: number): number {
+  const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
+  return t * t * (3 - 2 * t);
 }
 
 /** Scenic natural grove positions generated deterministically outside the core buildable starter block. */

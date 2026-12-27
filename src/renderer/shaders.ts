@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
+  uv,
   vec2,
   vec3,
   float,
@@ -87,14 +88,17 @@ export function createRiverWaterMaterial() {
   });
 
   const wp = positionWorld.xz;
-  const w1 = sin(wp.x.mul(0.22).add(wp.y.mul(0.14)).add(time.mul(1.25)));
+  const drift = sin(wp.y.mul(0.31).add(wp.x.mul(0.18))).mul(1.4);
+  const w1 = sin(wp.x.mul(0.22).add(drift).add(wp.y.mul(0.14)).add(time.mul(1.25)));
   const w2 = cos(wp.x.mul(0.36).sub(wp.y.mul(0.28)).sub(time.mul(0.92)));
   const w3 = sin(wp.y.mul(0.12).add(time.mul(0.68)));
   const shimmer = w1.mul(0.4).add(w2.mul(0.35)).add(w3.mul(0.25)).mul(0.5).add(0.5);
 
   const deep = vec3(0.11, 0.44, 0.62);
-  const shallow = vec3(0.30, 0.69, 0.78);
-  mat.colorNode = mix(deep, shallow, smoothstep(0.22, 0.85, shimmer));
+  const bank = smoothstep(0.51, 0.84, uv().x.mul(2).sub(1).abs());
+  const ripple = sin(wp.y.mul(3.8).add(drift.mul(3)).add(time.mul(1.7)));
+  const tint = bank.mul(0.68).add(shimmer.mul(0.26)).add(ripple.mul(0.04));
+  mat.colorNode = mix(deep, vec3(0.36, 0.78, 0.68), tint);
   mat.roughnessNode = mix(float(0.08), float(0.22), shimmer);
   mat.emissiveNode = vec3(0.06, 0.16, 0.22).mul(pow(shimmer, float(3.0)).mul(0.34));
   return mat;
