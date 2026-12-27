@@ -1,0 +1,191 @@
+import { useEffect, useState } from 'react';
+import {
+  Briefcase,
+  Home,
+  Landmark,
+  Lock,
+  RotateCw,
+  Route,
+  Store,
+  Trash2,
+  Trees,
+} from 'lucide-react';
+import {
+  BUILDING_LIST,
+  CATEGORY_META,
+  type BuildingCategory,
+} from '../content/buildings';
+import { gameController, type HoverHint } from '../game/GameController';
+import { useGameStore } from '../game/useGameStore';
+
+const CAT_ICONS: Record<BuildingCategory | 'demolish', React.ReactNode> = {
+  road: <Route size={18} />,
+  residential: <Home size={18} />,
+  commercial: <Store size={18} />,
+  employment: <Briefcase size={18} />,
+  civic: <Landmark size={18} />,
+  landscape: <Trees size={18} />,
+  demolish: <Trash2 size={18} />,
+};
+
+export function BuildToolbar() {
+  const activeCategory = useGameStore((s) => s.activeCategory);
+  const tool = useGameStore((s) => s.tool);
+  const hud = useGameStore((s) => s.hud);
+  const setActiveCategory = useGameStore((s) => s.setActiveCategory);
+  const setTool = useGameStore((s) => s.setTool);
+  const rotateBuildTool = useGameStore((s) => s.rotateBuildTool);
+  const [hover, setHover] = useState<HoverHint>({ gx: null, gz: null });
+
+  useEffect(() => gameController.onHoverChange(setHover), []);
+
+  const unlocked = new Set(hud?.milestone.unlockedIds ?? []);
+  const treasury = hud?.treasury ?? 0;
+
+  const itemsInCategory =
+    activeCategory && activeCategory !== 'demolish'
+      ? BUILDING_LIST.filter((b) => b.category === activeCategory)
+      : [];
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-3.5 z-20 flex flex-col items-center gap-2 px-4">
+      {/* Live placement tooltip / price feedback */}
+      {tool.kind !== 'select' && (
+        <div className="lc-panel-sm pointer-events-auto flex items-center gap-3 rounded-full px-4 py-1 text-[13px]">
+          {tool.kind === 'demolish' ? (
+            <span className="font-semibold text-[var(--lc-danger)]">拆除模式 · 点击建筑或街道拆除（返还 50%）</span>
+          ) : tool.defId === 'road' ? (
+            <span className="font-medium text-[var(--lc-ink)]">
+              拖拽铺设街道
+              {hover.cost !== undefined && hover.cost > 0 ? (
+                <span className="ml-2 tabular-nums font-bold text-[var(--lc-accent)]">预计 ${hover.cost}</span>
+              ) : null}
+            </span>
+          ) : (
+            <>
+              <span className="font-semibold text-[var(--lc-ink)]">
+                旋转 {tool.rotation * 90}° (R)
+              </span>
+              {hover.warning ? (
+                <span className="font-semibold text-[var(--lc-amber)]">{hover.warning}</span>
+              ) : (
+                <span className="text-[var(--lc-ink-muted)]">点击放置 · 右键拖动旋转镜头 · Esc 退出</span>
+              )}
+              <button
+                type="button"
+                onClick={() => rotateBuildTool()}
+                className="lc-btn flex items-center gap-1 rounded-full bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[13px] font-semibold"
+              >
+                <RotateCw size={13} />
+                旋转
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Expandable Building Palette above Category Dock */}
+      {itemsInCategory.length > 0 && (
+        <div className="lc-panel pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[920px]">
+          {itemsInCategory.map((def) => {
+            const isLocked = def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
+            const canAfford = treasury >= def.cost;
+            const selected = tool.kind === 'build' && tool.defId === def.id;
+            return (
+              <button
+                key={def.id}
+                type="button"
+                disabled={isLocked}
+                onClick={() => setTool({ kind: 'build', defId: def.id, rotation: 0 })}
+                className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                  selected
+                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)]'
+                    : isLocked
+                      ? 'border-[var(--lc-border)] bg-[rgba(220,214,200,0.45)] opacity-70 cursor-not-allowed'
+                      : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] hover:border-[var(--lc-border-strong)]'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="h-4 w-4 rounded-md border border-black/15 shrink-0"
+                      style={{
+                        background: `linear-gradient(135deg, ${def.swatchColor} 50%, ${def.accentColor} 50%)`,
+                      }}
+                    />
+                    <span className="text-[14px] font-bold text-[var(--lc-ink)]">{def.name}</span>
+                  </div>
+                  {isLocked ? (
+                    <Lock size={14} className="text-[var(--lc-ink-muted)]" />
+                  ) : (
+                    <span
+                      className={`tabular-nums text-[13px] font-bold ${
+                        canAfford ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-danger)]'
+                      }`}
+                    >
+                      ${def.cost}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 line-clamp-2 text-[13px] leading-snug text-[var(--lc-ink-muted)]">
+                  {isLocked ? `需达成里程碑 #${def.unlockMilestone} 解锁` : def.shortDesc}
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-x-2.5 text-[13px] font-medium text-[var(--lc-ink)] tabular-nums">
+                  {def.housingCapacity > 0 && <span>住 {def.housingCapacity} 人</span>}
+                  {def.jobCapacity > 0 && <span>岗 {def.jobCapacity} · 薪 ${def.wagePerDay}</span>}
+                  {def.happinessBonus > 0 && <span>幸福 +{def.happinessBonus}</span>}
+                  {def.dailyUpkeep > 0 && <span className="text-[var(--lc-ink-muted)]">维护 ${def.dailyUpkeep}/日</span>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main 7-category Construction Dock */}
+      <div className="lc-panel pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
+        {CATEGORY_META.map((cat) => {
+          const isDemolish = cat.id === 'demolish';
+          const isActive = isDemolish ? tool.kind === 'demolish' : activeCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => {
+                if (isDemolish) {
+                  const next = tool.kind === 'demolish';
+                  setActiveCategory(next ? null : 'demolish');
+                  setTool(next ? { kind: 'select' } : { kind: 'demolish' });
+                } else if (activeCategory === cat.id) {
+                  setActiveCategory(null);
+                  setTool({ kind: 'select' });
+                } else {
+                  setActiveCategory(cat.id);
+                  if (cat.id === 'road') setTool({ kind: 'build', defId: 'road', rotation: 0 });
+                  else if (cat.id === 'landscape') setTool({ kind: 'build', defId: 'decor_tree', rotation: 0 });
+                  else {
+                    const first = BUILDING_LIST.find((b) => b.category === cat.id);
+                    if (first && (first.unlockMilestone === 0 || unlocked.has(first.unlockMilestone))) {
+                      setTool({ kind: 'build', defId: first.id, rotation: 0 });
+                    }
+                  }
+                }
+              }}
+              className={`lc-btn flex flex-col items-center justify-center rounded-xl px-4 py-1.5 min-w-[66px] ${
+                isActive
+                  ? isDemolish
+                    ? 'bg-[var(--lc-danger)] text-white'
+                    : 'bg-[var(--lc-accent)] text-white'
+                  : 'text-[var(--lc-ink)] hover:bg-[var(--lc-surface-soft)]'
+              }`}
+              title={`${cat.label} (${cat.hotkey})`}
+            >
+              {CAT_ICONS[cat.id]}
+              <span className="mt-0.5 text-[13px] font-semibold">{cat.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

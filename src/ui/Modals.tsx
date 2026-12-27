@@ -1,0 +1,214 @@
+import { useEffect, useState } from 'react';
+import { Save, Trash2, X } from 'lucide-react';
+import { gameController } from '../game/GameController';
+import { useGameStore } from '../game/useGameStore';
+import type { SaveSlotRecord } from '../persistence/saveStore';
+
+export function SettingsModal() {
+  const show = useGameStore((s) => s.showSettings);
+  const setShow = useGameStore((s) => s.setShowSettings);
+  const audioEnabled = useGameStore((s) => s.audioEnabled);
+  const audioVolume = useGameStore((s) => s.audioVolume);
+  const showPerfHud = useGameStore((s) => s.showPerfHud);
+  const showGuide = useGameStore((s) => s.showGuide);
+  const perf = useGameStore((s) => s.perf);
+  const hud = useGameStore((s) => s.hud);
+  const setAudioEnabled = useGameStore((s) => s.setAudioEnabled);
+  const setAudioVolume = useGameStore((s) => s.setAudioVolume);
+  const setShowPerfHud = useGameStore((s) => s.setShowPerfHud);
+  const setShowGuide = useGameStore((s) => s.setShowGuide);
+  const [cityInput, setCityInput] = useState(hud?.cityName ?? '晴岚湾');
+
+  useEffect(() => {
+    if (show && hud) setCityInput(hud.cityName);
+  }, [show, hud]);
+
+  if (!show) return null;
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/25 backdrop-blur-[2px]">
+      <div className="lc-panel w-[420px] rounded-2xl p-5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[18px] font-bold">游戏设置</h2>
+          <button type="button" onClick={() => setShow(false)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4 text-[14px]">
+          <label className="block">
+            <span className="text-[var(--lc-ink-muted)]">城市名称</span>
+            <div className="mt-1 flex gap-2">
+              <input
+                type="text"
+                value={cityInput}
+                onChange={(e) => setCityInput(e.target.value)}
+                maxLength={20}
+                className="flex-1 rounded-xl border border-[var(--lc-border)] bg-white/80 px-3 py-1.5 text-[14px] outline-none focus:border-[var(--lc-accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => gameController.setCityName(cityInput)}
+                className="lc-btn rounded-xl bg-[var(--lc-accent)] px-3 py-1.5 font-semibold text-white"
+              >
+                改名
+              </button>
+            </div>
+          </label>
+
+          <div className="flex items-center justify-between">
+            <span>音效开关</span>
+            <button
+              type="button"
+              onClick={() => setAudioEnabled(!audioEnabled)}
+              className={`lc-btn rounded-full px-3.5 py-1 text-[13px] font-semibold ${
+                audioEnabled ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+              }`}
+            >
+              {audioEnabled ? '已开启' : '已静音'}
+            </button>
+          </div>
+
+          <label className="block">
+            <div className="flex justify-between">
+              <span>音效音量</span>
+              <span className="tabular-nums text-[var(--lc-ink-muted)]">{Math.round(audioVolume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={audioVolume}
+              onChange={(e) => setAudioVolume(Number(e.target.value))}
+              className="mt-1 w-full accent-[var(--lc-accent)]"
+            />
+          </label>
+
+          <div className="flex items-center justify-between">
+            <span>显示新手引导条</span>
+            <button
+              type="button"
+              onClick={() => setShowGuide(!showGuide)}
+              className={`lc-btn rounded-full px-3.5 py-1 text-[13px] font-semibold ${
+                showGuide ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+              }`}
+            >
+              {showGuide ? '显示' : '隐藏'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span>显示性能与后端信息</span>
+            <button
+              type="button"
+              onClick={() => setShowPerfHud(!showPerfHud)}
+              className={`lc-btn rounded-full px-3.5 py-1 text-[13px] font-semibold ${
+                showPerfHud ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink-muted)]'
+              }`}
+            >
+              {showPerfHud ? '显示' : '隐藏'}
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-[var(--lc-surface-soft)] p-3 text-[13px] text-[var(--lc-ink-muted)] space-y-1">
+            <div className="font-semibold text-[var(--lc-ink)]">操作快捷键</div>
+            <div>WASD / 方向键平移 · 右键拖动旋转视角 · 滚轮缩放</div>
+            <div>1–6 切换建设分类 · R 旋转建筑 · B 拆除 · 空格 暂停 · Ctrl+Z 撤销</div>
+            <div className="pt-1 tabular-nums">渲染器：{perf.rendererLabel}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SavesModal() {
+  const show = useGameStore((s) => s.showSaves);
+  const setShow = useGameStore((s) => s.setShowSaves);
+  const [slots, setSlots] = useState<Array<Omit<SaveSlotRecord, 'simState'>>>([]);
+
+  const refresh = async () => {
+    setSlots(await gameController.listSaves());
+  };
+
+  useEffect(() => {
+    if (show) refresh();
+  }, [show]);
+
+  if (!show) return null;
+  const fixedSlots = [
+    { id: 'slot_auto', label: '自动存档' },
+    { id: 'slot_1', label: '存档位 1' },
+    { id: 'slot_2', label: '存档位 2' },
+    { id: 'slot_3', label: '存档位 3' },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/25 backdrop-blur-[2px]">
+      <div className="lc-panel w-[460px] rounded-2xl p-5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[18px] font-bold">存档与读档（IndexedDB 本地保存）</h2>
+          <button type="button" onClick={() => setShow(false)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-2.5">
+          {fixedSlots.map((fs) => {
+            const meta = slots.find((x) => x.slotId === fs.id);
+            return (
+              <div
+                key={fs.id}
+                className="flex items-center justify-between rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] p-3"
+              >
+                <div>
+                  <div className="text-[14px] font-bold text-[var(--lc-ink)]">{fs.label}</div>
+                  <div className="tabular-nums text-[13px] text-[var(--lc-ink-muted)]">
+                    {meta
+                      ? `${meta.cityName} · 第 ${meta.day} 天 · ${meta.population} 人 · $${meta.treasury}`
+                      : '空存档位'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      gameController.saveSlot(fs.id);
+                      window.setTimeout(refresh, 250);
+                    }}
+                    className="lc-btn flex items-center gap-1 rounded-lg bg-[var(--lc-accent)] px-2.5 py-1 text-[13px] font-semibold text-white"
+                  >
+                    <Save size={13} />
+                    保存
+                  </button>
+                  {meta && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => gameController.loadSlot(fs.id)}
+                        className="lc-btn rounded-lg bg-[var(--lc-accent-soft)] px-2.5 py-1 text-[13px] font-semibold text-[var(--lc-accent)]"
+                      >
+                        读取
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await gameController.deleteSave(fs.id);
+                          refresh();
+                        }}
+                        className="lc-btn rounded-lg p-1.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger-soft)]"
+                        title="删除存档"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

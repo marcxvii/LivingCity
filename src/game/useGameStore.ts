@@ -1,0 +1,130 @@
+import { create } from 'zustand';
+import type { BuildingCategory, BuildingDefId } from '../content/buildings';
+import type { HudSnapshot } from '../simulation/types';
+
+export type ActiveTool =
+  | { kind: 'select' }
+  | { kind: 'build'; defId: BuildingDefId; rotation: number }
+  | { kind: 'demolish' };
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  tone: 'info' | 'good' | 'warn' | 'error';
+}
+
+export interface PerfStats {
+  backend: 'WebGPU' | 'WebGL2' | 'Init';
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  rendererLabel: string;
+}
+
+interface GameUiState {
+  started: boolean;
+  loading: boolean;
+  loadProgress: number;
+  loadLabel: string;
+  activeCategory: BuildingCategory | 'demolish' | null;
+  tool: ActiveTool;
+  hud: HudSnapshot | null;
+  followResidentId: number | null;
+  showGuide: boolean;
+  showMilestones: boolean;
+  showDiagnostics: boolean;
+  showSettings: boolean;
+  showSaves: boolean;
+  showPerfHud: boolean;
+  audioEnabled: boolean;
+  audioVolume: number;
+  hasAutoSave: boolean;
+  toasts: ToastItem[];
+  perf: PerfStats;
+  setStarted: (v: boolean) => void;
+  setLoading: (loading: boolean, label?: string, pct?: number) => void;
+  setActiveCategory: (cat: BuildingCategory | 'demolish' | null) => void;
+  setTool: (tool: ActiveTool) => void;
+  rotateBuildTool: () => void;
+  setHud: (hud: HudSnapshot) => void;
+  setFollowResidentId: (id: number | null) => void;
+  setShowGuide: (v: boolean) => void;
+  setShowMilestones: (v: boolean) => void;
+  setShowDiagnostics: (v: boolean) => void;
+  setShowSettings: (v: boolean) => void;
+  setShowSaves: (v: boolean) => void;
+  setShowPerfHud: (v: boolean) => void;
+  setAudioEnabled: (v: boolean) => void;
+  setAudioVolume: (v: number) => void;
+  setHasAutoSave: (v: boolean) => void;
+  pushToast: (text: string, tone?: ToastItem['tone']) => void;
+  dismissToast: (id: number) => void;
+  setPerf: (perf: PerfStats) => void;
+}
+
+let toastSeq = 1;
+
+export const useGameStore = create<GameUiState>((set) => ({
+  started: false,
+  loading: true,
+  loadProgress: 10,
+  loadLabel: '正在准备晴岚湾地图…',
+  activeCategory: null,
+  tool: { kind: 'select' },
+  hud: null,
+  followResidentId: null,
+  showGuide: true,
+  showMilestones: false,
+  showDiagnostics: false,
+  showSettings: false,
+  showSaves: false,
+  showPerfHud: true,
+  audioEnabled: true,
+  audioVolume: 0.65,
+  hasAutoSave: false,
+  toasts: [],
+  perf: {
+    backend: 'Init',
+    fps: 0,
+    frameMs: 0,
+    drawCalls: 0,
+    triangles: 0,
+    rendererLabel: '初始化中',
+  },
+  setStarted: (started) => set({ started }),
+  setLoading: (loading, label, pct) =>
+    set((s) => ({
+      loading,
+      loadLabel: label ?? s.loadLabel,
+      loadProgress: pct ?? s.loadProgress,
+    })),
+  setActiveCategory: (activeCategory) => set({ activeCategory }),
+  setTool: (tool) => set({ tool }),
+  rotateBuildTool: () =>
+    set((s) =>
+      s.tool.kind === 'build'
+        ? { tool: { ...s.tool, rotation: (s.tool.rotation + 1) % 4 } }
+        : s,
+    ),
+  setHud: (hud) => set({ hud }),
+  setFollowResidentId: (followResidentId) => set({ followResidentId }),
+  setShowGuide: (showGuide) => set({ showGuide }),
+  setShowMilestones: (showMilestones) => set({ showMilestones }),
+  setShowDiagnostics: (showDiagnostics) => set({ showDiagnostics }),
+  setShowSettings: (showSettings) => set({ showSettings }),
+  setShowSaves: (showSaves) => set({ showSaves }),
+  setShowPerfHud: (showPerfHud) => set({ showPerfHud }),
+  setAudioEnabled: (audioEnabled) => set({ audioEnabled }),
+  setAudioVolume: (audioVolume) => set({ audioVolume }),
+  setHasAutoSave: (hasAutoSave) => set({ hasAutoSave }),
+  pushToast: (text, tone = 'info') => {
+    const id = toastSeq++;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, tone }] }));
+    window.setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3400);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  setPerf: (perf) => set({ perf }),
+}));
