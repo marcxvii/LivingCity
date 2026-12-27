@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
-import { RESIDENT_SYNC_STRIDE } from '../simulation/cityEngine';
+import { StreetResidents } from './StreetResidents';
 import type { BuildingInstance } from '../simulation/types';
 import {
   getFootprintSize,
@@ -46,24 +46,6 @@ export interface RendererCallbacks {
   onCathedralState?: (state: CathedralInteractionState | null) => void;
   onDialogueChange?: (node: { speaker: string; text: string; replies: Array<{ label: string; next?: number }> } | null) => void;
   onNearCityCathedral?: (near: boolean) => void;
-}
-
-interface ResidentVisual {
-  id: number;
-  group: THREE.Group;
-  bodyMesh: THREE.Mesh;
-  headMesh: THREE.Mesh;
-  hairMesh: THREE.Mesh;
-  shadowDisc: THREE.Mesh;
-  targetX: number;
-  targetZ: number;
-  curX: number;
-  curZ: number;
-  heading: number;
-  targetHeading: number;
-  activityCode: number;
-  scale: number;
-  phase: number;
 }
 
 interface BuildingVisual {
@@ -171,7 +153,7 @@ export class CityRenderer {
 
   private roadGroup = new THREE.Group();
   private buildingGroup = new THREE.Group();
-  private residentGroup = new THREE.Group();
+  private residentGroup!: StreetResidents;
   private carGroup = new THREE.Group();
   private previewGroup = new THREE.Group();
   private gridOverlay!: THREE.LineSegments;
@@ -180,24 +162,16 @@ export class CityRenderer {
   private eventAbort = new AbortController();
 
   // Shared geometries & materials
-  private resBodyGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.88, 10);
-  private resHeadGeo = new THREE.SphereGeometry(0.23, 12, 10);
-  private resHairGeo = new THREE.SphereGeometry(0.245, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  private resShadowGeo = new THREE.PlaneGeometry(1.15, 1.15);
-  private resSkinMat = new THREE.MeshStandardNodeMaterial({ color: 0xf1d0b8, roughness: 0.72 });
   private alertGeo = new THREE.OctahedronGeometry(0.95, 0);
   private alertRedMat = new THREE.MeshBasicNodeMaterial({ color: 0xd94b45 });
   private alertAmberMat = new THREE.MeshBasicNodeMaterial({ color: 0xe39b2e });
   private crownMat = new THREE.MeshStandardNodeMaterial({ color: 0xe6bc5c, roughness: 0.35, metalness: 0.6 });
-  private residentBodyMats = new Map<number, THREE.MeshStandardNodeMaterial>();
-  private residentHairMats = new Map<number, THREE.MeshStandardNodeMaterial>();
-
   // State mirrors
   private geometry: WorldGeometrySnapshot = { version: 0, roads: [], connectedRoads: [], buildings: [] };
   private roadSet = new Set<number>();
   private connectedRoadSet = new Set<number>();
   private buildingVisuals = new Map<number, BuildingVisual>();
-  private residentVisuals = new Map<number, ResidentVisual>();
+
   private cars: CommuterCar[] = [];
   private populationCount = 0;
   private simHour = 9.5;
@@ -303,6 +277,7 @@ export class CityRenderer {
     this.setupLighting();
     this.roadTextures = createRoadTextures();
     this.contactShadowTex = createContactShadowTexture();
+    this.residentGroup = new StreetResidents(this.contactShadowTex);
 
     onProgress?.('正在生成晴岚河谷与自然地貌…', 35);
     this.buildTerrainAndRiver();
@@ -1156,71 +1131,7 @@ export class CityRenderer {
 
   public syncResidents(buf: Float32Array, hour: number): void {
     this.simHour = hour;
-    const count = Math.floor(buf.length / RESIDENT_SYNC_STRIDE);
-    const seen = new Set<number>();
-    for (let i = 0; i < count; i++) {
-      const o = i * RESIDENT_SYNC_STRIDE;
-      const id = buf[o]!;
-      const x = buf[o + 1]!;
-      const z = buf[o + 2]!;
-      const outfit = buf[o + 3]!;
-      const actCode = buf[o + 4]!;
-      const heading = buf[o + 5]!;
-      const hair = buf[o + 7]!;
-      const hScale = buf[o + 8] || 1.0;
-      seen.add(id);
-
-      let rv = this.residentVisuals.get(id);
-      if (!rv) {
-        let bodyMat = this.residentBodyMats.get(outfit);
-        if (!bodyMat) {
-          bodyMat = new THREE.MeshStandardNodeMaterial({ color: outfit, roughness: 0.72 });
-          this.residentBodyMats.set(outfit, bodyMat);
-        }
-        let hairMat = this.residentHairMats.get(hair);
-        if (!hairMat) {
-          hairMat = new THREE.MeshStandardNodeMaterial({ color: hair, roughness: 0.85 });
-          this.residentHairMats.set(hair, hairMat);
-        }
-        const group = new THREE.Group();
-        const bodyMesh = new THREE.Mesh(this.resBodyGeo, bodyMat);
-        bodyMesh.position.y = 0.66;
-        bodyMesh.castShadow = true;
-        const headMesh = new THREE.Mesh(this.resHeadGeo, this.resSkinMat);
-        headMesh.position.y = 1.32;
-        const hairMesh = new THREE.Mesh(this.resHairGeo, hairMat);
-        hairMesh.position.y = 1.35;
-        const shadowDisc = new THREE.Mesh(
-          this.resShadowGeo,
-          new THREE.MeshBasicNodeMaterial({ map: this.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.75 }),
-        );
-        shadowDisc.rotation.x = -Math.PI * 0.5;
-        shadowDisc.position.y = 0.19;
-
-        group.add(shadowDisc, bodyMesh, headMesh, hairMesh);
-        group.position.set(x, 0, z);
-        group.scale.setScalar(hScale);
-        group.traverse((c) => { c.userData = { residentId: id }; });
-        this.residentGroup.add(group);
-        rv = { id, group, bodyMesh, headMesh, hairMesh, shadowDisc, targetX: x, targetZ: z, curX: x, curZ: z, heading, targetHeading: heading, activityCode: actCode, scale: hScale, phase: (id * 1.7) % (Math.PI * 2) };
-        this.residentVisuals.set(id, rv);
-      } else {
-        rv.targetX = x;
-        rv.targetZ = z;
-        rv.targetHeading = heading;
-        rv.activityCode = actCode;
-        if (Math.abs(rv.scale - hScale) > 0.01) {
-          rv.scale = hScale;
-          rv.group.scale.setScalar(hScale);
-        }
-      }
-    }
-    for (const [id, rv] of this.residentVisuals) {
-      if (!seen.has(id)) {
-        this.residentGroup.remove(rv.group);
-        this.residentVisuals.delete(id);
-      }
-    }
+    this.residentGroup.sync(buf);
   }
 
   private getRoadLinePreviewCells(x0: number, z0: number, x1: number, z1: number) {
@@ -1476,10 +1387,9 @@ export class CityRenderer {
       }
 
       this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-      const resHits = this.raycaster.intersectObjects(this.residentGroup.children, true);
-      const visResHit = resHits.find((h) => h.object.parent?.visible && h.object.userData.residentId !== undefined);
-      if (visResHit) {
-        this.callbacks.onSelectResident?.(visResHit.object.userData.residentId as number);
+      const residentId = this.residentGroup.pick(this.raycaster);
+      if (residentId !== undefined) {
+        this.callbacks.onSelectResident?.(residentId);
         return;
       }
       const bHits = this.raycaster.intersectObjects(this.buildingGroup.children, true);
@@ -1634,7 +1544,7 @@ export class CityRenderer {
         }
 
         if (this.followResidentId !== null) {
-          const rv = this.residentVisuals.get(this.followResidentId);
+          const rv = this.residentGroup.getWalker(this.followResidentId);
           if (rv) {
             this.camTargetDesired.set(rv.curX, 0, rv.curZ);
             this.camDistanceDesired = Math.min(this.camDistanceDesired, 44);
@@ -1700,30 +1610,7 @@ export class CityRenderer {
         car.mesh.rotation.y = Math.atan2(dx, dz);
       }
 
-      // Residents interpolation & bob
-      const resLerp = 1 - Math.exp(-dt * 7.5);
-      for (const rv of this.residentVisuals.values()) {
-        rv.curX += (rv.targetX - rv.curX) * resLerp;
-        rv.curZ += (rv.targetZ - rv.curZ) * resLerp;
-        let dYaw = rv.targetHeading - rv.heading;
-        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-        rv.heading += dYaw * Math.min(1, dt * 8);
-
-        const walking = rv.activityCode === 1 || rv.activityCode === 3 || rv.activityCode === 5 || rv.activityCode === 7;
-        const outdoorIdle = rv.activityCode === 6;
-        rv.group.visible = walking || outdoorIdle || this.followResidentId === rv.id;
-        if (!rv.group.visible) continue;
-
-        const bob = walking ? Math.abs(Math.sin(this.elapsedSec * 9.5 + rv.phase)) * 0.14 : Math.sin(this.elapsedSec * 2.2 + rv.phase) * 0.03;
-        rv.group.position.set(rv.curX, 0.16, rv.curZ);
-        rv.group.rotation.y = rv.heading;
-        rv.bodyMesh.position.y = 0.66 + bob;
-        rv.headMesh.position.y = 1.32 + bob;
-        rv.hairMesh.position.y = 1.35 + bob;
-        rv.bodyMesh.rotation.z = walking ? Math.sin(this.elapsedSec * 9.5 + rv.phase) * 0.08 : 0;
-      }
-
+      this.residentGroup.update(dt, this.camera.position, this.followResidentId);
       this.renderer.render(this.scene, this.camera);
     }
 
@@ -1753,6 +1640,8 @@ export class CityRenderer {
     this.leaveCathedralIfMounted();
     this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.residentGroup?.dispose();
+    this.contactShadowTex?.dispose();
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

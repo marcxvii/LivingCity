@@ -327,8 +327,9 @@ try {
   console.log('CATHEDRAL LIFECYCLE EXIT/RE-ENTER OK');
 
   // 7. Save -> Reload -> Load Save exact check (pause first so clock doesn't advance during reload!)
+  await page.evaluate(() => window.__livingCity.setSpeed(0));
+  await waitHud(page, () => window.__livingCity.getHud()?.speed === 0, 'worker pause before save');
   const before = await page.evaluate(() => {
-    window.__livingCity.setSpeed(0);
     window.__livingCity.saveSlot('slot_1');
     return window.__livingCity.getHud();
   });

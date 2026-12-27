@@ -10,7 +10,7 @@
 | `src/world/` | `mapConfig.ts`（512×512m 网格、地形高程、晴岚河边界、自然林带允许区）、`roadNetwork.ts`（道路掩码、外部连通 BFS、带缓存的 A* 寻路） | 纯 TypeScript |
 | `src/simulation/` | `cityEngine.ts`（唯一权威 `CitySimulation`、`RESIDENT_SYNC_STRIDE = 10`）、`types.ts`（`CitySimState`、`schemaVersion: 2`）、`rng.ts`（确定性 PRNG） | 纯 TypeScript，可在 Node/Vitest 脱离 Three.js/React 独立运行 |
 | `src/workers/` | `simWorker.ts` 与 `protocol.ts`（命令桥接、`SET_POLICY`、`ADVANCE_HOURS_DEBUG`、低频 `HUD_SNAPSHOT`、定长 `Float32Array` `RENDER_SYNC` 附带 `hour`） | 仅桥接 `simulation` |
-| `src/renderer/` | `CityRenderer.ts`（Three.js `0.188.0` `WebGPURenderer`、阻尼俯视摄像机含左键拖拽平移、道路与路灯 `InstancedMesh` 合批、24 建筑 GLB 渲染、通勤车辆、居民插值、视图切换）、`shaders.ts`（TSL 动态昼夜天空穹顶、晴岚河、草地）、`textures.ts`（程序化道路/草地/接触阴影） | 不维护独立城市权威状态 |
+| `src/renderer/` | `CityRenderer.ts`（Three.js `0.188.0` `WebGPURenderer`、阻尼俯视摄像机含左键拖拽平移、道路与路灯 `InstancedMesh` 合批、24 建筑 GLB 渲染、通勤车辆、视图切换）、`StreetResidents.ts`（读取 Worker 居民缓冲，按位移驱动分件动画，55 米内及跟随目标使用近景细节，按实例索引映射居民 ID）、`shaders.ts`（TSL 动态昼夜天空穹顶、晴岚河、草地）、`textures.ts`（程序化道路/草地/接触阴影） | 不维护独立城市权威状态 |
 | `src/features/firstPerson/` | `CityWalkPhysics.ts`（基于 `@dimforge/rapier3d-compat` 由 `WorldGeometrySnapshot` 动态生成街道建筑碰撞体） | 共享主渲染与世界坐标 |
 | `src/features/cathedral/` | 解耦的圣光大教堂完整内景模块：`CathedralInteriorScene.ts`、`CathedralNPCs.ts`（Rocketbox 动画 + `syncCityVisitors` 映射真实居民）、`CathedralAudio.ts`（HRTF 空间音频与 5.2s 混响）、`CathedralPhysics.ts`（Rapier 3D）、`cathedralShaders.ts`、`cathedralTextures.ts`、`cathedralConstants.ts`、`types.ts` | 与旧 `embercity` 剧情/公寓彻底解耦，退出必须完整 `dispose()` |
 | `src/persistence/` | `saveStore.ts`（IndexedDB 多槽位存取与 `localStorage` 回退；注：外层封套 `SaveSlotEnvelope.schemaVersion` 当前仍写 `1`，内层权威 `CitySimState.schemaVersion` 为 `2` 且在 `CitySimulation.fromState` 内完成 `v1 → v2` 自动迁移） | 仅存取 `CitySimState` + 相机位姿 |

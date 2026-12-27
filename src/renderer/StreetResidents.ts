@@ -1,0 +1,207 @@
+import * as THREE from 'three/webgpu';
+import { RESIDENT_SYNC_STRIDE } from '../simulation/cityEngine';
+
+interface Walker {
+  id: number;
+  curX: number;
+  curZ: number;
+  heading: number;
+  targetX: number;
+  targetZ: number;
+  targetHeading: number;
+  activity: number;
+  outfit: number;
+  hair: number;
+  scale: number;
+  phase: number;
+  stride: number;
+}
+
+// At most 3 core shapes, 2 hairstyle/hat parts, 5 details and 7 per side.
+const PARTS_PER_PERSON = 24;
+const sides = [-1, 1];
+const skin = [0xf5c298, 0xd99a72, 0xffd4ab, 0x995e44];
+const trousers = [0x324660, 0x665147, 0x394c49];
+const leather = 0x492e29;
+const cream = 0xffe9bd;
+
+// Each visible joint is a coloured instance. Keep the picking index in draw
+// order because the number of parts changes with the camera distance.
+export class StreetResidents extends THREE.Group {
+  private walkers = new Map<number, Walker>();
+  private owners: number[] = [];
+  private rootPose = new THREE.Object3D();
+  private joint = new THREE.Object3D();
+  private color = new THREE.Color();
+  private parts!: THREE.InstancedMesh;
+  private shadows!: THREE.InstancedMesh;
+  private capacity = 0;
+
+  constructor(private shadowMap: THREE.Texture) {
+    super();
+    this.reserve(32);
+  }
+
+  private reserve(count: number) {
+    if (count <= this.capacity) return;
+    this.dispose();
+    this.capacity = THREE.MathUtils.ceilPowerOfTwo(count);
+    this.parts = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(1, 10, 7),
+      new THREE.MeshStandardNodeMaterial({ roughness: 0.82 }),
+      this.capacity * PARTS_PER_PERSON,
+    );
+    this.parts.castShadow = true;
+    this.parts.setColorAt(0, this.color);
+    this.shadows = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicNodeMaterial({ map: this.shadowMap, transparent: true, depthWrite: false }),
+      this.capacity,
+    );
+    this.parts.count = this.shadows.count = 0;
+    this.add(this.parts, this.shadows);
+  }
+
+  dispose() {
+    for (const mesh of [this.parts, this.shadows]) {
+      if (!mesh) continue;
+      this.remove(mesh);
+      mesh.dispose();
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
+  }
+
+  getWalker(id: number) {
+    return this.walkers.get(id);
+  }
+
+  pick(ray: THREE.Raycaster) {
+    const index = ray.intersectObject(this.parts, false)[0]?.instanceId;
+    return index === undefined ? undefined : this.owners[index];
+  }
+
+  sync(buf: Float32Array) {
+    const seen = new Set<number>();
+    for (let o = 0; o + RESIDENT_SYNC_STRIDE <= buf.length; o += RESIDENT_SYNC_STRIDE) {
+      const id = buf[o]!;
+      const targetX = buf[o + 1]!;
+      const targetZ = buf[o + 2]!;
+      const targetHeading = buf[o + 5]!;
+      const snapshot = {
+        id, targetX, targetZ, targetHeading, outfit: buf[o + 3]!,
+        activity: buf[o + 4]!, hair: buf[o + 7]!, scale: buf[o + 8] || 1,
+      };
+      seen.add(id);
+      const walker = this.walkers.get(id);
+      if (walker) Object.assign(walker, snapshot);
+      else this.walkers.set(id, {
+        ...snapshot, curX: targetX, curZ: targetZ, heading: targetHeading,
+        phase: id * 1.7, stride: 0,
+      });
+    }
+    for (const id of this.walkers.keys()) if (!seen.has(id)) this.walkers.delete(id);
+  }
+
+  update(dt: number, camera: THREE.Vector3, follow: number | null) {
+    let visible = 0;
+    for (const w of this.walkers.values()) {
+      if (w.activity % 2 || w.activity === 6 || w.id === follow) visible++;
+    }
+    this.reserve(visible);
+    this.parts.count = this.shadows.count = 0;
+    const blend = 1 - Math.exp(-dt * 7.5);
+    for (const w of this.walkers.values()) {
+      const dx = (w.targetX - w.curX) * blend;
+      const dz = (w.targetZ - w.curZ) * blend;
+      w.curX += dx;
+      w.curZ += dz;
+      const walking = w.activity % 2 === 1;
+      if (!walking && w.activity !== 6 && w.id !== follow) continue;
+
+      const turn = w.targetHeading - w.heading;
+      if (walking) w.heading += Math.atan2(Math.sin(turn), Math.cos(turn)) * blend;
+      // A full cycle covers about 1.4 m. Limit cadence in fast-forward,
+      // and ease to a planted stance when snapshots stop moving.
+      const travel = walking ? Math.hypot(dx, dz) / w.scale : 0;
+      w.phase += Math.min(travel * 4.5, dt * 11);
+      w.stride += (Math.min(1, travel / Math.max(dt, 0.001)) - w.stride) * blend;
+      this.rootPose.position.set(w.curX, 0.17, w.curZ);
+      this.rootPose.rotation.y = w.heading;
+      this.rootPose.scale.setScalar(w.scale);
+      this.rootPose.updateMatrix();
+      this.shadows.setMatrixAt(this.shadows.count++, this.rootPose.matrix);
+      this.draw(w, camera.distanceToSquared(this.rootPose.position) < 55 ** 2 || w.id === follow);
+    }
+    for (const mesh of [this.parts, this.shadows]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+    this.parts.instanceColor!.needsUpdate = true;
+  }
+
+  private part(id: number, color: number, x: number, y: number, z: number,
+               width: number, height: number, depth: number, tilt = 0) {
+    const p = this.joint;
+    p.position.set(x, y, z);
+    p.scale.set(width, height, depth);
+    p.rotation.x = tilt;
+    p.updateMatrix();
+    p.matrix.premultiply(this.rootPose.matrix);
+    const index = this.parts.count++;
+    this.parts.setMatrixAt(index, p.matrix);
+    this.parts.setColorAt(index, this.color.setHex(color));
+    this.owners[index] = id;
+  }
+
+  private draw(w: Walker, near: boolean) {
+    const { id, outfit, hair, phase, stride } = w;
+    const face = skin[(id * 7 + (id >> 2)) % skin.length]!;
+    const pants = trousers[id % trousers.length]!;
+    const style = id % 5;
+    const rise = 0.032 * Math.cos(phase) ** 2 * stride;
+    const swing = Math.sin(phase) * stride;
+    const head = 1.42 + rise;
+    const width = style === 0 ? 0.27 : 0.235;
+    this.part(id, outfit, 0, 0.93 + rise, 0, width, 0.38, 0.19);
+    this.part(id, face, 0, head, 0, 0.238, 0.254, 0.23);
+    this.part(id, hair, 0, head + 0.116, -0.038, 0.256, 0.188, 0.246);
+    if (style === 1) this.part(id, hair, 0, head + 0.22, -0.18, 0.13, 0.14, 0.13);
+    if (style === 2) {
+      this.part(id, cream, 0, head + 0.19, 0, 0.34, 0.036, 0.34);
+      this.part(id, cream, 0, head + 0.26, 0, 0.232, 0.124, 0.228);
+    }
+    if (style === 3) this.part(id, hair, 0, head - 0.018, -0.145, 0.262, 0.26, 0.15);
+    if (style === 4) this.part(id, outfit, 0, 0.72 + rise, 0, 0.29, 0.22, 0.235);
+    if (near) {
+      this.part(id, cream, 0, head - 0.222, 0, 0.194, 0.075, 0.19);
+      this.part(id, cream, 0, 1.058 + rise, 0.18, 0.023, 0.023, 0.018);
+      this.part(id, hair, -0.088, head + 0.14, 0.165, 0.146, 0.082, 0.068);
+      if (style === 0 || style === 2) {
+        this.part(id, leather, 0, 0.96 + rise, -0.19, 0.185, 0.226, 0.105);
+        this.part(id, 0xbe7942, 0, 1.02 + rise, -0.245, 0.176, 0.115, 0.068);
+      }
+    }
+    for (const side of sides) {
+      const step = side * swing;
+      const lift = Math.max(0, side * Math.cos(phase)) * stride * 0.105;
+      const foot = step * 0.225;
+      const x = side * 0.105;
+      const arm = step * 0.46;
+      this.part(id, outfit, side * width, 0.986 + rise, -0.21 * Math.sin(arm), 0.094, 0.252, 0.103, arm);
+      if (!near) {
+        this.part(id, pants, x, 0.37, foot / 2, 0.107, 0.37, 0.115, -step * 0.32);
+        continue;
+      }
+      this.part(id, 0x32242a, side * 0.089, head - 0.012, 0.214, 0.023, 0.033, 0.016);
+      const knee = foot / 2 + lift * 0.95;
+      this.part(id, pants, x, 0.56 + rise, knee / 2, 0.112, 0.238, 0.119, -Math.atan2(knee, 0.34));
+      this.part(id, pants, x, 0.26 + lift, (knee + foot) / 2, 0.092, 0.208, 0.096, Math.atan2(knee - foot, 0.32));
+      this.part(id, leather, x, 0.081 + lift, foot + 0.047, 0.104, 0.085, 0.163);
+      if (style === 0 || style === 2) {
+        this.part(id, 0x895230, side * width * 0.66, 1.03 + rise, 0.118, 0.032, 0.19, 0.032, -0.27);
+      }
+      this.part(id, face, side * width, 1.196 + rise - 0.449 * Math.cos(arm), -0.449 * Math.sin(arm), 0.081, 0.099, 0.086);
+    }
+  }
+}
