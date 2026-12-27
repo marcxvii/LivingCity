@@ -25,7 +25,14 @@
 - 直接以旧项目 `embercity` 的 `ember_city_cathedral_v2.blend` 与实机截图 `ch1_13_cathedral_climax.png` 为验收基准，不重新设计建筑比例。
 - **当前已还原项**：双钟楼/飞扶壁/尖顶封闭外观；完整中殿与胡桃木长椅；5 座玫瑰彩窗与地面彩色投影；穹顶与祭坛上空柔和金色圣光柱；56 支祈愿烛台；守灯人瑟琳与 Rocketbox 访客（含真实城市居民入内映射，已移除早期圆柱+球体简模）；巴赫 BWV 639 管风琴、圣母颂与 5.2s 混响。
 
-## 4. 与参考图（图 1–6）的诚实差距清单（供下轮美术精修聚焦）
+## 4. 参考图库（Agent 自主查看入口）
+美术精修与街景评审前，请先直接查看 [docs/references/README.md](references/README.md) 索引下的 8 张参考图（严禁打包进 `public/`）：
+- 整体微缩城市与建筑精修：[ref_01_town_to_city_aerial.jpg](references/ref_01_town_to_city_aerial.jpg) · [ref_02_tiny_glade_architecture.jpg](references/ref_02_tiny_glade_architecture.jpg) · [ref_03_foundation_layers_landmark.jpg](references/ref_03_foundation_layers_landmark.jpg) · [ref_04_fabledom_plaza_atmosphere.jpg](references/ref_04_fabledom_plaza_atmosphere.jpg)
+- 街道生活与滨水氛围：[ref_05_street_life_commerce.jpg](references/ref_05_street_life_commerce.jpg) · [ref_06_waterfront_promenade_residents.jpg](references/ref_06_waterfront_promenade_residents.jpg)
+- 建设交互与第一人称探索：[ref_07_road_placement_ux.jpg](references/ref_07_road_placement_ux.jpg) · [ref_08_city_exploration_mode.jpg](references/ref_08_city_exploration_mode.jpg)
+- 圣光大教堂验收标杆：`../embercity/tests/screenshots/ch1/ch1_13_cathedral_climax.png`
+
+## 5. 与参考图（图 1–6）的诚实差距清单（供下轮美术精修聚焦）
 | 维度 | 当前现状 | 距离商业级参考图的差距（待精修） |
 | --- | --- | --- |
 | **建筑立面与屋瓦细节** | 24 栋风格化基础体量，配色和谐干净 | 缺乏 *Tiny Glade* / *Town to City* 级别的立体屋瓦肌理、精细窗楣/百叶/雕花檐口、雨棚褶皱、屋顶阳台植栽与多变体色差 |

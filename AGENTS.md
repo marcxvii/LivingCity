@@ -7,6 +7,7 @@
 - **产品设计**：[docs/PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md)
 - **技术架构**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **美术规范与精修差距**：[docs/ART_DIRECTION.md](docs/ART_DIRECTION.md)
+- **参考图库（美术/交互评审前查看）**：[docs/references/README.md](docs/references/README.md)（含图 1–8，严禁打入 `public/` 或发行包）
 - **资产许可证**：[docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md)（含 `choir_ave_maria.ogg` 的 **CC BY-SA 3.0** 署名义务）
 - **圣光大教堂迁移说明**：[docs/CATHEDRAL_MIGRATION_PLAN.md](docs/CATHEDRAL_MIGRATION_PLAN.md)
 
