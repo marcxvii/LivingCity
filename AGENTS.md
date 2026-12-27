@@ -2,7 +2,7 @@
 
 **先盖房，再让路适应房子。设计能复用，居民能入住，玩家能走回家。** 允许只建一栋房。室内装修是核心玩法，交通与市政默认自动处理，移动建筑引起的自动改路免费。
 
-1. 先读[现行总纲](docs/PROJECT_CHARTER.md)和[当前计划](docs/ROADMAP.md)。用户当前指令优先。收到“继续”时，按计划中最靠前的未完成工作推进，先核对代码和最近实测。
+1. 先读[现行总纲](docs/PROJECT_CHARTER.md)和[当前计划](docs/ROADMAP.md)。用户当前指令优先。收到“继续”时，按计划的接手顺序推进，先核对代码和最近实测。02-11 至 02-18 先读[交付说明](docs/DELIVERY.md)的共用场景和对应编号。后续批次按路线图在开工时补齐当批细节并继续实现。
 2. 玩法看[设计](docs/PRODUCT_DESIGN.md)，代码看[架构](docs/ARCHITECTURE.md)。美术和交互评审前查看[美术规范](docs/ART_DIRECTION.md)及[参考图](docs/references/README.md)，参考图严禁进入 public 或发行包。
 3. 资产使用遵守[许可与署名](docs/ASSET_LICENSES.md)，包括 `choir_ave_maria.ogg` 的 CC BY-SA 3.0 要求。教堂遵循[迁移说明](docs/CATHEDRAL_MIGRATION_PLAN.md)。
 4. `docs/archive/` 是第一阶段历史材料。旧阶段编号、权重、装修限制和手动铺路要求不再指导新开发。运行中的旧功能仍须兼容。
