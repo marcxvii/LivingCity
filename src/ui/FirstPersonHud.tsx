@@ -1,3 +1,4 @@
+import { BUILDING_DEFS } from '../content/buildings';
 import { ArrowLeft, DoorOpen, Flame, Home, Landmark, Map } from 'lucide-react';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
@@ -100,14 +101,19 @@ export function FirstPersonHud() {
                     : `${walkPrompt.label}，住户都出门了`}
               </div>
             )}
-            <button
+            {walkPrompt.confirmCoffee ? <div className="lc-panel-sm flex items-center gap-3 rounded-full px-4 py-2">
+              <button className="lc-btn font-bold" onClick={() => gameController.confirmCafe(true)}>
+                从个人账户付 ${BUILDING_DEFS.shop_cafe.itemPrice} 并入座 (Enter)
+              </button>
+              <button className="lc-btn" onClick={() => gameController.confirmCafe(false)}>取消 (X)</button>
+            </div> : <button
               type="button"
               onClick={() => gameController.toggleWalkHouse()}
               className="lc-btn flex items-center gap-1.5 rounded-full bg-[var(--lc-accent)] px-5 py-2 text-[14px] font-bold text-white shadow-lg"
             >
               <DoorOpen size={16} />
               {walkPrompt.action ? walkPrompt.action + ' (E)' : walkPrompt.inside ? `走出「${walkPrompt.label}」到街道 (E)` : `推门走进「${walkPrompt.label}」(E)`}
-            </button>
+            </button>}
           </div>
         )}
 

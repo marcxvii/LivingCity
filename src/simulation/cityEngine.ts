@@ -1,3 +1,4 @@
+import { atCounter, cafeApproach, cafePoint, shopSeats, type CafeCommand, type CafeSeat } from './cafe';
 import {
   BUILDING_DEFS,
   ECONOMY_CONFIG,
@@ -203,8 +204,8 @@ const ACTIVITY_CODES: Record<ResidentActivity, number> = {
   commuting_home: 7,
 };
 
-// id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag
-export const RESIDENT_SYNC_STRIDE = 10;
+// id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag, targetId, arrivedSeat
+export const RESIDENT_SYNC_STRIDE = 12;
 
 export class CitySimulation {
   private state: CitySimState;
@@ -793,6 +794,7 @@ export class CitySimulation {
     candidate.wealth = round2(candidate.wealth - invest);
     b.businessFund = round2(b.businessFund + invest);
     b.ownerResidentId = candidate.id;
+    this.noteInvestment(b, candidate.name + '从积蓄中', invest);
     b.founderName = b.founderName ?? candidate.name;
     b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
     b.entrepreneurSinceDay = this.state.day;
@@ -816,6 +818,7 @@ export class CitySimulation {
     if (!b || !isCommercialLot(b)) {
       return { ok: false, code: 'not_commercial', message: '目标建筑不是商铺或混合楼' };
     }
+    if (!Number.isFinite(amount)) return { ok:false, code:'invalid_amount', message:'请填写注资金额' };
     const amt = round2(Math.max(40, Math.min(800, amount)));
     const playerCash = this.state.playerCash ?? 0;
     if (playerCash < amt) {
@@ -828,6 +831,7 @@ export class CitySimulation {
     // Strictly conserved transfer: playerCash -> building.businessFund
     this.state.playerCash = round2(playerCash - amt);
     b.businessFund = round2(b.businessFund + amt);
+    this.noteInvestment(b, '你从个人账户', amt);
     if (b.businessStatus === 'suspended' && b.businessFund >= BUILDING_DEFS[b.defId].wagePerDay) {
       b.businessStatus = 'no_staff';
       b.daysUnprofitable = 0;
@@ -853,6 +857,23 @@ export class CitySimulation {
     };
   }
 
+  private potentialCustomers(b: BuildingInstance) {
+    const goal = b.accessCell;
+    if (!goal || !b.roadConnected) return 0;
+    return this.state.residents.filter(r => {
+      const home = this.getBuildingById(r.homeBuildingId);
+      const start = home?.accessCell;
+      return home?.roadConnected && start && r.wealth >= BUILDING_DEFS[b.defId].itemPrice &&
+        Math.hypot(start.x - goal.x, start.z - goal.z) <= 12 &&
+        this.pathCache.findPath(this.roadSet,start,goal) !== null;
+    }).length;
+  }
+
+  private noteInvestment(b: BuildingInstance, name: string, amount: number) {
+    const count = this.potentialCustomers(b);
+    b.reopening = `第${this.state.day}天，${name}投入 $${amount}。附近有 ${count} 位居民能走到这里，也付得起。`;
+  }
+
   private updateBuildingBusinessStatus(b: BuildingInstance): void {
     const def = BUILDING_DEFS[b.defId];
     if (def.jobCapacity <= 0) {
@@ -864,7 +885,9 @@ export class CitySimulation {
       if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
-    if (b.businessStatus === 'suspended' && b.businessFund < def.wagePerDay) {
+    if ((b.businessStatus === 'suspended' || (isCommercialLot(b) && b.businessStatus === 'no_road'))
+      && b.businessFund < def.wagePerDay) {
+      b.businessStatus = 'suspended';
       if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
@@ -2258,6 +2281,7 @@ export class CitySimulation {
           const invest = computeResidentInvestment(heir, b, true);
           if (invest > 0) {
             heir.wealth = round2(heir.wealth - invest);
+            this.noteInvestment(b, heir.name + '从积蓄中', invest);
             b.businessFund = round2(b.businessFund + invest);
             b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
           }
@@ -2345,7 +2369,24 @@ export class CitySimulation {
         }
       }
     }
-    pts.push({ x: tx + ((r.id % 3) - 1) * 1.4, z: tz + (((r.id >> 1) % 3) - 1) * 1.2 });
+    if (origin?.defId === 'shop_cafe') {
+      const seat = r.shopSeat === undefined ? undefined : shopSeats(origin)[r.shopSeat];
+      const aisle = seat && seat.z > 0 ? 4 : 0.6;
+      pts.unshift(cafePoint(origin,0,aisle), ...cafeApproach(origin,pts[0]).reverse());
+      if (seat) pts.unshift(cafePoint(origin,seat.x,aisle));
+      else if (origin.workerIds.includes(r.id) && r.shopSeat === undefined) {
+        pts.unshift(cafePoint(origin,2.85,-2.7),cafePoint(origin,2.85,0.5));
+      }
+    }
+    r.shopSeat = undefined;
+    if (target.defId === 'shop_cafe') {
+      pts.push(...cafeApproach(target,pts.at(-1)), cafePoint(target,0,0.5));
+      if (r.activity === 'commuting_work') {
+        const station = target.workerIds.indexOf(r.id);
+        pts.push(cafePoint(target,2.85,0.5),cafePoint(target,2.85,-2.7),
+          cafePoint(target,(station - 1.5) * 0.92,-2.7));
+      } else pts.push(cafePoint(target,(r.id % 5 - 2) * 0.63,-0.95));
+    } else pts.push({ x: tx + ((r.id % 3) - 1) * 1.4, z: tz + (((r.id >> 1) % 3) - 1) * 1.2 });
     r.path = pts;
     r.pathIndex = 0;
   }
@@ -2384,7 +2425,7 @@ export class CitySimulation {
       const pending = this.state.pendingHours ?? 0;
       const dt = Math.min(step - pending, left);
       for (const r of this.state.residents) {
-        if (r.activity.startsWith('commuting_')) this.advanceResidentMovement(r, dt);
+        if (r.activity.startsWith('commuting_') || r.activity === 'shopping') this.advanceResidentMovement(r, dt);
       }
       left -= dt;
       this.state.pendingHours = pending + dt;
@@ -2808,7 +2849,7 @@ export class CitySimulation {
         b.roadConnected &&
         b.workerIds.length > 0 &&
         b.businessStatus !== 'suspended' &&
-        b.todayCustomers < getEffectiveCustomerCap(b) + computeSpecialtyModifiers(this.state.activeSpecialties).shopSeatBonus &&
+        b.todayCustomers < this.shopLimit(b) &&
         r.wealth >= d.itemPrice
       );
     });
@@ -2871,6 +2912,65 @@ export class CitySimulation {
     this.assignPathToBuilding(r, home);
   }
 
+  // A visit ends on load. Only completed payments belong in the save.
+  cafeSeat: CafeSeat | null = null;
+
+  private freeSeat(shop: BuildingInstance) {
+    const busy = new Set(this.state.residents.filter(r =>
+      r.activity === 'shopping' && r.targetBuildingId === shop.id).map(r => r.shopSeat));
+    if (this.cafeSeat?.id === shop.id) busy.add(this.cafeSeat.index);
+    return shopSeats(shop).findIndex((_,i) => !busy.has(i));
+  }
+
+  private shopLimit(shop: BuildingInstance) {
+    return getEffectiveCustomerCap(shop) + computeSpecialtyModifiers(this.state.activeSpecialties).shopSeatBonus;
+  }
+
+  orderCoffee(cmd: CafeCommand): string {
+    if (!cmd) {
+      this.cafeSeat = null;
+      return '';
+    }
+    const shop = this.getBuildingById(cmd.id);
+    if (!shop || shop.defId !== 'shop_cafe' || !atCounter(cmd.x,cmd.z))
+      return '请到柜台前点单';
+    if (this.cafeSeat) return '已经点过咖啡了';
+    if (!shop.roadConnected || shop.businessStatus === 'suspended' || !shop.workerIds.length)
+      return '店里暂时没人接单，稍后再来吧';
+    if (shop.todayCustomers >= this.shopLimit(shop)) return '今天的咖啡卖完了，明天再来吧';
+    const price = BUILDING_DEFS.shop_cafe.itemPrice;
+    if ((this.state.playerCash ?? 0) < price) return '个人账户余额不足，没扣钱';
+    const index = this.freeSeat(shop);
+    if (index < 0) return '店里和露台都坐满了，等有人离开再来吧';
+    this.state.playerCash = round2(this.state.playerCash! - price);
+    this.cafeSeat = { id: shop.id, index };
+    this.recordSale(shop, '玩家');
+    return '';
+  }
+
+  private recordSale(shop: BuildingInstance, buyer: string) {
+    const sd = BUILDING_DEFS[shop.defId];
+    const salesTaxRate = this.hasPolicy('tax_relief') ? 0.07 : ECONOMY_CONFIG.salesTaxRate;
+    const price = sd.itemPrice;
+    const salesTax = round2(price * salesTaxRate);
+    const importCost = round2(price * sd.restockCostRatio);
+    const netToShop = round2(price - salesTax - importCost);
+
+    this.state.treasury = round2(this.state.treasury + salesTax);
+    this.state.totals.salesTax = round2(this.state.totals.salesTax + salesTax);
+    this.state.today.salesTax = round2(this.state.today.salesTax + salesTax);
+    this.state.totals.imports = round2(this.state.totals.imports + importCost);
+
+    shop.businessFund = round2(shop.businessFund + netToShop);
+    shop.todayRevenue = round2(shop.todayRevenue + netToShop);
+    shop.todayImports = round2(shop.todayImports + importCost);
+    shop.todayCustomers++;
+
+    shop.receipts = [...(shop.receipts ?? []).slice(-99), {
+      day: this.state.day, hour: this.currentHour, buyer, price, tax: salesTax, cost: importCost, net: netToShop,
+    }];
+  }
+
   private completeShopVisit(r: Resident): void {
     const shop = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
     if (!shop || !shop.roadConnected || shop.businessStatus === 'suspended' || shop.workerIds.length === 0) {
@@ -2883,22 +2983,19 @@ export class CitySimulation {
       return;
     }
 
-    const salesTaxRate = this.hasPolicy('tax_relief') ? 0.07 : ECONOMY_CONFIG.salesTaxRate;
-    const price = sd.itemPrice;
-    const salesTax = round2(price * salesTaxRate);
-    const importCost = round2(price * sd.restockCostRatio);
-    const netToShop = round2(price - salesTax - importCost);
-
-    r.wealth = round2(r.wealth - price);
-    this.state.treasury = round2(this.state.treasury + salesTax);
-    this.state.totals.salesTax = round2(this.state.totals.salesTax + salesTax);
-    this.state.today.salesTax = round2(this.state.today.salesTax + salesTax);
-    this.state.totals.imports = round2(this.state.totals.imports + importCost);
-
-    shop.businessFund = round2(shop.businessFund + netToShop);
-    shop.todayRevenue = round2(shop.todayRevenue + netToShop);
-    shop.todayImports = round2(shop.todayImports + importCost);
-    shop.todayCustomers++;
+    if (shop.todayCustomers >= this.shopLimit(shop)) {
+      this.headHome(r);
+      return;
+    }
+    r.wealth = round2(r.wealth - sd.itemPrice);
+    this.recordSale(shop, r.name);
+    r.shopSeat = this.freeSeat(shop);
+    if (shop.defId === 'shop_cafe' && r.shopSeat >= 0) {
+      const seat = shopSeats(shop)[r.shopSeat]!;
+      const aisle = seat.z > 0 ? 4 : 0.6;
+      r.path = [cafePoint(shop,0,aisle), cafePoint(shop,seat.x,aisle), cafePoint(shop,seat.x,seat.z)];
+      r.pathIndex = 0;
+    }
 
     r.needs.hunger = clamp(r.needs.hunger + sd.hungerRestore, 0, 100);
     r.needs.fun = clamp(r.needs.fun + sd.funRestore, 0, 100);
@@ -2906,7 +3003,7 @@ export class CitySimulation {
     r.activity = 'shopping';
     r.activityTimerHours = randRange(this.state.rng, 0.7, 1.3);
 
-    this.pushResidentEvent(r, `前往「${getShopDisplayLabel(shop)}」消费（-$${price}）`, 'money');
+    this.pushResidentEvent(r, `前往「${getShopDisplayLabel(shop)}」消费（-$${sd.itemPrice}）`, 'money');
     this.trySocializeAtBuilding(r);
   }
 
@@ -3247,11 +3344,10 @@ export class CitySimulation {
       this.geometryVersion++;
     }
 
-    // 4. Autonomous Resident Entrepreneurship, Family Succession & Fallback Franchise Recovery!
-    const cityPop = this.state.residents.length;
+    // 4. Autonomous Resident Entrepreneurship, Family Succession!
+
     const autoEntreOn = this.state.entrepreneurshipEnabled !== false;
     for (const b of this.state.buildings) {
-      const def = BUILDING_DEFS[b.defId];
       if (!isCommercialLot(b) || !b.roadConnected) {
         b.suspendedDays = 0;
         if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
@@ -3260,6 +3356,10 @@ export class CitySimulation {
 
       if (b.businessStatus === 'suspended') {
         b.suspendedDays += 1;
+        if (!this.potentialCustomers(b)) {
+          b.statusReason = '附近没有能到店又付得起的居民，暂时没人接手';
+          continue;
+        }
         // 4a. Try family/friend succession first if there was a real owner!
         if (b.ownerResidentId) {
           const prevOwner = this.getResidentById(b.ownerResidentId);
@@ -3269,6 +3369,7 @@ export class CitySimulation {
               const invest = computeResidentInvestment(heir, b, true);
               if (invest > 0) {
                 heir.wealth = round2(heir.wealth - invest);
+                this.noteInvestment(b, heir.name + '从积蓄中', invest);
                 b.businessFund = round2(b.businessFund + invest);
                 b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
                 b.ownerResidentId = heir.id;
@@ -3292,6 +3393,7 @@ export class CitySimulation {
             const invest = computeResidentInvestment(founder, b, false);
             if (invest > 0) {
               founder.wealth = round2(founder.wealth - invest);
+              this.noteInvestment(b, founder.name + '从积蓄中', invest);
               b.businessFund = round2(b.businessFund + invest);
               b.ownerResidentId = founder.id;
               b.founderName = b.founderName ?? founder.name;
@@ -3307,18 +3409,7 @@ export class CitySimulation {
             }
           }
         }
-        // 4c. External franchise investor fallback only after extended suspension
-        if (b.suspendedDays >= 6 && cityPop >= 12 && def.seedBusinessFund > 0) {
-          const recap = round2(def.seedBusinessFund * 0.9);
-          b.businessFund = round2(b.businessFund + recap);
-          this.state.totals.startupCapital = round2(this.state.totals.startupCapital + recap);
-          b.ownerResidentId = null;
-          b.daysUnprofitable = 0;
-          b.suspendedDays = 0;
-          b.businessStatus = 'no_staff';
-          b.statusReason = buildShopStatusReason(b);
-          this.pushCityEvent(`市场回暖，外部加盟经营者接手重启了「${getShopDisplayLabel(b)}」（注入资金 $${Math.round(recap)}）`, 'good');
-        }
+
       } else {
         b.suspendedDays = 0;
         // Newly opened unowned shop: let an eligible resident volunteer to invest & become owner!
@@ -3330,6 +3421,7 @@ export class CitySimulation {
               founder.wealth = round2(founder.wealth - invest);
               b.businessFund = round2(b.businessFund + invest);
               b.ownerResidentId = founder.id;
+              this.noteInvestment(b, founder.name + '从积蓄中', invest);
               b.founderName = founder.name;
               b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
               b.entrepreneurSinceDay = this.state.day;
@@ -4774,6 +4866,9 @@ export class CitySimulation {
       arr[o + 7] = r.hairColor;
       arr[o + 8] = r.lifeStage === 'child' ? 0.68 : 1.0;
       arr[o + 9] = target?.defId === 'landmark_cathedral' ? 1 : 0;
+      arr[o + 10] = target?.id ?? -1;
+      arr[o + 11] = r.activity === 'working' && target?.defId === 'shop_cafe' ? -2
+        : r.pathIndex >= r.path.length ? r.shopSeat ?? -1 : -1;
     }
     return arr;
   }

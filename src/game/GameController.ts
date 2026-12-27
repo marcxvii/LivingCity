@@ -140,6 +140,7 @@ class GameController {
         onNearCityCathedral: (near) => {
           if (token === this.mountToken) useGameStore.getState().setNearCityCathedral(near);
         },
+        onCafe: command => this.post({ type: 'CAFE', command }),
         onHomeAction: command => this.post({ type: 'HOME_ACTION', command }),
         onWalkHousePrompt: (prompt) => {
           if (token !== this.mountToken) return;
@@ -457,6 +458,10 @@ class GameController {
       case 'WORLD_GEOMETRY':
         this.renderer?.applyWorldGeometry(msg.geometry);
         break;
+      case 'CAFE_VIEW':
+        this.renderer?.syncCafe(msg.token,msg.seat);
+        if (msg.error) store.pushToast(msg.error, 'warn');
+        break;
       case 'HOME_VIEW':
         this.renderer?.syncHome(msg.view);
         break;
@@ -581,6 +586,10 @@ class GameController {
     spawnMode: 'street' | 'door' | 'inside' = 'street',
   ): Promise<void> {
     await this.enterFirstPersonCity({ focusBuildingId: buildingId, spawnMode });
+  }
+
+  confirmCafe(pay: boolean) {
+    this.renderer?.confirmCafe(pay);
   }
 
   toggleWalkHouse(): void {

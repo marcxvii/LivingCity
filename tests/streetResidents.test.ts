@@ -4,7 +4,7 @@ import { StreetResidents } from '../src/renderer/StreetResidents';
 
 const camera = new THREE.Vector3(0, 1, 5);
 function person(id: number, x: number, activity = 1, scale = 1) {
-  return [id, x, 0, 0x3482bb, activity, Math.PI / 2, 80, 0x34231a, scale, 0];
+  return [id, x, 0, 0x3482bb, activity, Math.PI / 2, 80, 0x34231a, scale, 0, -1, -1];
 }
 
 function pick(group: StreetResidents, x: number, y: number) {

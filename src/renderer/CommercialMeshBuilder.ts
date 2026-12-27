@@ -46,41 +46,8 @@ function makeCanvasSignTexture(text: string, bgHex: string, fgHex: string): THRE
  * Computes local-space chair seat poses along the front (+Z) sidewalk terrace of a building.
  * Each table serves 2 facing chairs; 2/4/6/8 seats -> 1/2/3/4 bistro tables.
  */
-export function computePatioSeatsLocal(
-  defId: BuildingInstance['defId'],
-  outdoorSeats: number,
-): Array<{ x: number; z: number; heading: number; tableX: number; tableZ: number }> {
-  const def = BUILDING_DEFS[defId];
-  const widthM = def.width * MAP_CONFIG.cellSize;
-  const depthM = def.depth * MAP_CONFIG.cellSize;
-  const tableCount = Math.max(1, Math.min(4, Math.round(outdoorSeats / 2)));
-  const span = Math.min(widthM - 2.4, Math.max(2.6, (tableCount - 1) * 2.55));
-  // Place patio right on the front apron of the lot (within footprint + small sidewalk margin)
-  const terraceZ = defId === 'mixed_shophouse' ? 2.62 : depthM * 0.5 - 0.85;
-  const seats: Array<{ x: number; z: number; heading: number; tableX: number; tableZ: number }> = [];
-
-  for (let i = 0; i < tableCount; i++) {
-    const tableX = tableCount === 1 ? 0 : -span * 0.5 + (span * i) / (tableCount - 1);
-    const chairOffset = 0.62;
-    // Left chair facing +X toward table
-    seats.push({
-      x: tableX - chairOffset,
-      z: terraceZ,
-      heading: Math.PI * 0.5,
-      tableX,
-      tableZ: terraceZ,
-    });
-    // Right chair facing -X toward table
-    seats.push({
-      x: tableX + chairOffset,
-      z: terraceZ,
-      heading: -Math.PI * 0.5,
-      tableX,
-      tableZ: terraceZ,
-    });
-  }
-  return seats;
-}
+import { computePatioSeatsLocal } from '../simulation/cafe';
+export { computePatioSeatsLocal };
 
 /** Transforms patio chair poses into world space honoring building rotation & arbitrary yawDeg. */
 export function computePatioSeatsWorld(b: BuildingInstance): PatioSeatPose[] {
@@ -118,8 +85,9 @@ export function buildCommercialPatioAddon(
   const suspended = b.businessStatus === 'suspended';
   const struggling = b.businessStatus === 'struggling';
 
+  if (b.defId === 'shop_cafe') group.add(buildCoffeeHouse(design, isNight));
   const awningColor = suspended ? '#7a756d' : design.awningColor;
-  const tableMat = new THREE.MeshStandardNodeMaterial({ color: '#8f6542', roughness: 0.65 });
+  const tableMat = new THREE.MeshStandardNodeMaterial({ color: '#8f6542', emissive:'#50311c', roughness: 0.65 });
   const chairMat = new THREE.MeshStandardNodeMaterial({ color: '#5c4635', roughness: 0.72 });
   const clothMat = new THREE.MeshStandardNodeMaterial({ color: awningColor, roughness: 0.78 });
   const metalMat = new THREE.MeshStandardNodeMaterial({ color: '#3b4248', roughness: 0.45, metalness: 0.4 });
@@ -155,23 +123,34 @@ export function buildCommercialPatioAddon(
         const cup = new THREE.Mesh(cupGeo, cupMat);
         cup.position.set(s.tableX + 0.14, 0.81, s.tableZ - 0.08);
         group.add(cup);
+        if (b.defId === 'shop_cafe') {
+          const coffee = new THREE.Mesh(new THREE.CylinderGeometry(0.044,0.044,0.006,16),tableMat);
+          coffee.position.copy(cup.position).y += 0.047;
+          group.add(coffee);
+          const handle = new THREE.Mesh(new THREE.TorusGeometry(0.026,0.007,6,12),cupMat);
+          handle.rotation.y = Math.PI / 2;
+          handle.position.copy(cup.position).z += 0.05;
+          group.add(handle);
+        }
       }
 
-      // Open parasol when active/no_staff; closed/folded when suspended
-      const pole = new THREE.Mesh(poleGeo, metalMat);
-      pole.position.set(s.tableX, 1.15, s.tableZ);
-      group.add(pole);
+      if (b.defId !== 'shop_cafe' || s.z > 0) {
+        // Open parasol when active/no_staff; closed/folded when suspended
+        const pole = new THREE.Mesh(poleGeo, metalMat);
+        pole.position.set(s.tableX, 1.15, s.tableZ);
+        group.add(pole);
 
-      const parasol = new THREE.Mesh(parasolGeo, clothMat);
-      if (suspended) {
-        parasol.scale.set(0.28, 1.5, 0.28);
-        parasol.position.set(s.tableX, 1.7, s.tableZ);
-      } else {
-        parasol.scale.set(struggling ? 0.85 : 1.0, 1.0, struggling ? 0.85 : 1.0);
-        parasol.position.set(s.tableX, 2.28, s.tableZ);
-        parasol.castShadow = true;
+        const parasol = new THREE.Mesh(parasolGeo, clothMat);
+        if (suspended) {
+          parasol.scale.set(0.28, 1.5, 0.28);
+          parasol.position.set(s.tableX, 1.7, s.tableZ);
+        } else {
+          parasol.scale.set(struggling ? 0.85 : 1.0, 1.0, struggling ? 0.85 : 1.0);
+          parasol.position.set(s.tableX, 2.28, s.tableZ);
+          parasol.castShadow = true;
+        }
+        group.add(parasol);
       }
-      group.add(parasol);
     }
 
     // Bistro chair facing the table
@@ -204,7 +183,7 @@ export function buildCommercialPatioAddon(
       new THREE.MeshStandardNodeMaterial({ map: tex, roughness: 0.7 }),
     );
     const def = BUILDING_DEFS[b.defId];
-    signBoard.position.set(0, 0.62, def.depth * MAP_CONFIG.cellSize * 0.5 - 0.3);
+    signBoard.position.set(1.6, 0.62, def.depth * MAP_CONFIG.cellSize * 0.5 - 0.3);
     signBoard.rotation.x = -0.18;
     group.add(signBoard);
   } else if (isNight) {
@@ -471,4 +450,98 @@ export function buildMixedShophouseMesh(
   root.add(buildCommercialPatioAddon(b, isNight));
 
   return root;
+}
+
+// Batch repeated trim, flooring and shelves by finish.
+function buildCoffeeHouse(d: CommercialDesign, night: boolean) {
+  const group = new THREE.Group();
+  const batches = new Map<string, THREE.Matrix4[]>();
+  function box(color: string,x:number,y:number,z:number,w:number,h:number,depth:number,tilt=0) {
+    const matrix = new THREE.Matrix4().makeRotationX(tilt)
+      .scale(new THREE.Vector3(w,h,depth)).setPosition(x,y,z);
+    if (!batches.has(color)) batches.set(color,[]);
+    batches.get(color)!.push(matrix);
+  }
+  const oak='#95603e', dark='#50372d', ivory='#fff0cb', trim=d.accentColor, green=d.awningColor;
+  box(d.facadeColor,0,1.8,-3.6,14.6,3.6,0.2);
+  box(ivory,0,3.54,-1,14.7,0.16,5.4);
+  for (let i=0;i<36;i++) box(i%3===0?'#bc9066':'#cb9b71',-7+i*0.4,0.015,-1,0.395,0.04,5.2);
+  for (const side of [-1,1]) {
+    box(d.facadeColor,side*7.2,1.8,-1,0.2,3.6,5.2);
+    box(green,side*4.1,0.31,1.5,6.4,0.62,0.2);
+    box(oak,side*4.1,0.65,1.5,6.5,0.085,0.35);
+    for (let i=0;i<=4;i++) box(trim,side*(0.94+i*1.56),1.8,1.5,0.11,3.6,0.16);
+    box(trim,side*4.1,2.5,1.5,6.4,0.09,0.16);
+    box(oak,side*4.6,1.6,-3.43,3,1.65,0.12);
+    box('#44645b',side*4.6,1.6,-3.35,2.83,1.48,0.06);
+    for(let j=0;j<6;j++) box(ivory,side*4.6,2-j*0.16,-3.3,2.1-(j%3)*0.23,0.03,0.04);
+    box('#ac5639',0,4.13,-1+side*1.48,15,0.18,3.25,side*0.34);
+    for(let i=-18;i<=18;i++) box('#c97850',i*0.4,4.23,-1+side*1.48,0.08,0.09,3.25,side*0.34);
+  }
+  box(green,0,3,1.5,14.6,0.96,0.24);
+  for(let i=-17;i<=17;i++){
+    const c=i%2?ivory:green;
+    box(c,i*0.41,2.78,2,0.412,0.08,1,0.36);
+    box(c,i*0.41,2.51,2.45,0.412,0.2,0.06);
+  }
+  box(green,0,0.52,-1.9,4.4,1.04,0.9);
+  box(oak,0,1.06,-1.9,4.55,0.11,1);
+  for(let i=-12;i<=12;i++) box(trim,i*0.17,0.52,-1.43,0.05,0.94,0.035);
+  for(const y of [1.45,2.17]){
+    box(oak,0,y,-3.3,4.9,0.08,0.4);
+    for(let i=-7;i<=7;i++) {
+      box([green,ivory,oak][(i+7)%3]!,i*0.32,y+0.22,-3.27,0.22,0.36,0.23);
+      box('#ecce96',i*0.32,y+0.23,-3.15,0.16,0.12,0.015);
+      box(dark,i*0.32,y+0.23,-3.14,0.06,0.04,0.01);
+      box(dark,i*0.32,y+0.42,-3.27,0.24,0.06,0.24);
+    }
+  }
+  for (const side of [-1,1]) {
+    // A little lending library on each end wall.
+    box(green,side*7.04,0.47,-1,0.14,0.94,5);
+    box(oak,side*6.99,0.96,-1,0.22,0.08,5);
+    for (const y of [1.03,1.56,2.09]) {
+      box(oak,side*6.98,y,-0.85,0.31,0.055,2.6);
+      for (let i=0;i<21;i++) {
+        const height = 0.24+0.045*((i*7+Math.round(y*10))%5);
+        const z = -2+i*0.113;
+        box([green,'#b55133',ivory,oak,'#59788a'][i%5]!,side*6.96,y+height/2+0.03,z,0.23,height,0.1);
+        box(trim,side*6.84,y+0.11,z,0.014,0.018,0.09);
+      }
+    }
+    for (const x of [side*1.35,side*6.45]) {
+      box('#c67552',x,0.78,1.51,0.44,0.24,0.26);
+      for (let i=-2;i<=2;i++){
+        box('#549457',x+i*0.085,0.98,1.5,0.095,0.21,0.14,i*0.35);
+        box(i%2?'#ffaf84':ivory,x+i*0.084,1.09,1.49+i*0.04,0.083,0.09,0.08);
+      }
+    }
+  }
+  const menu = new THREE.Mesh(new THREE.BoxGeometry(1.24,0.36,0.04),
+    new THREE.MeshBasicNodeMaterial({map:makeCanvasSignTexture(
+      `今日咖啡  $${BUILDING_DEFS.shop_cafe.itemPrice}`,green,ivory)}));
+  menu.position.set(0,1.33,-1.95);
+  group.add(menu);
+  box(oak,0,1.14,-1.95,1.29,0.06,0.17);
+  box(dark,-1.36,1.42,-1.99,0.85,0.62,0.56);
+  box('#bc8552',-1.36,1.62,-1.69,0.88,0.17,0.1);
+  for(const x of [-4.6,-1.5,1.5,4.6]){
+    box(dark,x,3,-1,0.03,1,0.03);
+    box('#dda454',x,2.53,-1,0.51,0.22,0.51);
+    box('light',x,2.39,-1,0.39,0.08,0.39);
+  }
+  const cube = new THREE.BoxGeometry();
+  for(const [color,matrices] of batches) {
+    const mat = color==='light' ? new THREE.MeshBasicNodeMaterial({color:night?'#ffcb7e':ivory})
+      : new THREE.MeshStandardNodeMaterial({color, emissive:color, emissiveIntensity:0.28});
+    const mesh = new THREE.InstancedMesh(cube,mat,matrices.length);
+    matrices.forEach((matrix,i)=>mesh.setMatrixAt(i,matrix));
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(3.1,0.73,0.12),
+    new THREE.MeshBasicNodeMaterial({map:makeCanvasSignTexture(d.signText,green,ivory)}));
+  sign.position.set(0,3.24,1.89);
+  group.add(sign);
+  return group;
 }

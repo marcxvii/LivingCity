@@ -1,3 +1,4 @@
+import { cafeBoxes, shopSeats } from '../../simulation/cafe';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { BUILDING_DEFS } from '../../content/buildings';
 import { FURNITURE_DEFS } from '../../content/furniture';
@@ -169,6 +170,18 @@ export class CityWalkPhysics {
         continue;
       }
 
+      if (b.defId === 'shop_cafe') {
+        const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
+        const block = (x:number,z:number,w:number,d:number,h:number) => {
+          const pos = houseLocalToWorld(x,z,cx,cz,yawRad);
+          this.createRotatedBox(pos.x,h/2,pos.z,w/2,h/2,d/2,yawRad);
+        };
+        for (const [x,z,w,d] of cafeBoxes) block(x,z,w,d,z === -1.9 ? 1.1 : 3.6);
+        for (const seat of shopSeats(b)) {
+          if (seat.x < seat.tableX) block(seat.tableX,seat.z,1.85,0.85,0.85);
+        }
+        continue;
+      }
       if (isWalkableHouse(b)) {
         const design = getWalkableHouseDesign(b);
         if (design) {

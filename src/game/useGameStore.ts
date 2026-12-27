@@ -61,6 +61,7 @@ export interface DialogueState {
 }
 
 export interface WalkHousePrompt {
+  confirmCoffee?: boolean;
   action?: string;
   balcony: boolean;
   hearsOutside: boolean;

@@ -338,6 +338,21 @@ export function InspectorDrawer() {
                   </div>
 
                   {/* Mini 7-day revenue bar chart */}
+                  {b.defId === 'shop_cafe' && <button
+                    className="lc-btn rounded-lg bg-[var(--lc-accent-soft)] px-3 py-2 font-bold"
+                    onClick={() => gameController.enterFirstPersonCity({focusBuildingId:b.id})}>
+                    去咖啡馆门口，走到柜台点单
+                  </button>}
+                  {b.reopening && <p>{b.reopening}</p>}
+                  {!!b.receipts?.length && <details>
+                    <summary className="cursor-pointer">查收据（最近 {b.receipts.length} 笔）</summary>
+                    <div className="max-h-44 overflow-y-auto text-xs tabular-nums">
+                      {[...b.receipts].reverse().map((r,i) => <div key={i} className="py-1">
+                        第{r.day}天 {Math.floor(r.hour)}点，{r.buyer}付了 ${r.price}<br/>
+                        税 ${r.tax}，进货 ${r.cost}，实收 ${r.net}
+                      </div>)}
+                    </div>
+                  </details>}
                   {(hist.length > 0 || b.todayRevenue > 0) && (
                     <div className="rounded-xl bg-[var(--lc-surface-soft)] px-2.5 py-2">
                       <div className="flex justify-between text-[11px] text-[var(--lc-ink-muted)]">

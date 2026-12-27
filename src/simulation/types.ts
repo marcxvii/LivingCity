@@ -170,6 +170,8 @@ export interface BuildingInstance {
   allowEntrepreneurTakeover?: boolean;
   /** Trailing 7-day revenue & customer history for side-by-side shop comparison. */
   revenueHistory?: number[];
+  receipts?: import('./cafe').Sale[];
+  reopening?: string;
   customerHistory?: number[];
   /** Human-readable explanation of current shop state (thriving, low traffic, suspended, etc.). */
   statusReason?: string;
@@ -252,6 +254,7 @@ export interface Resident {
   // Spatial motion
   x: number;
   z: number;
+  shopSeat?: number;
   path: Array<{ x: number; z: number }>;
   pathIndex: number;
   moveSpeed: number;

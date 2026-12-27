@@ -1,3 +1,5 @@
+import { atCounter, type CafeCommand, type CafeSeat } from '../simulation/cafe';
+import { getBuildingCenterAndYaw } from '../features/firstPerson/houseWalkGeometry';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BRIDGE_Z, riverbankScenery, valleyGeometry } from './Riverbank';
 import * as THREE from 'three/webgpu';
@@ -134,6 +136,7 @@ export interface RendererCallbacks {
   onCathedralState?: (state: CathedralInteractionState | null) => void;
   onDialogueChange?: (node: { speaker: string; text: string; replies: Array<{ label: string; next?: number }> } | null) => void;
   onNearCityCathedral?: (near: boolean) => void;
+  onCafe?: (command: CafeCommand) => void;
   onHomeAction?: (command: HomeCommand) => void;
   onWalkHousePrompt?: (prompt: WalkHousePrompt | null) => void;
 }
@@ -1136,7 +1139,13 @@ export class CityRenderer {
         : undefined;
     const focusDoor = focusBuilding ? getHouseDoorInfo(focusBuilding) : null;
 
-    if (focusBuilding && focusDoor) {
+    if (focusBuilding?.defId === 'shop_cafe') {
+      const {cx,cz,yawRad} = getBuildingCenterAndYaw(focusBuilding);
+      const street = houseLocalToWorld(0,6,cx,cz,yawRad);
+      sx = street.x;
+      sz = street.z;
+      yaw = yawRad;
+    } else if (focusBuilding && focusDoor) {
       const mode = options?.spawnMode ?? 'street';
       if (mode === 'inside') {
         sx = focusDoor.insidePos.x;
@@ -1230,7 +1239,76 @@ export class CityRenderer {
     })));
   }
 
+  private cafeToken = 0;
+  private cafeOrder: CafeCommand = null;
+  private cafePose?: PatioSeatPose;
+  private cafeConfirm = false;
+
+  private disposePatio(group: THREE.Group) {
+    const materials = new Set<THREE.Material>();
+    const geometry = new Set<THREE.BufferGeometry>();
+    group.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      geometry.add(obj.geometry);
+      for (const m of Array.isArray(obj.material) ? obj.material : [obj.material]) materials.add(m);
+    });
+    for (const geo of geometry) geo.dispose();
+    for (const mat of materials) {
+      if ('map' in mat && mat.map instanceof THREE.Texture) mat.map.dispose();
+      mat.dispose();
+    }
+    group.removeFromParent();
+  }
+
+  public syncCafe(token: number, seat: CafeSeat | null) {
+    this.cafeToken = token;
+    this.cafeConfirm = false;
+    this.cafePose = undefined;
+    if (!seat) return;
+    const shop = this.geometry.buildings.find(b => b.id === seat.id);
+    const pose = shop && computePatioSeatsWorld(shop)[seat.index];
+    if (!pose || this.viewMode !== 'first_person_city') {
+      this.callbacks.onCafe?.(null);
+      return;
+    }
+    this.cafePose = pose;
+    const yaw = getBuildingCenterAndYaw(shop!).yawRad;
+    this.fpYaw = pose.heading + Math.PI - Math.sign(pose.heading - yaw) * 0.63;
+    this.fpPitch = -0.14;
+  }
+
+  public confirmCafe(pay: boolean) {
+    if (pay && this.cafeConfirm && this.cafeOrder) this.callbacks.onCafe?.(this.cafeOrder);
+    this.cafeConfirm = false;
+  }
+
+  private cafePrompt(): WalkHousePrompt | null {
+    for (const shop of this.geometry.buildings) {
+      if (shop.defId !== 'shop_cafe') continue;
+      const { cx,cz,yawRad } = getBuildingCenterAndYaw(shop);
+      const {x,z} = worldToHouseLocal(this.fpPos.x,this.fpPos.z,cx,cz,yawRad);
+      if (!atCounter(x,z)) continue;
+      this.cafeOrder = { id: shop.id, x,z, token: this.cafeToken };
+      return { buildingId: shop.id, label: shop.commercialDesign?.signText || '街角咖啡馆',
+        inside:true, balcony:false, hearsOutside:false, occupantCount:0, homeCount:0,
+        confirmCoffee:this.cafeConfirm,
+        action:this.cafePose ? '起身' : `点一杯咖啡，$${BUILDING_DEFS.shop_cafe.itemPrice}` };
+    }
+    this.cafeConfirm = false;
+    this.cafeOrder = null;
+    return null;
+  }
+
   public useHomeAction(): boolean {
+    if (this.cafePose) {
+      this.callbacks.onCafe?.(null);
+      return true;
+    }
+    if (this.cafeOrder) {
+      this.cafeConfirm = true;
+      return true;
+    }
     if (!this.homeCommand) return this.toggleWalkHouse();
     this.callbacks.onHomeAction?.(this.homeCommand);
     return true;
@@ -1338,6 +1416,10 @@ export class CityRenderer {
       }
       this.doorOpenProgress.delete(id);
     }
+    if (this.cafeOrder || this.cafePose) this.callbacks.onCafe?.(null);
+    this.cafePose = undefined;
+    this.cafeOrder = null;
+    this.cafeConfirm = false;
     this.visitHome(null);
     this.activeWalkHouseDoor = null;
     this.walkHousePrompt = null;
@@ -1349,7 +1431,8 @@ export class CityRenderer {
 
   private updateWalkHouseProximity(dt: number): void {
     if (this.viewMode !== 'first_person_city') return;
-    const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 4.2);
+    const cafe = this.cafePrompt();
+    const match = cafe ? null : findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 4.2);
     const nextActiveId = match ? match.building.id : null;
     this.visitHome(nextActiveId);
     this.homeCommand = undefined;
@@ -1422,6 +1505,13 @@ export class CityRenderer {
         this.lastPromptKey = pKey;
         this.walkHousePrompt = prompt;
         this.callbacks.onWalkHousePrompt?.(prompt);
+      }
+    } else if (cafe) {
+      const key = JSON.stringify(cafe);
+      if (key !== this.lastPromptKey) {
+        this.lastPromptKey = key;
+        this.walkHousePrompt = cafe;
+        this.callbacks.onWalkHousePrompt?.(cafe);
       }
     } else if (this.lastPromptKey !== '') {
       this.lastPromptKey = '';
@@ -1874,6 +1964,7 @@ export class CityRenderer {
     for (const [id, vis] of this.buildingVisuals) {
       if (!aliveIds.has(id)) {
         if (vis.houseHandle) vis.houseHandle.dispose();
+        if (vis.patioAddon) this.disposePatio(vis.patioAddon);
         this.buildingGroup.remove(vis.root);
         this.buildingVisuals.delete(id);
       }
@@ -1904,6 +1995,9 @@ export class CityRenderer {
           houseHandle = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
           if (b.homeControls) houseHandle.applyControls(b.homeControls.lightsOn,b.homeControls.openWindows);
           root.add(houseHandle.group);
+        } else if (b.defId === 'shop_cafe') {
+          patioAddon = buildCommercialPatioAddon(b,isNightNow);
+          root.add(patioAddon);
         } else if (b.defId === 'mixed_shophouse') {
           root.add(buildMixedShophouseMesh(b, isNightNow));
         } else if (isProceduralLandscapeDef(b.defId)) {
@@ -1963,7 +2057,7 @@ export class CityRenderer {
           vis.root.add(sh);
           vis.commercialKey = commercialKey;
         } else if (isCommercialCustom && b.defId !== 'mixed_shophouse' && commercialKey !== vis.commercialKey) {
-          if (vis.patioAddon) vis.root.remove(vis.patioAddon);
+          if (vis.patioAddon) this.disposePatio(vis.patioAddon);
           const pa = buildCommercialPatioAddon(b, isNightNow);
           pa.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
           vis.root.add(pa);
@@ -2056,48 +2150,23 @@ export class CityRenderer {
     }
     this.residentGroup.sync(buf, reset);
 
-    // Seat real `shopping` (activityCode === 4) customers onto the nearest shop's outdoor patio chairs
-    const commercialShops = this.geometry.buildings.filter(
-      (b) => isCommercialCustomizable(b.defId) && b.businessStatus !== 'suspended' && b.roadConnected,
-    );
-    if (commercialShops.length === 0) {
-      this.residentGroup.setPatioOverrides(null);
-      return;
-    }
-    const seatsByShop = new Map<number, { cx: number; cz: number; seats: PatioSeatPose[]; nextIdx: number }>();
-    for (const s of commercialShops) {
-      const def = BUILDING_DEFS[s.defId];
-      const { w, d } = getFootprintSize(def.width, def.depth, s.rotation);
-      const [x0, z0] = gridToWorldCenter(s.gx, s.gz);
-      seatsByShop.set(s.id, {
-        cx: x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5,
-        cz: z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5,
-        seats: computePatioSeatsWorld(s),
-        nextIdx: 0,
-      });
-    }
+    // The Worker assigns the exact shop and chair. Never borrow a neighbouring terrace.
     const patioMap = new Map<number, PatioSeatPose>();
+    const seats = new Map<number,PatioSeatPose[]>();
     for (let o = 0; o + RESIDENT_SYNC_STRIDE <= buf.length; o += RESIDENT_SYNC_STRIDE) {
-      const act = buf[o + 4]!;
-      if (act !== 4) continue; // strictly real `shopping` residents
-      const rid = buf[o]!;
-      const rx = buf[o + 1]!;
-      const rz = buf[o + 2]!;
-      let bestId: number | null = null;
-      let bestDist = 18 * 18;
-      for (const [sid, entry] of seatsByShop) {
-        if (entry.nextIdx >= entry.seats.length) continue;
-        const d2 = (rx - entry.cx) ** 2 + (rz - entry.cz) ** 2;
-        if (d2 < bestDist) {
-          bestDist = d2;
-          bestId = sid;
-        }
+      if (buf[o + 11] === -2) {
+        const shop = this.buildingVisuals.get(buf[o + 10]!)?.instance;
+        if (shop) patioMap.set(buf[o]!, {x:buf[o+1]!,z:buf[o+2]!,y:0.03,
+          heading:getBuildingCenterAndYaw(shop).yawRad,seated:false});
+        continue;
       }
-      if (bestId !== null) {
-        const entry = seatsByShop.get(bestId)!;
-        const seat = entry.seats[entry.nextIdx++];
-        if (seat) patioMap.set(rid, seat);
-      }
+      if (buf[o + 4] !== 4 || buf[o + 11]! < 0) continue;
+      const id = buf[o + 10]!;
+      const shop = this.buildingVisuals.get(id)?.instance;
+      if (!shop) continue;
+      if (!seats.has(id)) seats.set(id,computePatioSeatsWorld(shop));
+      const pose = seats.get(id)?.[buf[o + 11]!];
+      if (pose) patioMap.set(buf[o]!,pose);
     }
     this.residentGroup.setPatioOverrides(patioMap.size > 0 ? patioMap : null);
   }
@@ -2906,10 +2975,15 @@ export class CityRenderer {
 
     window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (this.cafeConfirm && (e.code === 'Enter' || e.code === 'KeyX')) {
+        e.preventDefault();
+        if (!e.repeat) this.confirmCafe(e.code === 'Enter');
+        return;
+      }
       this.keys.add(e.code);
       if (e.code === 'Space' && this.viewMode !== 'city') {
         e.preventDefault();
-        if (this.viewMode === 'first_person_city' && !this.homeView?.player) this.cityWalkPhysics.jump();
+        if (this.viewMode === 'first_person_city' && !this.homeView?.player && !this.cafePose) this.cityWalkPhysics.jump();
         else if (this.viewMode === 'cathedral_interior' && !this.cathSeated) this.cathedralScene?.physics.requestJump();
       }
       if (e.code === 'KeyE' && this.viewMode === 'cathedral_interior') {
@@ -2959,7 +3033,7 @@ export class CityRenderer {
     const dz = (-cosY * fwd - sinY * side) * speed;
 
     if (this.viewMode === 'first_person_city') {
-      const sitting = !!this.homeView?.player;
+      const sitting = !!this.homeView?.player || !!this.cafePose;
       const next = this.cityWalkPhysics.move(sitting ? 0 : dx, sitting ? 0 : dz, dt);
       this.fpPos.set(next.x, next.y, next.z);
       this.updateWalkHouseProximity(dt);
@@ -2997,7 +3071,9 @@ export class CityRenderer {
     );
     this.camera.position.copy(this.fpPos);
     const seat = this.homeView?.player, door = this.activeWalkHouseDoor;
-    if (seat && door) {
+    if (this.cafePose) {
+      this.camera.position.set(this.cafePose.x,1.23,this.cafePose.z);
+    } else if (seat && door) {
       const p = houseLocalToWorld(seat.x,seat.z,door.centerX,door.centerZ,door.yawRad);
       this.camera.position.set(p.x,this.fpPos.y - 0.5,p.z);
     }
@@ -3365,6 +3441,7 @@ export class CityRenderer {
     }
     for (const vis of this.buildingVisuals.values()) {
       vis.houseHandle?.dispose();
+      if (vis.patioAddon) this.disposePatio(vis.patioAddon);
     }
     if (this.festivalDecorHandle) {
       this.festivalDecorHandle.dispose();

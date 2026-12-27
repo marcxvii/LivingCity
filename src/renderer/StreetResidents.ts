@@ -147,8 +147,8 @@ export class StreetResidents extends THREE.Group {
     let visible = 0;
     for (const w of this.walkers.values()) {
       const showIndoor = w.activity === 0 && Boolean(this.indoorOverrides?.has(w.id));
-      const showPatio = w.activity === 4 && Boolean(this.patioOverrides?.has(w.id));
-      if (w.activity % 2 || w.activity === 6 || w.id === follow || showIndoor || showPatio) visible++;
+      const showPatio = w.activity === 2 && Boolean(this.patioOverrides?.has(w.id));
+      if (w.activity % 2 || w.activity === 6 || w.activity === 4 || w.id === follow || showIndoor || showPatio) visible++;
     }
     this.reserve(visible);
     this.parts.count = this.shadows.count = 0;
@@ -174,8 +174,11 @@ export class StreetResidents extends THREE.Group {
         continue;
       }
 
-      const patioPose = w.activity === 4 ? this.patioOverrides?.get(w.id) : undefined;
+      const patioPose = w.activity === 4 || w.activity === 2 ? this.patioOverrides?.get(w.id) : undefined;
       if (patioPose) {
+        w.curX = patioPose.x;
+        w.curZ = patioPose.z;
+        w.stride = 0;
         // Seated pose lowers root slightly so pelvis rests naturally on the 0.44m chair seat
         this.rootPose.position.set(patioPose.x, patioPose.y + (patioPose.seated ? -0.14 : 0.02), patioPose.z);
         this.rootPose.rotation.y = patioPose.heading;
@@ -190,7 +193,7 @@ export class StreetResidents extends THREE.Group {
       const dz = (w.targetZ - w.curZ) * blend;
       w.curX += dx;
       w.curZ += dz;
-      const walking = w.activity % 2 === 1;
+      const walking = w.activity % 2 === 1 || w.activity === 4;
       if (!walking && w.activity !== 6 && w.id !== follow) continue;
 
       const turn = w.targetHeading - w.heading;

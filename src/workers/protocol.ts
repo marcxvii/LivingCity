@@ -26,6 +26,7 @@ export interface WorldGeometrySnapshot {
 }
 
 export type WorkerInboundMessage =
+  | { type: 'CAFE'; command: import('../simulation/cafe').CafeCommand }
   | { type: 'HOME_ACTION'; command: import('../simulation/homeVisit').HomeCommand }
   | { type: 'INIT'; cityName: string; seed?: number; gameMode?: GameMode }
   | { type: 'LOAD_STATE'; state: CitySimState }
@@ -63,6 +64,7 @@ export type WorkerInboundMessage =
   | { type: 'ADVANCE_HOURS_DEBUG'; hours: number };
 
 export type WorkerOutboundMessage =
+  | { type: 'CAFE_VIEW'; token: number; seat: import('../simulation/cafe').CafeSeat | null; error: string }
   | { type: 'HOME_VIEW'; view: import('../simulation/homeVisit').HomeView | null }
   | { type: 'HUD_SNAPSHOT'; hud: HudSnapshot }
   | { type: 'WORLD_GEOMETRY'; geometry: WorldGeometrySnapshot }

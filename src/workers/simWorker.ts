@@ -72,14 +72,25 @@ function sendRenderSync(reset = false) {
   );
 }
 
+let cafeToken = 0;
+function syncCafe(error = '') {
+  post({ type: 'CAFE_VIEW', token: ++cafeToken, seat: sim.cafeSeat, error });
+}
+
 self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
   const msg = ev.data;
   switch (msg.type) {
+    case 'CAFE':
+      if (msg.command && msg.command.token !== cafeToken) break;
+      syncCafe(sim.orderCoffee(msg.command));
+      sendHud();
+      break;
     case 'HOME_ACTION':
       syncHome(0, msg.command);
       break;
     case 'INIT':
       sim = CitySimulation.createNew(msg.cityName, msg.seed, msg.gameMode ?? 'life_economy');
+      syncCafe();
       selectedBuildingId = null;
       selectedResidentId = null;
       compareIdA = null;
@@ -100,6 +111,7 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
     }
     case 'LOAD_STATE':
       sim = CitySimulation.fromState(msg.state);
+      syncCafe();
       selectedBuildingId = null;
       selectedResidentId = null;
       lastTickMs = performance.now();
