@@ -13,7 +13,26 @@ import {
   ROOF_MATERIALS,
   type FloorMaterialId,
 } from '../content/furniture';
-import { HOUSE_LIMITS, type FurnitureItem, type HouseDesign, type WallOpening, type WallSide } from '../house/houseTypes';
+import {
+  computeFootprintBounds,
+  computeRoofWingRects,
+  decomposeOrthogonalPolygonToRects,
+  distToFootprintBoundary,
+  getFootprintEdges,
+  getHouseFootprint,
+  isConcaveCorner,
+  isPointInFootprint,
+  resolveOpeningOnFootprint,
+  type FootprintEdge,
+  type FootprintRect,
+} from '../house/houseFootprint';
+import {
+  HOUSE_LIMITS,
+  type FootprintPoint as _FP,
+  type FurnitureItem,
+  type HouseDesign,
+  type WallOpening,
+} from '../house/houseTypes';
 import { getFurnitureOrientedRect, getInteriorWallSolidSegments, getOpeningWorldPos } from '../house/houseValidation';
 
 export type RoofDisplayMode = 'show' | 'cutaway' | 'hide';
@@ -153,9 +172,11 @@ function addBox(
   return mesh;
 }
 
-function buildExteriorWallWithOpenings(
+function buildExteriorEdgeWithOpenings(
   parent: THREE.Group,
-  wall: WallSide,
+  edge: FootprintEdge,
+  concaveStart: boolean,
+  concaveEnd: boolean,
   design: HouseDesign,
   openings: WallOpening[],
   extMat: THREE.Material,
@@ -168,46 +189,32 @@ function buildExteriorWallWithOpenings(
   trackGeo: THREE.BufferGeometry[],
   trackMat: THREE.Material[],
 ): THREE.Group | null {
-  const wallLen = wall === 'north' || wall === 'south' ? design.widthM : design.depthM;
+  const wallLen = edge.length;
   let capturedDoorLeaf: THREE.Group | null = null;
   const h = design.wallHeightM;
   const t = HOUSE_LIMITS.exteriorWallThicknessM;
   const halfT = t * 0.5;
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
 
+  // Frame positioned at edge midpoint, inset by halfT so exterior face sits exactly on the polygon boundary.
+  // Local +Z points OUTWARD `(outNx, outNz)`!
   const wg = new THREE.Group();
-  switch (wall) {
-    case 'south':
-      wg.position.set(0, 0, halfD - halfT);
-      break;
-    case 'north':
-      wg.position.set(0, 0, -halfD + halfT);
-      wg.rotation.y = Math.PI;
-      break;
-    case 'east':
-      wg.position.set(halfW - halfT, 0, 0);
-      wg.rotation.y = Math.PI * 0.5;
-      break;
-    case 'west':
-      wg.position.set(-halfW + halfT, 0, 0);
-      wg.rotation.y = -Math.PI * 0.5;
-      break;
-  }
+  wg.position.set(edge.midX - edge.outNx * halfT, 0, edge.midZ - edge.outNz * halfT);
+  // In Three.js Y-up, local +Z rotates to `(sin(yaw), cos(yaw))`.
+  wg.rotation.y = Math.atan2(edge.outNx, edge.outNz);
 
-  // Convert global wall offset into local X axis of wg (+Z points OUTWARD!)
+  // Convert local edge right-hand +X axis (which equals cross(up, outN) = (outNz, -outNx)) to edge offset
+  const rightX = edge.outNz;
+  const rightZ = -edge.outNx;
   const toLocalX = (o: WallOpening) => {
-    if (wall === 'south') return o.offsetM;
-    if (wall === 'north') return -o.offsetM;
-    if (wall === 'east') return -o.offsetM;
-    return o.offsetM;
+    const res = resolveOpeningOnFootprint(design, o);
+    return (res.x - edge.midX) * rightX + (res.z - edge.midZ) * rightZ;
   };
 
   const sorted = openings
     .map((o) => {
       const lx = toLocalX(o);
-      const minX = Math.max(-wallLen * 0.5 + 0.12, lx - o.widthM * 0.5);
-      const maxX = Math.min(wallLen * 0.5 - 0.12, lx + o.widthM * 0.5);
+      const minX = Math.max(-wallLen * 0.5 + 0.14, lx - o.widthM * 0.5);
+      const maxX = Math.min(wallLen * 0.5 - 0.14, lx + o.widthM * 0.5);
       return { o, lx, minX, maxX };
     })
     .filter((s) => s.maxX - s.minX > 0.25)
@@ -225,16 +232,18 @@ function buildExteriorWallWithOpenings(
     addBox(wg, sw, sh, halfT, cx, cy, -halfT * 0.5, intMat, trackGeo, false, true);
   };
 
+  // Convex corners extend +halfT to close seams cleanly; concave corners stop flush so nothing pokes into courtyards!
+  const startExt = concaveStart ? 0 : halfT;
+  const endExt = concaveEnd ? 0 : halfT;
   let cursor = -wallLen * 0.5;
-  for (const s of sorted) {
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i]!;
     if (s.minX > cursor + 0.02) {
-      addWallSeg(cursor, s.minX, 0, h);
+      addWallSeg(i === 0 ? cursor - startExt : cursor, s.minX, 0, h);
     }
     const sill = Math.max(0, s.o.sillM);
     const top = Math.min(h - 0.12, sill + s.o.heightM);
-    // Below opening (for windows)
     if (sill > 0.02) addWallSeg(s.minX, s.maxX, 0, sill);
-    // Above opening (lintel)
     if (h > top + 0.02) addWallSeg(s.minX, s.maxX, top, h);
 
     const ow = s.maxX - s.minX;
@@ -256,8 +265,10 @@ function buildExteriorWallWithOpenings(
       addBox(wg, ow - 0.08, 0.04, 0.05, ox, oy, 0, trimMat, trackGeo, false);
       // Subtle translucent glass pane (see right out to the city!)
       addBox(wg, ow - 0.1, oh - 0.1, 0.02, ox, oy, 0, glassMat, trackGeo, false, false);
-      // Exterior wooden shutters on wider windows
-      if (ow >= 1.1) {
+      // Exterior wooden shutters on wider windows with safe corner clearance
+      const leftClear = s.minX - (-wallLen * 0.5);
+      const rightClear = (wallLen * 0.5) - s.maxX;
+      if (ow >= 1.1 && leftClear >= 0.36 && rightClear >= 0.36) {
         addBox(wg, 0.28, oh, 0.04, s.minX - 0.18, oy, halfT + 0.02, shutterMat, trackGeo);
         addBox(wg, 0.28, oh, 0.04, s.maxX + 0.18, oy, halfT + 0.02, shutterMat, trackGeo);
       }
@@ -274,7 +285,6 @@ function buildExteriorWallWithOpenings(
       leafMesh.castShadow = true;
       leafMesh.receiveShadow = true;
       doorLeaf.add(leafMesh);
-      // Brass handles on both sides
       const knobGeo = new THREE.SphereGeometry(0.04, 8, 8);
       trackGeo.push(knobGeo);
       const kOut = new THREE.Mesh(knobGeo, brassMat);
@@ -283,7 +293,6 @@ function buildExteriorWallWithOpenings(
       const kIn = new THREE.Mesh(knobGeo, brassMat);
       kIn.position.set(ow - 0.22, 0.98, -0.06);
       doorLeaf.add(kIn);
-      // Small glazed transom window on top of front door
       const winGeo = new THREE.BoxGeometry(ow * 0.55, 0.42, 0.075);
       trackGeo.push(winGeo);
       const winMesh = new THREE.Mesh(winGeo, glassMat);
@@ -291,10 +300,11 @@ function buildExteriorWallWithOpenings(
       doorLeaf.add(winMesh);
       wg.add(doorLeaf);
 
-      // Cute stone stoop + porch canopy outside front door
-      addBox(wg, ow + 0.65, 0.14, 0.95, ox, -0.06, halfT + 0.46, trimMat, trackGeo, false, true);
+      // Grounded stone stoop resting flush from y = 0.00m ground up to y = slabH finished floor!
+      const slabH = HOUSE_LIMITS.floorSlabHeightM;
+      addBox(wg, ow + 0.65, slabH, 0.95, ox, -slabH * 0.5, halfT + 0.46, trimMat, trackGeo, false, true);
+      // Porch canopy outside front door
       addBox(wg, ow + 0.85, 0.12, 0.82, ox, top + 0.16, halfT + 0.36, shutterMat, trackGeo, true, false);
-      // Porch light warm globe
       const lampMat = makeStd('#fff2cc', 0.3, 0, { emissive: '#ffcf78', emissiveIntensity: 1.1 });
       trackMat.push(lampMat);
       const globeGeo = new THREE.SphereGeometry(0.09, 10, 10);
@@ -308,13 +318,137 @@ function buildExteriorWallWithOpenings(
   }
 
   if (cursor < wallLen * 0.5 - 0.02) {
-    addWallSeg(cursor, wallLen * 0.5, 0, h);
+    addWallSeg(sorted.length === 0 ? cursor - startExt : cursor, wallLen * 0.5 + endExt, 0, h);
   }
 
   // Interior baseboard along wall floor edge
   addBox(wg, wallLen - 0.06, 0.12, 0.04, 0, 0.06, -halfT - 0.015, trimMat, trackGeo, false, true);
+  // Crisp exterior eaves cornice trim along top edge (flush at concave corners!)
+  const trimLen = wallLen + startExt + endExt + 0.04;
+  const trimCx = (endExt - startExt) * 0.5;
+  addBox(wg, trimLen, 0.11, t + 0.08, trimCx, h - 0.04, 0.02, trimMat, trackGeo, false, true);
   parent.add(wg);
   return capturedDoorLeaf;
+}
+
+function makePolygonShapeXZ(poly: readonly _FP[]): THREE.Shape {
+  // Shape lies in XY where X = world X and Y = -world Z, so rotating by -Math.PI/2 around X maps (X, Y, 0) -> (X, 0, -Y) = (X, 0, Z)!
+  const shape = new THREE.Shape();
+  poly.forEach((p, idx) => {
+    if (idx === 0) shape.moveTo(p.x, -p.z);
+    else shape.lineTo(p.x, -p.z);
+  });
+  shape.closePath();
+  return shape;
+}
+
+function buildRoofVolumeForRect(
+  group: THREE.Group,
+  rect: FootprintRect,
+  h: number,
+  ridgeHOverride: number | null,
+  design: HouseDesign,
+  mat: THREE.Material,
+  trimMat: THREE.Material,
+  isCutaway: boolean,
+  trackGeo: THREE.BufferGeometry[],
+  trackMat: THREE.Material[],
+): void {
+  const w = rect.x1 - rect.x0;
+  const d = rect.z1 - rect.z0;
+  const cx = (rect.x0 + rect.x1) * 0.5;
+  const cz = (rect.z0 + rect.z1) * 0.5;
+  const ov = 0.38;
+  const hw = w * 0.5 + ov;
+  const hd = d * 0.5 + ov;
+
+  const wingGroup = new THREE.Group();
+  wingGroup.position.set(cx, 0, cz);
+  group.add(wingGroup);
+
+  if (design.roofStyle === 'gable') {
+    const ridgeH = ridgeHOverride ?? Math.min(2.6, Math.max(1.5, Math.min(w, d) * 0.34));
+    const ridgeAlongX = w >= d;
+    const roofLift = 0.085; // Keep pitched slab underside cleanly above interior ceiling soffit!
+    if (ridgeAlongX) {
+      const slopeLen = Math.hypot(hd, ridgeH);
+      const slopeAngle = Math.atan2(ridgeH, hd);
+      const p1 = addBox(wingGroup, hw * 2, 0.16, slopeLen + 0.1, 0, h + roofLift + ridgeH * 0.5, hd * 0.5, mat, trackGeo, !isCutaway);
+      p1.rotation.x = slopeAngle;
+      const p2 = addBox(wingGroup, hw * 2, 0.16, slopeLen + 0.1, 0, h + roofLift + ridgeH * 0.5, -hd * 0.5, mat, trackGeo, !isCutaway);
+      p2.rotation.x = -slopeAngle;
+      addBox(wingGroup, hw * 2 + 0.08, 0.18, 0.2, 0, h + roofLift + ridgeH + 0.06, 0, trimMat, trackGeo, !isCutaway);
+      const shape = new THREE.Shape();
+      shape.moveTo(-d * 0.5, 0);
+      shape.lineTo(d * 0.5, 0);
+      shape.lineTo(0, ridgeH);
+      shape.closePath();
+      const gGeo = new THREE.ExtrudeGeometry(shape, { depth: w, bevelEnabled: false });
+      gGeo.rotateY(Math.PI * 0.5);
+      gGeo.translate(-w * 0.5, h + roofLift * 0.5, 0);
+      trackGeo.push(gGeo);
+      const extColor = getSwatchById(EXTERIOR_WALL_MATERIALS, design.exteriorWallMat).color;
+      const gMat = isCutaway
+        ? makeStd(extColor, 0.85, 0, { transparent: true, opacity: 0.2 })
+        : makeStd(extColor, 0.85, 0);
+      trackMat.push(gMat);
+      const gableMesh = new THREE.Mesh(gGeo, gMat);
+      gableMesh.castShadow = !isCutaway;
+      gableMesh.receiveShadow = true;
+      wingGroup.add(gableMesh);
+    } else {
+      const slopeLen = Math.hypot(hw, ridgeH);
+      const slopeAngle = Math.atan2(ridgeH, hw);
+      const p1 = addBox(wingGroup, slopeLen + 0.1, 0.16, hd * 2, hw * 0.5, h + roofLift + ridgeH * 0.5, 0, mat, trackGeo, !isCutaway);
+      p1.rotation.z = -slopeAngle;
+      const p2 = addBox(wingGroup, slopeLen + 0.1, 0.16, hd * 2, -hw * 0.5, h + roofLift + ridgeH * 0.5, 0, mat, trackGeo, !isCutaway);
+      p2.rotation.z = slopeAngle;
+      addBox(wingGroup, 0.2, 0.18, hd * 2 + 0.08, 0, h + roofLift + ridgeH + 0.06, 0, trimMat, trackGeo, !isCutaway);
+      const shape = new THREE.Shape();
+      shape.moveTo(-w * 0.5, 0);
+      shape.lineTo(w * 0.5, 0);
+      shape.lineTo(0, ridgeH);
+      shape.closePath();
+      const gGeo = new THREE.ExtrudeGeometry(shape, { depth: d, bevelEnabled: false });
+      gGeo.translate(0, h + roofLift * 0.5, -d * 0.5);
+      trackGeo.push(gGeo);
+      const extColor = getSwatchById(EXTERIOR_WALL_MATERIALS, design.exteriorWallMat).color;
+      const gMat = isCutaway
+        ? makeStd(extColor, 0.85, 0, { transparent: true, opacity: 0.2 })
+        : makeStd(extColor, 0.85, 0);
+      trackMat.push(gMat);
+      const gableMesh = new THREE.Mesh(gGeo, gMat);
+      gableMesh.castShadow = !isCutaway;
+      gableMesh.receiveShadow = true;
+      wingGroup.add(gableMesh);
+    }
+  } else if (design.roofStyle === 'hip') {
+    const ridgeH = ridgeHOverride ?? Math.min(2.5, Math.max(1.5, Math.min(w, d) * 0.34));
+    const pyGeo = new THREE.ConeGeometry(1, ridgeH, 4);
+    pyGeo.rotateY(Math.PI * 0.25);
+    pyGeo.scale(hw * Math.SQRT2, 1, hd * Math.SQRT2);
+    pyGeo.translate(0, h + ridgeH * 0.5, 0);
+    trackGeo.push(pyGeo);
+    const hipMesh = new THREE.Mesh(pyGeo, mat);
+    hipMesh.castShadow = !isCutaway;
+    hipMesh.receiveShadow = true;
+    wingGroup.add(hipMesh);
+  } else {
+    // Mansard classical double-slope roof
+    const skirtH = 1.25;
+    const baseR = Math.max(hw, hd);
+    const mGeo = new THREE.CylinderGeometry(baseR * 0.78, baseR, skirtH, 4);
+    mGeo.rotateY(Math.PI * 0.25);
+    const sx = (hw * Math.SQRT2) / baseR;
+    const sz = (hd * Math.SQRT2) / baseR;
+    mGeo.scale(sx, 1, sz);
+    mGeo.translate(0, h + skirtH * 0.5, 0);
+    trackGeo.push(mGeo);
+    const mMesh = new THREE.Mesh(mGeo, mat);
+    mMesh.castShadow = !isCutaway;
+    wingGroup.add(mMesh);
+    addBox(wingGroup, w * 0.78 + 0.25, 0.16, d * 0.78 + 0.25, 0, h + skirtH + 0.08, 0, trimMat, trackGeo, !isCutaway);
+  }
 }
 
 function buildRoof(
@@ -334,120 +468,66 @@ function buildRoof(
     : roofMat;
   if (isCutaway) trackMat.push(mat);
 
-  const w = design.widthM;
-  const d = design.depthM;
+  const poly = getHouseFootprint(design);
+  const edges = getFootprintEdges(poly);
+  const bounds = computeFootprintBounds(poly);
   const h = design.wallHeightM;
-  const ov = 0.42; // overhang
-  const hw = w * 0.5 + ov;
-  const hd = d * 0.5 + ov;
 
   if (design.roofStyle === 'flat') {
-    addBox(group, w + 0.45, 0.22, d + 0.45, 0, h + 0.11, 0, trimMat, trackGeo, !isCutaway, true);
-    // Parapet rim
-    addBox(group, w + 0.45, 0.32, 0.18, 0, h + 0.36, d * 0.5 + 0.13, mat, trackGeo, !isCutaway);
-    addBox(group, w + 0.45, 0.32, 0.18, 0, h + 0.36, -d * 0.5 - 0.13, mat, trackGeo, !isCutaway);
-    addBox(group, 0.18, 0.32, d + 0.45, w * 0.5 + 0.13, h + 0.36, 0, mat, trackGeo, !isCutaway);
-    addBox(group, 0.18, 0.32, d + 0.45, -w * 0.5 - 0.13, h + 0.36, 0, mat, trackGeo, !isCutaway);
-  } else if (design.roofStyle === 'gable') {
-    const ridgeH = Math.min(2.6, Math.max(1.5, Math.min(w, d) * 0.34));
-    const ridgeAlongX = w >= d;
-    if (ridgeAlongX) {
-      const slopeLen = Math.hypot(hd, ridgeH);
-      const slopeAngle = Math.atan2(ridgeH, hd);
-      const p1 = addBox(group, hw * 2, 0.18, slopeLen + 0.1, 0, h + ridgeH * 0.5, hd * 0.5, mat, trackGeo, !isCutaway);
-      p1.rotation.x = slopeAngle;
-      const p2 = addBox(group, hw * 2, 0.18, slopeLen + 0.1, 0, h + ridgeH * 0.5, -hd * 0.5, mat, trackGeo, !isCutaway);
-      p2.rotation.x = -slopeAngle;
-      addBox(group, hw * 2 + 0.08, 0.18, 0.2, 0, h + ridgeH + 0.06, 0, trimMat, trackGeo, !isCutaway);
-      // Gable triangular end walls
-      const shape = new THREE.Shape();
-      shape.moveTo(-d * 0.5, 0);
-      shape.lineTo(d * 0.5, 0);
-      shape.lineTo(0, ridgeH);
-      shape.closePath();
-      const gGeo = new THREE.ExtrudeGeometry(shape, { depth: w, bevelEnabled: false });
-      gGeo.rotateY(Math.PI * 0.5);
-      gGeo.translate(-w * 0.5, h, 0);
-      trackGeo.push(gGeo);
-      const extColor = getSwatchById(EXTERIOR_WALL_MATERIALS, design.exteriorWallMat).color;
-      const gMat = isCutaway
-        ? makeStd(extColor, 0.85, 0, { transparent: true, opacity: 0.2 })
-        : makeStd(extColor, 0.85, 0);
-      trackMat.push(gMat);
-      const gableMesh = new THREE.Mesh(gGeo, gMat);
-      gableMesh.castShadow = !isCutaway;
-      gableMesh.receiveShadow = true;
-      group.add(gableMesh);
-    } else {
-      const slopeLen = Math.hypot(hw, ridgeH);
-      const slopeAngle = Math.atan2(ridgeH, hw);
-      const p1 = addBox(group, slopeLen + 0.1, 0.18, hd * 2, hw * 0.5, h + ridgeH * 0.5, 0, mat, trackGeo, !isCutaway);
-      p1.rotation.z = -slopeAngle;
-      const p2 = addBox(group, slopeLen + 0.1, 0.18, hd * 2, -hw * 0.5, h + ridgeH * 0.5, 0, mat, trackGeo, !isCutaway);
-      p2.rotation.z = slopeAngle;
-      addBox(group, 0.2, 0.18, hd * 2 + 0.08, 0, h + ridgeH + 0.06, 0, trimMat, trackGeo, !isCutaway);
-      const shape = new THREE.Shape();
-      shape.moveTo(-w * 0.5, 0);
-      shape.lineTo(w * 0.5, 0);
-      shape.lineTo(0, ridgeH);
-      shape.closePath();
-      const gGeo = new THREE.ExtrudeGeometry(shape, { depth: d, bevelEnabled: false });
-      gGeo.translate(0, h, -d * 0.5);
-      trackGeo.push(gGeo);
-      const extColor = getSwatchById(EXTERIOR_WALL_MATERIALS, design.exteriorWallMat).color;
-      const gMat = isCutaway
-        ? makeStd(extColor, 0.85, 0, { transparent: true, opacity: 0.2 })
-        : makeStd(extColor, 0.85, 0);
-      trackMat.push(gMat);
-      const gableMesh = new THREE.Mesh(gGeo, gMat);
-      gableMesh.castShadow = !isCutaway;
-      gableMesh.receiveShadow = true;
-      group.add(gableMesh);
+    const deckShape = makePolygonShapeXZ(poly);
+    const deckGeo = new THREE.ExtrudeGeometry(deckShape, { depth: 0.22, bevelEnabled: false });
+    deckGeo.rotateX(-Math.PI * 0.5);
+    deckGeo.translate(0, h, 0);
+    trackGeo.push(deckGeo);
+    const deckMesh = new THREE.Mesh(deckGeo, trimMat);
+    deckMesh.castShadow = !isCutaway;
+    deckMesh.receiveShadow = true;
+    group.add(deckMesh);
+    // Exact perimeter parapet along every polygon edge
+    for (const e of edges) {
+      const angle = Math.atan2(e.z2 - e.z1, e.x2 - e.x1);
+      const p = addBox(group, e.length + 0.24, 0.34, 0.2, e.midX, h + 0.36, e.midZ, mat, trackGeo, !isCutaway);
+      p.rotation.y = -angle;
     }
-  } else if (design.roofStyle === 'hip') {
-    const ridgeH = Math.min(2.5, Math.max(1.5, Math.min(w, d) * 0.34));
-    const pyGeo = new THREE.ConeGeometry(1, ridgeH, 4);
-    pyGeo.rotateY(Math.PI * 0.25);
-    pyGeo.scale(hw * Math.SQRT2, 1, hd * Math.SQRT2);
-    pyGeo.translate(0, h + ridgeH * 0.5, 0);
-    trackGeo.push(pyGeo);
-    const hipMesh = new THREE.Mesh(pyGeo, mat);
-    hipMesh.castShadow = !isCutaway;
-    hipMesh.receiveShadow = true;
-    group.add(hipMesh);
   } else {
-    // Mansard classical double-slope roof
-    const skirtH = 1.25;
-    const mGeo = new THREE.CylinderGeometry(Math.max(hw, hd) * 0.78, Math.max(hw, hd), skirtH, 4);
-    mGeo.rotateY(Math.PI * 0.25);
-    const sx = (hw * Math.SQRT2) / Math.max(hw, hd);
-    const sz = (hd * Math.SQRT2) / Math.max(hw, hd);
-    mGeo.scale(sx, 1, sz);
-    mGeo.translate(0, h + skirtH * 0.5, 0);
-    trackGeo.push(mGeo);
-    const mMesh = new THREE.Mesh(mGeo, mat);
-    mMesh.castShadow = !isCutaway;
-    group.add(mMesh);
-    addBox(group, w * 0.78 + 0.25, 0.16, d * 0.78 + 0.25, 0, h + skirtH + 0.08, 0, trimMat, trackGeo, !isCutaway);
+    const wings = computeRoofWingRects(poly);
+    // Primary mass sets the dominant ridge height; secondary wings nest cleanly slightly below it!
+    const main = wings[0]!;
+    const mainMinDim = Math.min(main.x1 - main.x0, main.z1 - main.z0);
+    const mainRidgeH = Math.min(2.55, Math.max(1.5, mainMinDim * 0.34));
+    wings.forEach((rect, idx) => {
+      const wingMin = Math.min(rect.x1 - rect.x0, rect.z1 - rect.z0);
+      const ridgeH =
+        idx === 0
+          ? mainRidgeH
+          : Math.max(1.3, Math.min(mainRidgeH - 0.12, wingMin * 0.34));
+      buildRoofVolumeForRect(group, rect, h, ridgeH, design, mat, trimMat, isCutaway, trackGeo, trackMat);
+    });
   }
 
-  // Cute stone chimney (non-flat)
+  // Cute stone chimney positioned cleanly over the primary wing interior
   if (!isCutaway && design.roofStyle !== 'flat') {
     const chimMat = makeStd('#b57762', 0.88, 0);
     trackMat.push(chimMat);
-    addBox(group, 0.62, 1.8, 0.62, w * 0.26, h + 1.55, -d * 0.2, chimMat, trackGeo);
-    addBox(group, 0.78, 0.14, 0.78, w * 0.26, h + 2.48, -d * 0.2, trimMat, trackGeo);
+    const wings = computeRoofWingRects(poly);
+    const first = wings[0] ?? { x0: bounds.minX, z0: bounds.minZ, x1: bounds.maxX, z1: bounds.maxZ };
+    const cx = first.x0 + (first.x1 - first.x0) * 0.72;
+    const cz = first.z0 + (first.z1 - first.z0) * 0.3;
+    addBox(group, 0.62, 1.8, 0.62, cx, h + 1.55, cz, chimMat, trackGeo);
+    addBox(group, 0.78, 0.14, 0.78, cx, h + 2.48, cz, trimMat, trackGeo);
   }
 
-  // Subtle warm interior ceiling visible from eye-level preview (gentle bounce to avoid dark rim)
+  // Watertight polygon attic ceiling & cornice soffit so concave inner corners NEVER leak sky or roof slope!
   if (!isCutaway) {
     const ceilMat = makeStd('#f8f3ea', 0.94, 0, { emissive: '#f4ead8', emissiveIntensity: 0.16 });
     trackMat.push(ceilMat);
-    const cGeo = new THREE.PlaneGeometry(w - 0.1, d - 0.1);
-    cGeo.rotateX(Math.PI * 0.5);
+    const cShape = makePolygonShapeXZ(poly);
+    const cGeo = new THREE.ExtrudeGeometry(cShape, { depth: 0.1, bevelEnabled: false });
+    cGeo.rotateX(-Math.PI * 0.5);
+    cGeo.translate(0, h - 0.05, 0);
     trackGeo.push(cGeo);
     const cMesh = new THREE.Mesh(cGeo, ceilMat);
-    cMesh.position.y = h - 0.01;
+    cMesh.receiveShadow = true;
     group.add(cMesh);
   }
 
@@ -696,12 +776,19 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   trackMat.push(extMat, intMat, roofMat, trimMat, stoneMat, doorWoodMat, shutterMat, brassMat, glassMat, floorMat);
 
   // Subtle green yard pad with stone edging for city placement harmony
+  const poly = getHouseFootprint(design);
+  const bounds = computeFootprintBounds(poly);
+  const edges = getFootprintEdges(poly);
+  const rects = decomposeOrthogonalPolygonToRects(poly);
+  const centerX = (bounds.minX + bounds.maxX) * 0.5;
+  const centerZ = (bounds.minZ + bounds.maxZ) * 0.5;
+
   if (showYardBase) {
-    const yardW = Math.max(design.widthM + 3.2, 13.6);
-    const yardD = Math.max(design.depthM + 3.2, 13.6);
+    const yardW = Math.max(bounds.widthM + 3.2, 13.6);
+    const yardD = Math.max(bounds.depthM + 3.2, 13.6);
     const lawnMat = makeStd('#8bb46f', 0.94, 0);
     trackMat.push(lawnMat);
-    addBox(root, Math.min(15.2, yardW), 0.05, Math.min(15.2, yardD), 0, 0.025, 0, lawnMat, trackGeo, false, true);
+    addBox(root, Math.min(15.2, yardW), 0.05, Math.min(15.2, yardD), centerX * 0.5, 0.025, centerZ * 0.5, lawnMat, trackGeo, false, true);
 
     // Stepping stone path leading from front door straight outward
     const fp = getOpeningWorldPos(design, design.frontDoor);
@@ -713,16 +800,17 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       }
     }
 
-    // Two tiny sunlit corner garden shrubs
+    // Subtle sunlit garden shrubs around bounding box outside the footprint
     const bushMat = makeStd('#669454', 0.88, 0);
     trackMat.push(bushMat);
     for (const [bx, bz] of [
-      [-design.widthM * 0.5 - 1.1, design.depthM * 0.5 + 0.5],
-      [design.widthM * 0.5 + 1.1, design.depthM * 0.5 + 0.5],
-      [-design.widthM * 0.5 - 1.0, -design.depthM * 0.5 - 0.8],
-      [design.widthM * 0.5 + 1.0, -design.depthM * 0.5 - 0.8],
+      [bounds.minX - 1.1, bounds.maxZ + 0.5],
+      [bounds.maxX + 1.1, bounds.maxZ + 0.5],
+      [bounds.minX - 1.0, bounds.minZ - 0.8],
+      [bounds.maxX + 1.0, bounds.minZ - 0.8],
     ] as Array<[number, number]>) {
       if (Math.abs(bx) > 7.2 || Math.abs(bz) > 7.2) continue;
+      if (isPointInFootprint(poly, bx, bz, -0.5)) continue;
       const bGeo = new THREE.DodecahedronGeometry(0.68, 0);
       trackGeo.push(bGeo);
       const bm = new THREE.Mesh(bGeo, bushMat);
@@ -738,22 +826,65 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   houseGroup.position.y = slabH;
   root.add(houseGroup);
 
-  // Raised stone foundation plinth
-  addBox(houseGroup, design.widthM + 0.24, slabH, design.depthM + 0.24, 0, -slabH * 0.5, 0, stoneMat, trackGeo, true, true);
-  // Finished interior floor
-  addBox(houseGroup, design.widthM - 0.16, 0.04, design.depthM - 0.16, 0, -0.015, 0, floorMat, trackGeo, false, true);
+  // Raised stone foundation plinth & finished floor matching exact orthogonal polygon (zero overhang into courtyards!)
+  if (rects.length === 1) {
+    const r = rects[0]!;
+    const rw = r.x1 - r.x0;
+    const rd = r.z1 - r.z0;
+    const rx = (r.x0 + r.x1) * 0.5;
+    const rz = (r.z0 + r.z1) * 0.5;
+    addBox(houseGroup, rw + 0.24, slabH, rd + 0.24, rx, -slabH * 0.5, rz, stoneMat, trackGeo, true, true);
+    addBox(houseGroup, rw - 0.16, 0.04, rd - 0.16, rx, -0.015, rz, floorMat, trackGeo, false, true);
+  } else {
+    const plinthShape = makePolygonShapeXZ(poly);
+    const plinthGeo = new THREE.ExtrudeGeometry(plinthShape, { depth: slabH, bevelEnabled: false });
+    plinthGeo.rotateX(-Math.PI * 0.5);
+    plinthGeo.translate(0, -slabH, 0);
+    trackGeo.push(plinthGeo);
+    const plinthMesh = new THREE.Mesh(plinthGeo, stoneMat);
+    plinthMesh.castShadow = true;
+    plinthMesh.receiveShadow = true;
+    houseGroup.add(plinthMesh);
 
-  // Exterior walls with real cut-out front door & windows
-  const byWall: Record<WallSide, WallOpening[]> = { north: [], south: [], east: [], west: [] };
-  byWall[design.frontDoor.wall].push(design.frontDoor);
-  for (const win of design.windows) byWall[win.wall].push(win);
+    const floorGeo = new THREE.ExtrudeGeometry(plinthShape, { depth: 0.025, bevelEnabled: false });
+    floorGeo.rotateX(-Math.PI * 0.5);
+    // Normalize UVs to world-meter repeat so planks/tiles flow seamlessly across L/U wings!
+    const posAttr = floorGeo.getAttribute('position');
+    const uvAttr = floorGeo.getAttribute('uv');
+    for (let i = 0; i < posAttr.count; i++) {
+      uvAttr.setXY(i, posAttr.getX(i) * 0.32, posAttr.getZ(i) * 0.32);
+    }
+    uvAttr.needsUpdate = true;
+    floorGeo.translate(0, -0.02, 0);
+    trackGeo.push(floorGeo);
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.receiveShadow = true;
+    houseGroup.add(floorMesh);
+  }
+
+  // Exterior walls along every polygon edge with real cut-out front door & windows
+  const byEdge = new Map<number, WallOpening[]>();
+  const registerOpening = (o: WallOpening) => {
+    const res = resolveOpeningOnFootprint(design, o);
+    if (!res.onEdge) return;
+    const list = byEdge.get(res.edge.index) ?? [];
+    list.push(o);
+    byEdge.set(res.edge.index, list);
+  };
+  registerOpening(design.frontDoor);
+  for (const win of design.windows) registerOpening(win);
+
   let doorLeafRef: THREE.Group | null = null;
-  for (const side of ['south', 'north', 'east', 'west'] as WallSide[]) {
-    const leaf = buildExteriorWallWithOpenings(
+  for (const edge of edges) {
+    const concaveStart = isConcaveCorner(poly, edge.index);
+    const concaveEnd = isConcaveCorner(poly, (edge.index + 1) % poly.length);
+    const leaf = buildExteriorEdgeWithOpenings(
       houseGroup,
-      side,
+      edge,
+      concaveStart,
+      concaveEnd,
       design,
-      byWall[side],
+      byEdge.get(edge.index) ?? [],
       extMat,
       intMat,
       trimMat,
@@ -876,10 +1007,10 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   const mountInteriorLights = () => {
     if (activeLights.length > 0) return;
     const warmLight1 = new THREE.PointLight('#ffebd0', 9.5, 18, 1.25);
-    warmLight1.position.set(-design.widthM * 0.22, design.wallHeightM - 0.9, -design.depthM * 0.02);
+    warmLight1.position.set(centerX - bounds.widthM * 0.22, design.wallHeightM - 0.9, centerZ - bounds.depthM * 0.02);
     houseGroup.add(warmLight1);
     const warmLight2 = new THREE.PointLight('#ffe5c2', 8.5, 16, 1.25);
-    warmLight2.position.set(design.widthM * 0.26, design.wallHeightM - 0.9, -design.depthM * 0.02);
+    warmLight2.position.set(centerX + bounds.widthM * 0.26, design.wallHeightM - 0.9, centerZ - bounds.depthM * 0.02);
     houseGroup.add(warmLight2);
     const porchLight = new THREE.PointLight('#ffdca0', 5.5, 9, 1.5);
     const dp = getOpeningWorldPos(design, design.frontDoor);
@@ -934,10 +1065,32 @@ export function resolveHouseLocalCollision(
   nz: number,
   radius = 0.28,
 ): { x: number; z: number } {
-  const halfW = design.widthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
-  const halfD = design.depthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
-  let x = Math.max(-halfW, Math.min(halfW, nx));
-  let z = Math.max(-halfD, Math.min(halfD, nz));
+  const poly = getHouseFootprint(design);
+  const bounds = computeFootprintBounds(poly);
+  const padExt = HOUSE_LIMITS.exteriorWallThicknessM + radius;
+  let x = Math.max(bounds.minX + padExt, Math.min(bounds.maxX - padExt, nx));
+  let z = Math.max(bounds.minZ + padExt, Math.min(bounds.maxZ - padExt, nz));
+
+  // Keep player smoothly inside orthogonal polygon wings (prevents slipping into concave courtyard walls)
+  if (!isPointInFootprint(poly, x, z, padExt * 0.85) || distToFootprintBoundary(poly, x, z) < padExt * 0.85) {
+    const edges = getFootprintEdges(poly);
+    for (const e of edges) {
+      const dx = e.x2 - e.x1;
+      const dz = e.z2 - e.z1;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0, Math.min(1, ((x - e.x1) * dx + (z - e.z1) * dz) / len2));
+      const cx = e.x1 + t * dx;
+      const cz = e.z1 + t * dz;
+      const dist = Math.hypot(x - cx, z - cz);
+      const signedIn = (x - cx) * e.inNx + (z - cz) * e.inNz;
+      if (dist < padExt * 0.9 && signedIn < padExt * 0.9 && Math.abs((x - cx) * (dx / Math.sqrt(len2)) + (z - cz) * (dz / Math.sqrt(len2))) < 0.05) {
+        const push = padExt * 0.9 - signedIn;
+        x += e.inNx * push;
+        z += e.inNz * push;
+      }
+    }
+  }
 
   // Push out of interior partition solid segments (doorways remain open!)
   const pad = HOUSE_LIMITS.interiorWallThicknessM * 0.5 + radius;

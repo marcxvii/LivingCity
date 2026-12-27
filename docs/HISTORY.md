@@ -2,6 +2,25 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-12：拖拽 L 形侧翼与 U 形凹院住宅
+
+**可见变化与修复**
+- 新增正交多边形外轮廓单源几何模块 `src/house/houseFootprint.ts` 并扩展 `src/house/houseTypes.ts`（可选 `footprint?: FootprintPoint[]` 与门窗 `localX/localZ` 锚点，旧矩形存档零改造无损读取）：支持顺时针直角多边形法线/边界/面积计算、自交/越界/窄缝（`<1.0m`）/过短边（`<1.25m`）定位报错、整墙推拉（`moveFootprintEdge`）、侧翼/凹院分段拉伸（`extrudeFootprintEdgeSegment`）、门窗随拖墙同步移动（`moveOpeningWithDraggedWall` 支持 `splitRange`）、无重叠矩形分块（`decomposeOrthogonalPolygonToRects`）与交叉坡顶翼体裁剪（`computeRoofWingRects`）。
+- 升级校验、预设与蓝图：`src/house/houseValidation.ts` 改为基于真实多边形校验家具越界、凹院排空、门窗贴墙与防重叠，禁止静默删除家具或手调窗户；`src/house/housePresets.ts` 新增 `resetDesignToRectangle` 并保护多边形不被 `clampDesignToBounds` 压扁；`src/house/houseTransforms.ts` 支持反转保持顺时针绕序的 `mirrorHouseDesign` 与 `<polygon>` SVG 蓝图缩略图。
+- 升级 3D 渲染、屋顶与物理碰撞：`src/renderer/HouseMeshBuilder.ts` 逐边构建外墙（凹角平齐不凸出院内、凸角包边无缝），门前台阶落地齐平地面 `y=0`；屋顶改为多边形平顶/交叉人字坡/四坡/法式折坡，次翼止步主脊中线且略低于主脊并抬高坡板 `0.085m` + 加厚多边形吊顶 `0.10m`，消除内凹角漏天与坡板穿顶；`src/features/firstPerson/houseWalkGeometry.ts` 与 `CityWalkPhysics.ts` 同步采用精确多边形分块地板与逐边外墙碰撞（修复边方向规范化与 `-0` 法线）。
+- 升级住宅编辑器 `src/ui/HouseEditorModal.tsx`：交互式 2D SVG 支持 `●` 整墙推拉、`◆` 拉出 L 形侧翼/内推 U 形凹院、点击外墙选中并加窗/移门、直接拖拽蓝窗沿墙移动；拖拽期间渲染实时虚线预览（面积/差价/入口状态与冲突红圈），捕获阶段 `Esc` 与右键仅取消当前拖拽而不关闭编辑器；新增 `左右镜像`、`重置为矩形`（可撤销）。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm run build`（`tsc --noEmit && vite build`）通过（`1.10s`）；`npm test` 通过（16 文件 / **81 项**，新增 `tests/houseFootprint.test.ts` 6 项）。
+- 后台外部 Chrome（NVIDIA WebGPU）4 套 E2E 全通过，零控制台/页面/请求错误：
+  - `node tests/e2e_lshape_house.mjs`：验证 `Esc` 取消拖拽保留原矩形、超界提示拦截、真实鼠标拖拽拉出 `L 形翼楼 · 6 段外墙`、左右镜像与撤销往返、保存 `湖畔L形翼楼宅` 蓝图并旋转 `20°`、街边按 `W` 穿门进入（`y = 1.83`, `activeDoorOpen = 1`, `totalInteriorLights = 3`, `staticColliderCount = 21`）。
+  - `node tests/e2e_blueprints.mjs`、`node tests/e2e_auto_road.mjs`、`node tests/e2e_walk_home.mjs` 全部回归通过（`e2e_walk_home` 中位帧耗时 `5.6 ms`，重载进屋首段停顿尖峰 `822.5 ms` 仍为 02-11 待排查项）。
+- 高清截图复审：`lshape_01_editor_wing.png`、`lshape_02_roof_exterior.png`、`lshape_03_door_stoop.png`、`lshape_04_interior_walk.png`、`lshape_05_aerial_rear.png`（`177 FPS / 5.6 ms`）；复审期间发现并修复了次翼坡顶穿出南侧正面与室内右上角露红色坡板边缘两处问题，重拍复核无残留。
+
+**剩余限制与待办**
+- 次翼屋顶出檐在东侧山墙外略微悬挑约 `0.38m`（无漏天，视觉类似雨檐），后续 `02-20` 做不对称屋面细节时可再精细收边。
+- `02-11` 仍缺真人连续 20～30 分钟手玩记录；下一步可继续推进 `02-13`（局部二层、楼梯与可走出去的阳台）或排查进屋首段停顿尖峰。
+
 ## 2026-12-27　第二阶段 02-11：真实帧耗时、家庭迁居隔离与日历换算（待真人验证）
 
 **可见变化与修复**

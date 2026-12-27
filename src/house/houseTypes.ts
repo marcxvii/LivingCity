@@ -16,16 +16,24 @@ import type {
 
 export type WallSide = 'north' | 'south' | 'east' | 'west';
 
+export interface FootprintPoint {
+  x: number;
+  z: number;
+}
+
 export interface WallOpening {
   id: string;
   wall: WallSide;
-  /** Offset along the wall from its center in meters. */
+  /** Offset along the wall from its center in meters (legacy & fallback). */
   offsetM: number;
   widthM: number;
   heightM: number;
   /** Bottom sill height above interior floor (0 for doors, ~0.95 for windows). */
   sillM: number;
   kind: 'door' | 'window';
+  /** Optional local-meter anchor for uniquely resolving openings on stepped/wing walls (`02-12`). */
+  localX?: number;
+  localZ?: number;
 }
 
 export interface InteriorWall {
@@ -62,6 +70,12 @@ export interface HouseDesign {
   version: 1;
   widthM: number;
   depthM: number;
+  /**
+   * Optional simple orthogonal polygon vertices (CW in XZ plane where +X=East, +Z=South;
+   * outward normal of edge i->i+1 is `(dz/len, -dx/len)`).
+   * When omitted (legacy rectangular saves), derived identically from `widthM` and `depthM`.
+   */
+  footprint?: FootprintPoint[];
   wallHeightM: number;
   roofStyle: RoofStyle;
   exteriorWallMat: WallMaterialId;

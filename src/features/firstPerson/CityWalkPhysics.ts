@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { BUILDING_DEFS } from '../../content/buildings';
 import { FURNITURE_DEFS } from '../../content/furniture';
+import { decomposeOrthogonalPolygonToRects, getHouseFootprint } from '../../house/houseFootprint';
 import { HOUSE_LIMITS } from '../../house/houseTypes';
 import type { WorldGeometrySnapshot } from '../../workers/protocol';
 import { getFootprintSize, gridToWorldCenter, MAP_CONFIG } from '../../world/mapConfig';
@@ -126,16 +127,22 @@ export class CityWalkPhysics {
           const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
           const slabH = HOUSE_LIMITS.floorSlabHeightM;
 
-          // Raised interior floor slab so the player smoothly steps up into the home!
-          this.createRotatedBox(
-            cx,
-            slabH * 0.5,
-            cz,
-            design.widthM * 0.5 + 0.14,
-            slabH * 0.5,
-            design.depthM * 0.5 + 0.14,
-            yawRad,
-          );
+          // Raised interior floor slabs matching the exact orthogonal polygon (zero floor over concave courtyards!)
+          const floorRects = decomposeOrthogonalPolygonToRects(getHouseFootprint(design));
+          for (const fr of floorRects) {
+            const fcx = (fr.x0 + fr.x1) * 0.5;
+            const fcz = (fr.z0 + fr.z1) * 0.5;
+            const wPos = houseLocalToWorld(fcx, fcz, cx, cz, yawRad);
+            this.createRotatedBox(
+              wPos.x,
+              slabH * 0.5,
+              wPos.z,
+              (fr.x1 - fr.x0) * 0.5 + 0.08,
+              slabH * 0.5,
+              (fr.z1 - fr.z0) * 0.5 + 0.08,
+              yawRad,
+            );
+          }
 
           // Hollow exterior walls (front door gap left open) + interior partitions (room doors open)
           const wallSegs = buildHouseWallSegments(design);

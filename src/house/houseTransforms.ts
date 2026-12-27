@@ -18,6 +18,12 @@ import {
   makeHouseItemId,
 } from './housePresets';
 import {
+  computeFootprintBounds,
+  getHouseFootprint,
+  normalizeFootprint,
+  resolveOpeningOnFootprint,
+} from './houseFootprint';
+import {
   HOUSE_LIMITS,
   type FurnitureItem,
   type HouseDesign,
@@ -38,14 +44,24 @@ function mirrorWallOpening(o: WallOpening, axis: 'x' | 'z'): WallOpening {
     if (o.wall === 'east') wall = 'west';
     else if (o.wall === 'west') wall = 'east';
     else offsetM = -o.offsetM;
-    return { ...o, wall, offsetM };
+    return {
+      ...o,
+      wall,
+      offsetM,
+      ...(o.localX !== undefined ? { localX: -o.localX } : {}),
+    };
   }
   let wall: WallSide = o.wall;
   let offsetM = o.offsetM;
   if (o.wall === 'north') wall = 'south';
   else if (o.wall === 'south') wall = 'north';
   else offsetM = -o.offsetM;
-  return { ...o, wall, offsetM };
+  return {
+    ...o,
+    wall,
+    offsetM,
+    ...(o.localZ !== undefined ? { localZ: -o.localZ } : {}),
+  };
 }
 
 function mirrorInteriorWall(w: InteriorWall, axis: 'x' | 'z'): InteriorWall {
@@ -78,8 +94,14 @@ function mirrorFurnitureItem(item: FurnitureItem, axis: 'x' | 'z'): FurnitureIte
  */
 export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): HouseDesign {
   const cloned = structuredClone(design);
+  const mirroredFootprint = cloned.footprint && cloned.footprint.length >= 4
+    ? normalizeFootprint(
+        cloned.footprint.map((p) => (axis === 'x' ? { x: -p.x, z: p.z } : { x: p.x, z: -p.z })).reverse(),
+      )
+    : undefined;
   return {
     ...cloned,
+    footprint: mirroredFootprint && mirroredFootprint.length > 4 ? mirroredFootprint : undefined,
     frontDoor: mirrorWallOpening(cloned.frontDoor, axis),
     windows: cloned.windows.map((w) => mirrorWallOpening(w, axis)),
     interiorWalls: cloned.interiorWalls.map((w) => mirrorInteriorWall(w, axis)),
@@ -112,21 +134,20 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
   const vbW = 240;
   const vbH = 160;
   const pad = 22;
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
-  const scale = Math.min((vbW - pad * 2) / design.widthM, (vbH - pad * 2) / design.depthM);
+  const poly = getHouseFootprint(design);
+  const bounds = computeFootprintBounds(poly);
+  const midX = (bounds.minX + bounds.maxX) * 0.5;
+  const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
+  const scale = Math.min((vbW - pad * 2) / Math.max(bounds.widthM, 4), (vbH - pad * 2) / Math.max(bounds.depthM, 4));
   const cx = vbW * 0.5;
   const cy = vbH * 0.5;
-  const tx = (x: number) => Number((cx + x * scale).toFixed(1));
-  const tz = (z: number) => Number((cy + z * scale).toFixed(1));
+  const tx = (x: number) => Number((cx + (x - midX) * scale).toFixed(1));
+  const tz = (z: number) => Number((cy + (z - midZ) * scale).toFixed(1));
 
   const floorHex = FLOOR_MATERIALS.find((m) => m.id === design.floorMat)?.color ?? '#d9c099';
   const roofHex = ROOF_MATERIALS.find((m) => m.id === design.roofMat)?.color ?? '#b86245';
-  const extX = tx(-halfW);
-  const extZ = tz(-halfD);
-  const extW = Number((design.widthM * scale).toFixed(1));
-  const extD = Number((design.depthM * scale).toFixed(1));
   const wallStroke = Math.max(2.6, HOUSE_LIMITS.exteriorWallThicknessM * scale);
+  const polyPoints = poly.map((p) => `${tx(p.x)},${tz(p.z)}`).join(' ');
 
   const furnitureRects = design.furniture
     .map((item) => {
@@ -159,22 +180,21 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
     .join('');
 
   const openingMark = (o: WallOpening, isDoor: boolean) => {
+    const res = resolveOpeningOnFootprint(design, o);
     const color = isDoor ? '#3b8c6b' : '#7ec2e4';
     const thick = wallStroke + 1.4;
-    if (o.wall === 'south' || o.wall === 'north') {
-      const wz = o.wall === 'south' ? halfD : -halfD;
-      const ox = tx(o.offsetM) - (o.widthM * scale) / 2;
-      const oz = tz(wz) - thick / 2;
+    if (res.edge.axis === 'x') {
+      const ox = tx(res.x) - (o.widthM * scale) / 2;
+      const oz = tz(res.z) - thick / 2;
       const arrow = isDoor
-        ? `<circle cx="${tx(o.offsetM)}" cy="${(tz(wz) + (o.wall === 'south' ? 8 : -8)).toFixed(1)}" r="2.6" fill="#2c8a66"/>`
+        ? `<circle cx="${tx(res.x)}" cy="${(tz(res.z) + res.outNz * 8).toFixed(1)}" r="2.6" fill="#2c8a66"/>`
         : '';
       return `<rect x="${ox.toFixed(1)}" y="${oz.toFixed(1)}" width="${(o.widthM * scale).toFixed(1)}" height="${thick.toFixed(1)}" fill="${color}"/>${arrow}`;
     }
-    const wx = o.wall === 'east' ? halfW : -halfW;
-    const ox = tx(wx) - thick / 2;
-    const oz = tz(o.offsetM) - (o.widthM * scale) / 2;
+    const ox = tx(res.x) - thick / 2;
+    const oz = tz(res.z) - (o.widthM * scale) / 2;
     const arrow = isDoor
-      ? `<circle cx="${(tx(wx) + (o.wall === 'east' ? 8 : -8)).toFixed(1)}" cy="${tz(o.offsetM)}" r="2.6" fill="#2c8a66"/>`
+      ? `<circle cx="${(tx(res.x) + res.outNx * 8).toFixed(1)}" cy="${tz(res.z)}" r="2.6" fill="#2c8a66"/>`
       : '';
     return `<rect x="${ox.toFixed(1)}" y="${oz.toFixed(1)}" width="${thick.toFixed(1)}" height="${(o.widthM * scale).toFixed(1)}" fill="${color}"/>${arrow}`;
   };
@@ -186,7 +206,7 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">`,
     `<rect width="${vbW}" height="${vbH}" fill="#f6f1e4"/>`,
     `<rect x="6" y="6" width="${vbW - 12}" height="${vbH - 12}" rx="8" fill="none" stroke="${roofHex}" stroke-width="2" stroke-opacity="0.35"/>`,
-    `<rect x="${extX}" y="${extZ}" width="${extW}" height="${extD}" fill="${floorHex}" stroke="#3f382f" stroke-width="${wallStroke.toFixed(1)}"/>`,
+    `<polygon points="${polyPoints}" fill="${floorHex}" stroke="#3f382f" stroke-width="${wallStroke.toFixed(1)}" stroke-linejoin="miter"/>`,
     furnitureRects,
     interiorWallLines,
     windowsSvg,

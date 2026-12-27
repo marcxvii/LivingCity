@@ -7,6 +7,7 @@ import type {
   RoofMaterialId,
   WallMaterialId,
 } from '../content/furniture';
+import { computeFootprintBounds, createRectFootprint, normalizeFootprint } from './houseFootprint';
 import type { HouseDesign, InteriorWall, WallOpening } from './houseTypes';
 
 export interface DecorStylePreset {
@@ -232,13 +233,28 @@ export function applyStylePreset(design: HouseDesign, presetId: string): HouseDe
 /**
  * Clamp openings & interior walls cleanly inside the house bounds whenever the player
  * pulls an exterior wall inward or outward.
+ * Preserves polygon `footprint` designs (`02-12`) without collapsing them back to rectangles
+ * or silently deleting windows / furniture!
  */
 export function clampDesignToBounds(design: HouseDesign, maxSize?: { maxW: number; maxD: number }): HouseDesign {
   const maxW = maxSize?.maxW ?? 12.0;
   const maxD = maxSize?.maxD ?? 11.0;
+  const wallHeightM = Math.max(2.7, Math.min(3.9, Math.round(design.wallHeightM * 20) / 20));
+
+  if (design.footprint && design.footprint.length >= 4) {
+    const norm = normalizeFootprint(design.footprint);
+    const bounds = computeFootprintBounds(norm);
+    return {
+      ...design,
+      footprint: norm.length > 4 ? norm : undefined,
+      widthM: bounds.widthM,
+      depthM: bounds.depthM,
+      wallHeightM,
+    };
+  }
+
   const widthM = Math.max(4.5, Math.min(maxW, Math.round(design.widthM * 4) / 4));
   const depthM = Math.max(4.5, Math.min(maxD, Math.round(design.depthM * 4) / 4));
-  const wallHeightM = Math.max(2.7, Math.min(3.9, Math.round(design.wallHeightM * 20) / 20));
   const halfW = widthM * 0.5;
   const halfD = depthM * 0.5;
 
@@ -249,6 +265,8 @@ export function clampDesignToBounds(design: HouseDesign, maxSize?: { maxW: numbe
     return {
       ...o,
       offsetM: Math.max(-maxOffset, Math.min(maxOffset, Math.round(o.offsetM * 20) / 20)),
+      localX: undefined,
+      localZ: undefined,
     };
   };
 
@@ -271,4 +289,23 @@ export function clampDesignToBounds(design: HouseDesign, maxSize?: { maxW: numbe
     windows: design.windows.map(clampOpening),
     interiorWalls,
   };
+}
+
+/** Reset a sculpted L/U polygon back to its clean rectangular bounding box (undoable in editor). */
+export function resetDesignToRectangle(design: HouseDesign): HouseDesign {
+  const b = design.footprint && design.footprint.length >= 4
+    ? computeFootprintBounds(design.footprint)
+    : computeFootprintBounds(createRectFootprint(design.widthM, design.depthM));
+  const clearOpening = (o: WallOpening): WallOpening => {
+    const { localX: _lx, localZ: _lz, ...rest } = o;
+    return rest;
+  };
+  return clampDesignToBounds({
+    ...design,
+    footprint: undefined,
+    widthM: Math.max(4.5, b.widthM),
+    depthM: Math.max(4.5, b.depthM),
+    frontDoor: clearOpening(design.frontDoor),
+    windows: design.windows.map(clearOpening),
+  });
 }

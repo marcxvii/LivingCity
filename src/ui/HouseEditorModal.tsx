@@ -9,6 +9,7 @@ import {
   DoorOpen,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   Home,
   LayoutGrid,
   Plus,
@@ -32,16 +33,31 @@ import {
   type FurnitureDefId,
 } from '../content/furniture';
 import {
+  classifyFootprintShape,
+  computeFootprintBounds,
+  extrudeFootprintEdgeSegment,
+  getFootprintEdges,
+  getHouseFootprint,
+  moveFootprintEdge,
+  moveOpeningWithDraggedWall,
+  resolveOpeningOnFootprint,
+  type FootprintEdge,
+} from '../house/houseFootprint';
+import {
   addQuickBedroomPartition,
   applyStylePreset,
   clampDesignToBounds,
   DECOR_STYLE_PRESETS,
   makeHouseItemId,
+  resetDesignToRectangle,
 } from '../house/housePresets';
+import { mirrorHouseDesign } from '../house/houseTransforms';
 import {
   HOUSE_LIMITS,
+  type FootprintPoint,
   type HouseDesign,
   type InteriorWall,
+  type WallOpening,
   type WallSide,
 } from '../house/houseTypes';
 import { getOpeningWorldPos, getWallDoorSegment, validateHouseDesign } from '../house/houseValidation';
@@ -59,6 +75,45 @@ const WALL_LABELS: ReadonlyArray<{ id: WallSide; label: string }> = [
   { id: 'west', label: '西墙' },
 ];
 
+type DragPreviewState = {
+  footprint: FootprintPoint[];
+  ok: boolean;
+  areaDeltaM2: number;
+  costDelta: number;
+  entranceClear: boolean;
+  error?: string;
+  errorX?: number;
+  errorZ?: number;
+  conflictItemIds: string[];
+  nextDesign: HouseDesign;
+};
+
+type DragState =
+  | null
+  | { kind: 'furniture'; itemId: string; offsetX: number; offsetZ: number; snapshot: HouseDesign }
+  | {
+      kind: 'wall_move';
+      edge: FootprintEdge;
+      basePoly: FootprintPoint[];
+      snapshot: HouseDesign;
+      baseCost: number;
+    }
+  | {
+      kind: 'wall_wing';
+      edge: FootprintEdge;
+      startDistM: number;
+      endDistM: number;
+      basePoly: FootprintPoint[];
+      snapshot: HouseDesign;
+      baseCost: number;
+    }
+  | {
+      kind: 'window_slide';
+      windowId: string;
+      edge: FootprintEdge;
+      snapshot: HouseDesign;
+    };
+
 export function HouseEditorModal() {
   const editingHouse = useGameStore((s) => s.editingHouse);
   const hud = useGameStore((s) => s.hud);
@@ -69,19 +124,20 @@ export function HouseEditorModal() {
   const [cameraMode, setCameraMode] = useState<HouseEditorCameraMode>('iso');
   const [roofMode, setRoofMode] = useState<RoofDisplayMode>('hide');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedEdgeIndex, setSelectedEdgeIndex] = useState<number | null>(null);
   const [drawWallMode, setDrawWallMode] = useState(false);
   const [drawWallStart, setDrawWallStart] = useState<{ x: number; z: number } | null>(null);
+  const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
+  const [dragNotice, setDragNotice] = useState<string | null>(null);
   const [history, setHistory] = useState<HouseDesign[]>([]);
   const [future, setFuture] = useState<HouseDesign[]>([]);
   const [saveBpOpen, setSaveBpOpen] = useState(false);
   const [bpNameInput, setBpNameInput] = useState('');
 
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const dragStateRef = useRef<
-    | null
-    | { kind: 'furniture'; itemId: string; offsetX: number; offsetZ: number; snapshot: HouseDesign }
-    | { kind: 'wall_stretch'; side: WallSide; snapshot: HouseDesign }
-  >(null);
+  const dragStateRef = useRef<DragState>(null);
+  const dragPreviewRef = useRef<DragPreviewState | null>(null);
+  dragPreviewRef.current = dragPreview;
 
   const buildingDefId = useMemo(() => {
     const b = hud?.selectedBuilding;
@@ -98,6 +154,33 @@ export function HouseEditorModal() {
 
   const evaluation = useMemo(() => validateHouseDesign(design), [design]);
   const conflictSet = useMemo(() => new Set(evaluation.conflictItemIds), [evaluation.conflictItemIds]);
+  const footprint = useMemo(() => getHouseFootprint(design), [design]);
+  const footprintEdges = useMemo(() => getFootprintEdges(footprint), [footprint]);
+  const footprintBounds = useMemo(() => computeFootprintBounds(footprint), [footprint]);
+  const shapeLabel = useMemo(() => classifyFootprintShape(footprint), [footprint]);
+  const isCustomShape = footprint.length > 4;
+  const maxHalfW = maxBounds.maxW * 0.5;
+  const maxHalfD = maxBounds.maxD * 0.5;
+
+  // Cancel active wall drag immediately on Escape key (capture phase stops GameController closing the editor!)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragStateRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const ds = dragStateRef.current;
+        if (ds.kind === 'furniture' || ds.kind === 'window_slide') {
+          setDesign(ds.snapshot);
+        }
+        dragStateRef.current = null;
+        setDragPreview(null);
+        setDragNotice('已取消本次拖拽，原有布局与家具均未改变');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
 
   // Sync live 3D house preview whenever design, angle, roof mode, selection, or conflicts change
   useEffect(() => {
@@ -192,13 +275,14 @@ export function HouseEditorModal() {
     [design.interiorWalls, selectedItemId],
   );
 
-  // Convert SVG client coordinates to local house meters
-  const svgSize = 280;
+  // Convert SVG client coordinates to local house meters with generous drag headroom around lot bounds
+  const svgSize = 312;
   const padPx = 28;
-  const scale = useMemo(() => {
-    const avail = svgSize - padPx * 2;
-    return Math.min(avail / Math.max(design.widthM, 4.5), avail / Math.max(design.depthM, 4.5));
-  }, [design.widthM, design.depthM]);
+  const spanM = useMemo(
+    () => Math.max(maxBounds.maxW, maxBounds.maxD, footprintBounds.widthM + 1.5, footprintBounds.depthM + 1.5, 9.5),
+    [maxBounds.maxW, maxBounds.maxD, footprintBounds.widthM, footprintBounds.depthM],
+  );
+  const scale = useMemo(() => (svgSize - padPx * 2) / spanM, [spanM]);
 
   const toSvgX = (lx: number) => svgSize * 0.5 + lx * scale;
   const toSvgY = (lz: number) => svgSize * 0.5 + lz * scale;
@@ -210,15 +294,73 @@ export function HouseEditorModal() {
     return { x: (sx - svgSize * 0.5) / scale, z: (sy - svgSize * 0.5) / scale };
   };
 
+  const evaluateFootprintDrag = (
+    snapshot: HouseDesign,
+    basePoly: FootprintPoint[],
+    movedEdge: FootprintEdge | null,
+    deltaM: number,
+    baseCost: number,
+    dragResult: ReturnType<typeof moveFootprintEdge>,
+    splitRange?: { startDistM: number; endDistM: number },
+  ): DragPreviewState => {
+    const b = dragResult.bounds;
+    const nextPoly = dragResult.footprint;
+    const applyOpeningMove = (o: WallOpening): WallOpening =>
+      movedEdge && Math.abs(deltaM) > 1e-4
+        ? moveOpeningWithDraggedWall(basePoly, nextPoly, o, movedEdge, deltaM, splitRange)
+        : o;
+    const nextDesign: HouseDesign = {
+      ...snapshot,
+      footprint: nextPoly.length > 4 ? nextPoly : undefined,
+      widthM: b.widthM,
+      depthM: b.depthM,
+      frontDoor: applyOpeningMove(snapshot.frontDoor),
+      windows: snapshot.windows.map(applyOpeningMove),
+    };
+    const nextEv = validateHouseDesign(nextDesign);
+    const firstErr = nextEv.issues.find((i) => i.severity === 'error');
+    const ok = dragResult.ok && nextEv.valid;
+    return {
+      footprint: nextPoly,
+      ok,
+      areaDeltaM2: dragResult.areaDeltaM2,
+      costDelta: Math.round(nextEv.totalDesignCost - baseCost),
+      entranceClear: nextEv.entranceClear,
+      error: !dragResult.ok ? dragResult.error : firstErr?.message,
+      errorX: !dragResult.ok ? dragResult.errorX : firstErr?.x,
+      errorZ: !dragResult.ok ? dragResult.errorZ : firstErr?.z,
+      conflictItemIds: nextEv.conflictItemIds,
+      nextDesign,
+    };
+  };
+
+  const cancelActiveDrag = () => {
+    const ds = dragStateRef.current;
+    if (!ds) return;
+    if (ds.kind === 'furniture' || ds.kind === 'window_slide') {
+      setDesign(ds.snapshot);
+    }
+    dragStateRef.current = null;
+    setDragPreview(null);
+    setDragNotice('已取消本次拖拽，原有布局与家具均未改变');
+  };
+
   const onSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!drawWallMode) return;
+    if (e.button === 2) {
+      e.preventDefault();
+      cancelActiveDrag();
+      return;
+    }
+    if (!drawWallMode) {
+      setSelectedEdgeIndex(null);
+      return;
+    }
     const p = clientToLocal(e.clientX, e.clientY);
-    const snapX = Math.max(-design.widthM * 0.5, Math.min(design.widthM * 0.5, Math.round(p.x * 2) / 2));
-    const snapZ = Math.max(-design.depthM * 0.5, Math.min(design.depthM * 0.5, Math.round(p.z * 2) / 2));
+    const snapX = Math.max(-maxHalfW, Math.min(maxHalfW, Math.round(p.x * 2) / 2));
+    const snapZ = Math.max(-maxHalfD, Math.min(maxHalfD, Math.round(p.z * 2) / 2));
     if (!drawWallStart) {
       setDrawWallStart({ x: snapX, z: snapZ });
     } else {
-      // Snap to axis-aligned wall for crisp rooms
       const dx = Math.abs(snapX - drawWallStart.x);
       const dz = Math.abs(snapZ - drawWallStart.z);
       const ex = dx >= dz ? snapX : drawWallStart.x;
@@ -253,15 +395,45 @@ export function HouseEditorModal() {
         ...prev,
         furniture: prev.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
       }));
-    } else if (drag.kind === 'wall_stretch') {
-      let nextW = drag.snapshot.widthM;
-      let nextD = drag.snapshot.depthM;
-      if (drag.side === 'east' || drag.side === 'west') {
-        nextW = Math.max(HOUSE_LIMITS.minWidthM, Math.min(maxBounds.maxW, Math.round(Math.abs(p.x) * 2 * 4) / 4));
-      } else {
-        nextD = Math.max(HOUSE_LIMITS.minDepthM, Math.min(maxBounds.maxD, Math.round(Math.abs(p.z) * 2 * 4) / 4));
-      }
-      setDesign((prev) => clampDesignToBounds({ ...prev, widthM: nextW, depthM: nextD }, maxBounds));
+    } else if (drag.kind === 'wall_move') {
+      const rawDelta = (p.x - drag.edge.midX) * drag.edge.outNx + (p.z - drag.edge.midZ) * drag.edge.outNz;
+      const deltaM = Math.round(rawDelta * 4) / 4;
+      const res = moveFootprintEdge(drag.basePoly, drag.edge.index, deltaM, { maxHalfW, maxHalfD });
+      setDragPreview(evaluateFootprintDrag(drag.snapshot, drag.basePoly, drag.edge, deltaM, drag.baseCost, res));
+    } else if (drag.kind === 'wall_wing') {
+      const rawDelta = (p.x - drag.edge.midX) * drag.edge.outNx + (p.z - drag.edge.midZ) * drag.edge.outNz;
+      const deltaM = Math.round(rawDelta * 4) / 4;
+      const res = extrudeFootprintEdgeSegment(
+        drag.basePoly,
+        drag.edge.index,
+        drag.startDistM,
+        drag.endDistM,
+        deltaM,
+        { maxHalfW, maxHalfD },
+      );
+      setDragPreview(
+        evaluateFootprintDrag(drag.snapshot, drag.basePoly, drag.edge, deltaM, drag.baseCost, res, {
+          startDistM: drag.startDistM,
+          endDistM: drag.endDistM,
+        }),
+      );
+    } else if (drag.kind === 'window_slide') {
+      const edge = drag.edge;
+      const ux = (edge.x2 - edge.x1) / edge.length;
+      const uz = (edge.z2 - edge.z1) / edge.length;
+      const win = drag.snapshot.windows.find((w) => w.id === drag.windowId);
+      if (!win) return;
+      const along = (p.x - edge.midX) * ux + (p.z - edge.midZ) * uz;
+      const maxOff = Math.max(0, edge.length * 0.5 - win.widthM * 0.5 - 0.18);
+      const clampedAlong = Math.max(-maxOff, Math.min(maxOff, Math.round(along * 10) / 10));
+      const nx = Math.round((edge.midX + ux * clampedAlong) * 100) / 100;
+      const nz = Math.round((edge.midZ + uz * clampedAlong) * 100) / 100;
+      setDesign((prev) => ({
+        ...prev,
+        windows: prev.windows.map((w) =>
+          w.id === drag.windowId ? { ...w, wall: edge.side, localX: nx, localZ: nz } : w,
+        ),
+      }));
     }
   };
 
@@ -269,15 +441,29 @@ export function HouseEditorModal() {
     const drag = dragStateRef.current;
     if (!drag) return;
     dragStateRef.current = null;
+    if (drag.kind === 'wall_move' || drag.kind === 'wall_wing') {
+      const pv = dragPreviewRef.current;
+      setDragPreview(null);
+      if (pv) {
+        if (pv.ok) {
+          setHistory((h) => [...h.slice(-24), drag.snapshot]);
+          setFuture([]);
+          setDesign(pv.nextDesign);
+          setDragNotice(null);
+        } else {
+          setDragNotice(pv.error ?? '当前位置无法完成外墙塑形，已保留原状');
+        }
+      }
+      return;
+    }
     setHistory((h) => [...h.slice(-24), drag.snapshot]);
     setFuture([]);
   };
 
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
   const doorPos = getOpeningWorldPos(design, design.frontDoor);
   const entryZoneCx = doorPos.x + doorPos.nx * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
   const entryZoneCz = doorPos.z + doorPos.nz * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
+  const selectedEdge = selectedEdgeIndex !== null ? footprintEdges[selectedEdgeIndex] ?? null : null;
 
   if (!editingHouse) return null;
 
@@ -468,17 +654,55 @@ export function HouseEditorModal() {
             {tab === 'shell' && (
               <div className="mt-3 space-y-3 text-[13px]">
                 <div className="space-y-2 rounded-xl bg-[var(--lc-surface-soft)] p-2.5">
-                  <div className="font-bold text-[var(--lc-ink)]">拉墙尺寸与朝向</div>
-                  <label className="block">
-                    <div className="flex justify-between"><span>面宽（东西）</span><span className="tabular-nums font-bold">{design.widthM.toFixed(2)} m</span></div>
-                    <input type="range" min={HOUSE_LIMITS.minWidthM} max={maxBounds.maxW} step={0.25} value={design.widthM}
-                      onChange={(e) => applyChange({ ...design, widthM: Number(e.target.value) }, false)} className="w-full accent-[var(--lc-accent)]" />
-                  </label>
-                  <label className="block">
-                    <div className="flex justify-between"><span>进深（南北）</span><span className="tabular-nums font-bold">{design.depthM.toFixed(2)} m</span></div>
-                    <input type="range" min={HOUSE_LIMITS.minDepthM} max={maxBounds.maxD} step={0.25} value={design.depthM}
-                      onChange={(e) => applyChange({ ...design, depthM: Number(e.target.value) }, false)} className="w-full accent-[var(--lc-accent)]" />
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[var(--lc-ink)]">建筑轮廓与朝向</span>
+                    <span className="rounded-full bg-[var(--lc-accent-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--lc-accent)]">
+                      {shapeLabel} · {footprintEdges.length} 段外墙
+                    </span>
+                  </div>
+                  {!isCustomShape ? (
+                    <>
+                      <label className="block">
+                        <div className="flex justify-between"><span>面宽（东西）</span><span className="tabular-nums font-bold">{design.widthM.toFixed(2)} m</span></div>
+                        <input type="range" min={HOUSE_LIMITS.minWidthM} max={maxBounds.maxW} step={0.25} value={design.widthM}
+                          onChange={(e) => applyChange({ ...design, widthM: Number(e.target.value) }, false)} className="w-full accent-[var(--lc-accent)]" />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between"><span>进深（南北）</span><span className="tabular-nums font-bold">{design.depthM.toFixed(2)} m</span></div>
+                        <input type="range" min={HOUSE_LIMITS.minDepthM} max={maxBounds.maxD} step={0.25} value={design.depthM}
+                          onChange={(e) => applyChange({ ...design, depthM: Number(e.target.value) }, false)} className="w-full accent-[var(--lc-accent)]" />
+                      </label>
+                    </>
+                  ) : (
+                    <div className="rounded-lg bg-white/75 p-2 text-[11px] leading-snug text-[var(--lc-ink-muted)]">
+                      已塑形为多段直角外墙：直接在右侧平面图拖动 <span className="font-bold text-[var(--lc-accent)]">●</span> 推整墙、拖动 <span className="font-bold text-[#8a5210]">◆</span> 拉出侧翼或凹院。
+                    </div>
+                  )}
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDragNotice(null);
+                        applyChange(mirrorHouseDesign(design, 'x'));
+                      }}
+                      className="lc-btn flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--lc-border)] bg-white px-2 py-1 text-[12px] font-semibold hover:border-[var(--lc-accent)]"
+                    >
+                      <FlipHorizontal2 size={13} />
+                      左右镜像
+                    </button>
+                    {isCustomShape && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDragNotice(null);
+                          applyChange(resetDesignToRectangle(design));
+                        }}
+                        className="lc-btn flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--lc-border)] bg-white px-2 py-1 text-[12px] font-semibold hover:border-[#8a5210]"
+                      >
+                        重置为矩形
+                      </button>
+                    )}
+                  </div>
                   <label className="block">
                     <div className="flex justify-between"><span>层高</span><span className="tabular-nums font-bold">{design.wallHeightM.toFixed(2)} m</span></div>
                     <input type="range" min={HOUSE_LIMITS.minWallHeightM} max={HOUSE_LIMITS.maxWallHeightM} step={0.1} value={design.wallHeightM}
@@ -653,13 +877,34 @@ export function HouseEditorModal() {
                 )}
 
                 <div className="space-y-2 rounded-xl bg-[var(--lc-surface-soft)] p-2.5">
-                  <div className="flex items-center gap-1 font-bold"><DoorOpen size={14} />入户门位置</div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1 font-bold"><DoorOpen size={14} />入户门与外墙开窗</div>
+                    {selectedEdge && (
+                      <span className="rounded bg-[var(--lc-accent-soft)] px-1.5 py-0.5 text-[11px] font-bold text-[var(--lc-accent)]">
+                        已选 #{selectedEdge.index + 1} 墙 ({selectedEdge.length.toFixed(1)}m)
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-4 gap-1">
                     {WALL_LABELS.map((wl) => (
                       <button
                         key={wl.id}
                         type="button"
-                        onClick={() => applyChange({ ...design, frontDoor: { ...design.frontDoor, wall: wl.id, offsetM: 0 } })}
+                        onClick={() => {
+                          const targetEdge =
+                            footprintEdges.find((fe) => fe.side === wl.id && fe.length >= design.frontDoor.widthM + 0.4) ??
+                            footprintEdges.find((fe) => fe.side === wl.id);
+                          applyChange({
+                            ...design,
+                            frontDoor: {
+                              ...design.frontDoor,
+                              wall: wl.id,
+                              offsetM: 0,
+                              localX: targetEdge?.midX,
+                              localZ: targetEdge?.midZ,
+                            },
+                          });
+                        }}
                         className={`lc-btn rounded-lg py-1 text-[12px] font-semibold ${
                           design.frontDoor.wall === wl.id ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-strong)]'
                         }`}
@@ -668,36 +913,116 @@ export function HouseEditorModal() {
                       </button>
                     ))}
                   </div>
+                  {selectedEdge && (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyChange({
+                            ...design,
+                            frontDoor: {
+                              ...design.frontDoor,
+                              wall: selectedEdge.side,
+                              offsetM: 0,
+                              localX: selectedEdge.midX,
+                              localZ: selectedEdge.midZ,
+                            },
+                          })
+                        }
+                        className="lc-btn flex-1 rounded-lg bg-[var(--lc-surface-strong)] px-2 py-1 text-[11px] font-bold text-[var(--lc-accent)]"
+                      >
+                        移门到此墙
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const winW = Math.min(1.4, Math.max(0.8, selectedEdge.length - 0.5));
+                          applyChange({
+                            ...design,
+                            windows: [
+                              ...design.windows,
+                              {
+                                id: makeHouseItemId('win'),
+                                wall: selectedEdge.side,
+                                offsetM: 0,
+                                widthM: Math.round(winW * 10) / 10,
+                                heightM: 1.25,
+                                sillM: 0.9,
+                                kind: 'window',
+                                localX: selectedEdge.midX,
+                                localZ: selectedEdge.midZ,
+                              },
+                            ],
+                          });
+                        }}
+                        className="lc-btn flex-1 rounded-lg bg-[var(--lc-surface-strong)] px-2 py-1 text-[11px] font-bold text-[var(--lc-accent)]"
+                      >
+                        + 在此墙加窗
+                      </button>
+                    </div>
+                  )}
                   <label className="block">
-                    <div className="flex justify-between"><span>门洞偏移</span><span className="tabular-nums">{design.frontDoor.offsetM.toFixed(1)} m</span></div>
-                    <input
-                      type="range"
-                      min={-(design.frontDoor.wall === 'north' || design.frontDoor.wall === 'south' ? halfW : halfD) + 1.1}
-                      max={(design.frontDoor.wall === 'north' || design.frontDoor.wall === 'south' ? halfW : halfD) - 1.1}
-                      step={0.1}
-                      value={design.frontDoor.offsetM}
-                      onChange={(e) => applyChange({ ...design, frontDoor: { ...design.frontDoor, offsetM: Number(e.target.value) } }, false)}
-                      className="w-full accent-[var(--lc-accent)]"
-                    />
+                    {(() => {
+                      const dRes = resolveOpeningOnFootprint(design, design.frontDoor);
+                      const maxOff = Math.max(0, dRes.edge.length * 0.5 - design.frontDoor.widthM * 0.5 - 0.25);
+                      return (
+                        <>
+                          <div className="flex justify-between">
+                            <span>门洞沿墙偏移</span>
+                            <span className="tabular-nums">{dRes.distFromMid.toFixed(1)} m</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-maxOff}
+                            max={maxOff}
+                            step={0.1}
+                            value={Math.max(-maxOff, Math.min(maxOff, dRes.distFromMid))}
+                            onChange={(e) => {
+                              const nextDist = Number(e.target.value);
+                              const ux = (dRes.edge.x2 - dRes.edge.x1) / dRes.edge.length;
+                              const uz = (dRes.edge.z2 - dRes.edge.z1) / dRes.edge.length;
+                              applyChange(
+                                {
+                                  ...design,
+                                  frontDoor: {
+                                    ...design.frontDoor,
+                                    wall: dRes.edge.side,
+                                    offsetM: dRes.edge.side === 'north' || dRes.edge.side === 'south'
+                                      ? dRes.edge.midX + ux * nextDist
+                                      : dRes.edge.midZ + uz * nextDist,
+                                    localX: Math.round((dRes.edge.midX + ux * nextDist) * 100) / 100,
+                                    localZ: Math.round((dRes.edge.midZ + uz * nextDist) * 100) / 100,
+                                  },
+                                },
+                                false,
+                              );
+                            }}
+                            className="w-full accent-[var(--lc-accent)]"
+                          />
+                        </>
+                      );
+                    })()}
                   </label>
                   <div className="flex items-center justify-between pt-1">
-                    <span className="text-[12px] text-[var(--lc-ink-muted)]">采光窗数量：{design.windows.length}</span>
+                    <span className="text-[12px] text-[var(--lc-ink-muted)]">采光窗数量：{design.windows.length}（可拖拽蓝窗）</span>
                     <button
                       type="button"
                       onClick={() => {
-                        const wall = WALL_LABELS[design.windows.length % 4]!.id;
+                        const edge = selectedEdge ?? footprintEdges[design.windows.length % footprintEdges.length]!;
                         applyChange({
                           ...design,
                           windows: [
                             ...design.windows,
                             {
                               id: makeHouseItemId('win'),
-                              wall,
+                              wall: edge.side,
                               offsetM: 0,
-                              widthM: 1.4,
+                              widthM: Math.min(1.4, Math.max(0.8, Math.round((edge.length - 0.5) * 10) / 10)),
                               heightM: 1.25,
                               sillM: 0.9,
                               kind: 'window',
+                              localX: edge.midX,
+                              localZ: edge.midZ,
                             },
                           ],
                         });
@@ -851,10 +1176,36 @@ export function HouseEditorModal() {
         {/* Right Interactive 2D Floorplan SVG (matches 3D & eye-level identically!) */}
         {cameraMode !== 'eye' && (
           <div className="lc-panel pointer-events-auto flex flex-col rounded-2xl p-3">
-            <div className="mb-1.5 flex items-center justify-between text-[13px]">
-              <span className="font-bold">交互平面图（与实景同步）</span>
-              <span className="tabular-nums text-[11px] text-[var(--lc-ink-muted)]">{design.widthM}×{design.depthM}m</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
+              <span className="font-bold">交互平面图 · {shapeLabel}</span>
+              <span className="tabular-nums text-[11px] text-[var(--lc-ink-muted)]">
+                {footprintBounds.widthM.toFixed(1)}×{footprintBounds.depthM.toFixed(1)}m · {evaluation.floorAreaM2}㎡
+              </span>
             </div>
+
+            {dragPreview && (
+              <div
+                className={`mb-1.5 flex items-center justify-between rounded-lg px-2 py-1 text-[11px] font-bold ${
+                  dragPreview.ok
+                    ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                    : 'bg-[var(--lc-danger-soft)] text-[var(--lc-danger)]'
+                }`}
+              >
+                <span>
+                  {dragPreview.ok
+                    ? `预览：面积 ${dragPreview.areaDeltaM2 >= 0 ? '+' : ''}${dragPreview.areaDeltaM2}㎡ · 差价 ${dragPreview.costDelta >= 0 ? '+' : ''}$${dragPreview.costDelta} · 入口${dragPreview.entranceClear ? '✓' : '阻'}`
+                    : dragPreview.error ?? '位置冲突'}
+                </span>
+                <span className="opacity-80">Esc取消</span>
+              </div>
+            )}
+            {!dragPreview && dragNotice && (
+              <div className="mb-1.5 flex items-center justify-between rounded-lg bg-[#fdf3de] px-2 py-1 text-[11px] font-semibold text-[#8a5210]">
+                <span className="truncate">{dragNotice}</span>
+                <button type="button" onClick={() => setDragNotice(null)} className="ml-1 opacity-70 hover:opacity-100">×</button>
+              </div>
+            )}
+
             <svg
               ref={svgRef}
               width={svgSize}
@@ -863,26 +1214,63 @@ export function HouseEditorModal() {
               onPointerDown={onSvgPointerDown}
               onPointerMove={onSvgPointerMove}
               onPointerUp={onSvgPointerUp}
-              onPointerLeave={onSvgPointerUp}
+              onPointerLeave={() => { if (dragStateRef.current?.kind !== 'wall_move' && dragStateRef.current?.kind !== 'wall_wing') onSvgPointerUp(); }}
+              onContextMenu={(e) => { if (dragStateRef.current) { e.preventDefault(); cancelActiveDrag(); } }}
               className="select-none rounded-xl border border-[var(--lc-border)] bg-[#f7f2e7]"
               style={{ touchAction: 'none', cursor: drawWallMode ? 'crosshair' : 'default' }}
             >
-              {/* Meter grid lines */}
-              {Array.from({ length: Math.ceil(design.widthM) + 1 }, (_, i) => {
-                const gx = -Math.floor(halfW) + i;
-                return <line key={`gx_${gx}`} x1={toSvgX(gx)} y1={toSvgY(-halfD)} x2={toSvgX(gx)} y2={toSvgY(halfD)} stroke="rgba(120,104,78,0.12)" strokeWidth={1} />;
+              {/* Lot boundary guide so players clearly see max pull range */}
+              <rect
+                x={toSvgX(-maxHalfW)}
+                y={toSvgY(-maxHalfD)}
+                width={maxBounds.maxW * scale}
+                height={maxBounds.maxD * scale}
+                fill="none"
+                stroke="rgba(120,104,78,0.22)"
+                strokeDasharray="4 4"
+                strokeWidth={1}
+              />
+
+              {/* Meter grid lines inside lot */}
+              {Array.from({ length: Math.ceil(maxBounds.maxW) + 1 }, (_, i) => {
+                const gx = -Math.floor(maxHalfW) + i;
+                return <line key={`gx_${gx}`} x1={toSvgX(gx)} y1={toSvgY(-maxHalfD)} x2={toSvgX(gx)} y2={toSvgY(maxHalfD)} stroke="rgba(120,104,78,0.09)" strokeWidth={1} />;
               })}
-              {Array.from({ length: Math.ceil(design.depthM) + 1 }, (_, i) => {
-                const gz = -Math.floor(halfD) + i;
-                return <line key={`gz_${gz}`} x1={toSvgX(-halfW)} y1={toSvgY(gz)} x2={toSvgX(halfW)} y2={toSvgY(gz)} stroke="rgba(120,104,78,0.12)" strokeWidth={1} />;
+              {Array.from({ length: Math.ceil(maxBounds.maxD) + 1 }, (_, i) => {
+                const gz = -Math.floor(maxHalfD) + i;
+                return <line key={`gz_${gz}`} x1={toSvgX(-maxHalfW)} y1={toSvgY(gz)} x2={toSvgX(maxHalfW)} y2={toSvgY(gz)} stroke="rgba(120,104,78,0.09)" strokeWidth={1} />;
               })}
 
-              {/* Exterior floor slab */}
-              <rect
-                x={toSvgX(-halfW)} y={toSvgY(-halfD)}
-                width={design.widthM * scale} height={design.depthM * scale}
-                fill="#efe6d3" stroke="#5b5040" strokeWidth={3.5} rx={2}
+              {/* Exact orthogonal house polygon floor slab */}
+              <polygon
+                points={footprint.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
+                fill="#efe6d3"
+                stroke="#5b5040"
+                strokeWidth={3.5}
+                strokeLinejoin="miter"
               />
+
+              {/* Clickable exterior wall segments for placing doors/windows */}
+              {footprintEdges.map((edge) => {
+                const isSelEdge = selectedEdgeIndex === edge.index;
+                return (
+                  <line
+                    key={`edge_hit_${edge.index}`}
+                    x1={toSvgX(edge.x1)} y1={toSvgY(edge.z1)}
+                    x2={toSvgX(edge.x2)} y2={toSvgY(edge.z2)}
+                    stroke={isSelEdge ? '#2c9e82' : 'transparent'}
+                    strokeOpacity={isSelEdge ? 0.55 : 0}
+                    strokeWidth={10}
+                    style={{ cursor: drawWallMode ? 'crosshair' : 'pointer' }}
+                    onClick={(e) => {
+                      if (drawWallMode) return;
+                      e.stopPropagation();
+                      setSelectedEdgeIndex(edge.index);
+                      setTab('rooms');
+                    }}
+                  />
+                );
+              })}
 
               {/* Entrance clearance zone */}
               <rect
@@ -937,21 +1325,36 @@ export function HouseEditorModal() {
               {/* Front door marker on perimeter */}
               <circle cx={toSvgX(doorPos.x)} cy={toSvgY(doorPos.z)} r={6} fill="#2c9e82" stroke="#fff" strokeWidth={1.5} />
 
-              {/* Windows on perimeter */}
+              {/* Windows on perimeter (draggable along their exterior edge!) */}
               {design.windows.map((win) => {
-                const wp = getOpeningWorldPos(design, win);
-                const horiz = win.wall === 'north' || win.wall === 'south';
+                const wRes = resolveOpeningOnFootprint(design, win);
+                const horiz = wRes.edge.axis === 'x';
                 const len = win.widthM * scale;
+                const isWinConf = conflictSet.has(win.id) || (dragPreview?.conflictItemIds.includes(win.id) ?? false);
                 return (
                   <rect
                     key={win.id}
-                    x={toSvgX(wp.x) - (horiz ? len * 0.5 : 2.5)}
-                    y={toSvgY(wp.z) - (horiz ? 2.5 : len * 0.5)}
-                    width={horiz ? len : 5}
-                    height={horiz ? 5 : len}
-                    fill="#7cc2d8"
+                    x={toSvgX(wRes.x) - (horiz ? len * 0.5 : 3.2)}
+                    y={toSvgY(wRes.z) - (horiz ? 3.2 : len * 0.5)}
+                    width={horiz ? len : 6.4}
+                    height={horiz ? 6.4 : len}
+                    fill={isWinConf ? '#d94b45' : '#7cc2d8'}
                     stroke="#fff"
-                    strokeWidth={0.8}
+                    strokeWidth={0.9}
+                    style={{ cursor: horiz ? 'ew-resize' : 'ns-resize' }}
+                    onPointerDown={(e) => {
+                      if (drawWallMode) return;
+                      e.stopPropagation();
+                      svgRef.current?.setPointerCapture(e.pointerId);
+                      setSelectedEdgeIndex(wRes.edge.index);
+                      setTab('rooms');
+                      dragStateRef.current = {
+                        kind: 'window_slide',
+                        windowId: win.id,
+                        edge: wRes.edge,
+                        snapshot: structuredClone(design),
+                      };
+                    }}
                   />
                 );
               })}
@@ -960,7 +1363,7 @@ export function HouseEditorModal() {
               {design.furniture.map((item) => {
                 const def = FURNITURE_DEFS[item.defId];
                 const isSel = selectedItemId === item.id;
-                const isConf = conflictSet.has(item.id);
+                const isConf = conflictSet.has(item.id) || (dragPreview?.conflictItemIds.includes(item.id) ?? false);
                 const fw = def.widthM * scale;
                 const fd = def.depthM * scale;
                 return (
@@ -1003,25 +1406,132 @@ export function HouseEditorModal() {
                 );
               })}
 
-              {/* 4 Exterior Wall Pull Handles */}
-              {([
-                { side: 'east' as WallSide, x: toSvgX(halfW), y: toSvgY(0), cursor: 'ew-resize' },
-                { side: 'west' as WallSide, x: toSvgX(-halfW), y: toSvgY(0), cursor: 'ew-resize' },
-                { side: 'south' as WallSide, x: toSvgX(0), y: toSvgY(halfD), cursor: 'ns-resize' },
-                { side: 'north' as WallSide, x: toSvgX(0), y: toSvgY(-halfD), cursor: 'ns-resize' },
-              ]).map((h) => (
-                <circle
-                  key={h.side}
-                  cx={h.x} cy={h.y} r={6.5}
-                  fill="#fffdf8" stroke="#2c9e82" strokeWidth={2.2}
-                  style={{ cursor: h.cursor }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    svgRef.current?.setPointerCapture(e.pointerId);
-                    dragStateRef.current = { kind: 'wall_stretch', side: h.side, snapshot: structuredClone(design) };
-                  }}
-                />
-              ))}
+              {/* Live dashed footprint preview while dragging a wall or wing! */}
+              {dragPreview && (
+                <g pointerEvents="none">
+                  <polygon
+                    points={dragPreview.footprint.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
+                    fill={dragPreview.ok ? 'rgba(44,158,130,0.14)' : 'rgba(217,75,69,0.14)'}
+                    stroke={dragPreview.ok ? '#2c9e82' : '#d94b45'}
+                    strokeWidth={2.5}
+                    strokeDasharray="6 3"
+                  />
+                  {dragPreview.errorX !== undefined && dragPreview.errorZ !== undefined && (
+                    <g>
+                      <circle
+                        cx={toSvgX(dragPreview.errorX)}
+                        cy={toSvgY(dragPreview.errorZ)}
+                        r={10}
+                        fill="rgba(217,75,69,0.22)"
+                        stroke="#d94b45"
+                        strokeWidth={2}
+                      />
+                      <circle cx={toSvgX(dragPreview.errorX)} cy={toSvgY(dragPreview.errorZ)} r={3.5} fill="#d94b45" />
+                    </g>
+                  )}
+                </g>
+              )}
+
+              {/* Per-edge Move (●) and Wing/Courtyard Split-Pull (◆) Handles */}
+              {!drawWallMode && footprintEdges.map((edge) => {
+                const cursor = edge.axis === 'x' ? 'ns-resize' : 'ew-resize';
+                const ux = (edge.x2 - edge.x1) / edge.length;
+                const uz = (edge.z2 - edge.z1) / edge.length;
+                const wingSpans: Array<{ key: string; s: number; e: number; posDist: number; title: string }> = [];
+                if (edge.length >= 3.8) {
+                  const halfSpan = Math.max(2.0, Math.round((edge.length * 0.45) * 4) / 4);
+                  // Corner wing handles (easily drag out an L-shape side wing!)
+                  wingSpans.push({
+                    key: 'w_l',
+                    s: 0,
+                    e: Math.min(edge.length - 1.5, halfSpan),
+                    posDist: Math.min(edge.length - 1.5, halfSpan) * 0.5,
+                    title: '拖动此菱形：拉出侧翼（L形）或推入凹角',
+                  });
+                  wingSpans.push({
+                    key: 'w_r',
+                    s: Math.max(1.5, edge.length - halfSpan),
+                    e: edge.length,
+                    posDist: (Math.max(1.5, edge.length - halfSpan) + edge.length) * 0.5,
+                    title: '拖动此菱形：拉出侧翼（L形）或推入凹角',
+                  });
+                }
+                if (edge.length >= 5.25) {
+                  // Center alcove handle (easily carve a U-shaped concave courtyard!)
+                  const mStart = Math.round((edge.length * 0.28) * 4) / 4;
+                  const mEnd = Math.round((edge.length * 0.72) * 4) / 4;
+                  wingSpans.push({
+                    key: 'w_m',
+                    s: mStart,
+                    e: mEnd,
+                    posDist: edge.length * 0.5,
+                    title: '拖动此菱形：向内推形成 U 形凹院',
+                  });
+                }
+                const outPx = 11;
+                return (
+                  <g key={`eh_${edge.index}`}>
+                    {wingSpans.map((ws) => {
+                      const wx = edge.x1 + ux * ws.posDist;
+                      const wz = edge.z1 + uz * ws.posDist;
+                      const hx = toSvgX(wx) + edge.outNx * (ws.key === 'w_m' ? outPx + 7 : 0);
+                      const hy = toSvgY(wz) + edge.outNz * (ws.key === 'w_m' ? outPx + 7 : 0);
+                      return (
+                        <g
+                          key={ws.key}
+                          transform={`translate(${hx} ${hy}) rotate(45)`}
+                          style={{ cursor }}
+                          data-testid={`edge-${edge.index}-${ws.key}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            svgRef.current?.setPointerCapture(e.pointerId);
+                            setDragNotice(null);
+                            setSelectedEdgeIndex(edge.index);
+                            dragStateRef.current = {
+                              kind: 'wall_wing',
+                              edge,
+                              startDistM: ws.s,
+                              endDistM: ws.e,
+                              basePoly: structuredClone(footprint),
+                              snapshot: structuredClone(design),
+                              baseCost: evaluation.totalDesignCost,
+                            };
+                          }}
+                        >
+                          <title>{ws.title}</title>
+                          <rect x={-4.6} y={-4.6} width={9.2} height={9.2} rx={1.2} fill="#f7e3b6" stroke="#9b6216" strokeWidth={1.6} />
+                        </g>
+                      );
+                    })}
+                    {/* Whole-edge move handle (●) */}
+                    <circle
+                      cx={toSvgX(edge.midX)}
+                      cy={toSvgY(edge.midZ)}
+                      r={5.8}
+                      fill="#fffdf8"
+                      stroke="#2c9e82"
+                      strokeWidth={2.2}
+                      style={{ cursor }}
+                      data-testid={`edge-${edge.index}-move`}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                        setDragNotice(null);
+                        setSelectedEdgeIndex(edge.index);
+                        dragStateRef.current = {
+                          kind: 'wall_move',
+                          edge,
+                          basePoly: structuredClone(footprint),
+                          snapshot: structuredClone(design),
+                          baseCost: evaluation.totalDesignCost,
+                        };
+                      }}
+                    >
+                      <title>拖动整段外墙（松手前 Esc 或右键可取消）</title>
+                    </circle>
+                  </g>
+                );
+              })}
 
               {/* In-progress drawn wall start dot */}
               {drawWallStart && (
@@ -1029,7 +1539,7 @@ export function HouseEditorModal() {
               )}
             </svg>
             <div className="mt-1.5 text-[11px] leading-snug text-[var(--lc-ink-muted)]">
-              拖动四边圆点可直接拉墙改尺寸；拖拽家具调整布局；绿框为入户门净空保护区。
+              <span className="font-bold text-[var(--lc-accent)]">●</span> 推整墙 · <span className="font-bold text-[#8a5210]">◆</span> 拉出侧翼或内推凹院（松手前 Esc 取消）· 拖拽蓝窗与家具微调。
             </div>
           </div>
         )}

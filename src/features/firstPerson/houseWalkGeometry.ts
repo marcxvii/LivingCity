@@ -5,8 +5,15 @@
  */
 import { BUILDING_DEFS } from '../../content/buildings';
 import { FURNITURE_DEFS } from '../../content/furniture';
+import {
+  computeFootprintBounds,
+  getFootprintEdges,
+  getHouseFootprint,
+  isPointInFootprint,
+  resolveOpeningOnFootprint,
+} from '../../house/houseFootprint';
 import { createDefaultCustomHouseDesign } from '../../house/housePresets';
-import { HOUSE_LIMITS, type HouseDesign, type WallSide } from '../../house/houseTypes';
+import { HOUSE_LIMITS, type HouseDesign } from '../../house/houseTypes';
 import {
   getFurnitureOrientedRect,
   getInteriorWallSolidSegments,
@@ -125,10 +132,37 @@ export function resolveSafeHouseLocalPoint(
   nz: number,
   radius = 0.28,
 ): { x: number; z: number } {
-  const halfW = design.widthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
-  const halfD = design.depthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
-  let x = Math.max(-halfW, Math.min(halfW, nx));
-  let z = Math.max(-halfD, Math.min(halfD, nz));
+  const poly = getHouseFootprint(design);
+  const bounds = computeFootprintBounds(poly);
+  const padExt = HOUSE_LIMITS.exteriorWallThicknessM + radius;
+  let x = Math.max(bounds.minX + padExt, Math.min(bounds.maxX - padExt, nx));
+  let z = Math.max(bounds.minZ + padExt, Math.min(bounds.maxZ - padExt, nz));
+
+  // If the point fell outside an L/U wing (into a concave courtyard), nudge inward toward nearest valid edge interior
+  if (!isPointInFootprint(poly, x, z, padExt * 0.8)) {
+    const edges = getFootprintEdges(poly);
+    let bestD = Infinity;
+    let bestX = x;
+    let bestZ = z;
+    for (const e of edges) {
+      const dx = e.x2 - e.x1;
+      const dz = e.z2 - e.z1;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0.1, Math.min(0.9, ((x - e.x1) * dx + (z - e.z1) * dz) / len2));
+      const cx = e.x1 + t * dx + e.inNx * (padExt + 0.15);
+      const cz = e.z1 + t * dz + e.inNz * (padExt + 0.15);
+      if (!isPointInFootprint(poly, cx, cz, 0.08)) continue;
+      const d = Math.hypot(x - cx, z - cz);
+      if (d < bestD) {
+        bestD = d;
+        bestX = cx;
+        bestZ = cz;
+      }
+    }
+    x = bestX;
+    z = bestZ;
+  }
 
   const pad = HOUSE_LIMITS.interiorWallThicknessM * 0.5 + radius;
   for (const w of design.interiorWalls) {
@@ -181,63 +215,64 @@ export function resolveSafeHouseLocalPoint(
 }
 
 export function isLocalPointInsideHouse(design: HouseDesign, lx: number, lz: number, margin = 0): boolean {
-  const hw = design.widthM * 0.5 - margin;
-  const hd = design.depthM * 0.5 - margin;
-  return Math.abs(lx) <= hw && Math.abs(lz) <= hd;
+  const poly = getHouseFootprint(design);
+  return isPointInFootprint(poly, lx, lz, margin);
 }
 
 /**
  * Compute exact solid wall segments for Rapier physics:
- * - Exterior walls match `HouseMeshBuilder` thickness and cut an exact doorway opening for `frontDoor`
+ * - Exterior polygon edges match `HouseMeshBuilder` thickness and cut an exact doorway opening for `frontDoor`
  * - Interior partition walls use `getInteriorWallSolidSegments` so interior doorways stay walkable
  */
 export function buildHouseWallSegments(design: HouseDesign): WallSegment2D[] {
   const segs: WallSegment2D[] = [];
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
+  const poly = getHouseFootprint(design);
+  const edges = getFootprintEdges(poly);
   const tExt = HOUSE_LIMITS.exteriorWallThicknessM;
   const halfExt = tExt * 0.5;
   const h = design.wallHeightM;
+  const doorRes = resolveOpeningOnFootprint(design, design.frontDoor);
 
-  const addExteriorSide = (side: WallSide) => {
-    const isHoriz = side === 'north' || side === 'south';
-    const wallLen = isHoriz ? design.widthM : design.depthM;
-    const fixedCoord =
-      side === 'south'
-        ? halfD - halfExt
-        : side === 'north'
-          ? -halfD + halfExt
-          : side === 'east'
-            ? halfW - halfExt
-            : -halfW + halfExt;
+  for (const edge of edges) {
+    // Shift centerline inward by halfExt to match `HouseMeshBuilder` exterior face flush on polygon boundary
+    const x1 = edge.x1 - edge.outNx * halfExt;
+    const z1 = edge.z1 - edge.outNz * halfExt;
+    const x2 = edge.x2 - edge.outNx * halfExt;
+    const z2 = edge.z2 - edge.outNz * halfExt;
+    const ux = (x2 - x1) / edge.length;
+    const uz = (z2 - z1) / edge.length;
 
-    const pushSeg = (a: number, b: number) => {
-      if (b - a < 0.08) return;
-      if (isHoriz) {
-        segs.push({ x1: a, z1: fixedCoord, x2: b, z2: fixedCoord, thickness: tExt, height: h, kind: 'exterior' });
-      } else {
-        segs.push({ x1: fixedCoord, z1: a, x2: fixedCoord, z2: b, thickness: tExt, height: h, kind: 'exterior' });
-      }
+    const pushSeg = (s0: number, s1: number) => {
+      if (s1 - s0 < 0.08) return;
+      const ax = x1 + ux * s0;
+      const az = z1 + uz * s0;
+      const bx = x1 + ux * s1;
+      const bz = z1 + uz * s1;
+      // Canonicalize direction (west->east or north->south) so callers can inspect gaps reliably.
+      const swap = edge.axis === 'x' ? ax > bx : az > bz;
+      segs.push({
+        x1: swap ? bx : ax,
+        z1: swap ? bz : az,
+        x2: swap ? ax : bx,
+        z2: swap ? az : bz,
+        thickness: tExt,
+        height: h,
+        kind: 'exterior',
+      });
     };
 
-    const start = -wallLen * 0.5;
-    const end = wallLen * 0.5;
-    if (design.frontDoor.wall !== side) {
-      pushSeg(start, end);
-      return;
+    if (doorRes.edge.index !== edge.index) {
+      pushSeg(0, edge.length);
+      continue;
     }
 
     // Leave the full front door clear opening so capsule (r=0.28m) walks straight through.
-    const dCenter = Math.max(start + 0.55, Math.min(end - 0.55, design.frontDoor.offsetM));
+    const dAlong = edge.length * 0.5 + doorRes.distFromMid;
     const dHalf = design.frontDoor.widthM * 0.5 - 0.04;
-    const gapMin = Math.max(start, dCenter - dHalf);
-    const gapMax = Math.min(end, dCenter + dHalf);
-    pushSeg(start, gapMin);
-    pushSeg(gapMax, end);
-  };
-
-  for (const side of ['south', 'north', 'east', 'west'] as WallSide[]) {
-    addExteriorSide(side);
+    const gapMin = Math.max(0, dAlong - dHalf);
+    const gapMax = Math.min(edge.length, dAlong + dHalf);
+    pushSeg(0, gapMin);
+    pushSeg(gapMax, edge.length);
   }
 
   const tInt = HOUSE_LIMITS.interiorWallThicknessM;
@@ -264,8 +299,8 @@ export function getHouseDoorInfo(b: BuildingInstance): HouseDoorInfo | null {
   if (!design) return null;
   const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
   const dp = getOpeningWorldPos(design, design.frontDoor);
-  // `getOpeningWorldPos` returns inward normal `(nx, nz)`. Flip for outward normal.
-  const outL = { x: -dp.nx, z: -dp.nz };
+  // `getOpeningWorldPos` returns inward normal `(nx, nz)`. Flip for outward normal (avoid -0).
+  const outL = { x: -dp.nx || 0, z: -dp.nz || 0 };
   const outW = dirLocalToWorld(outL.x, outL.z, yawRad);
 
   const doorWorld = houseLocalToWorld(dp.x, dp.z, cx, cz, yawRad);

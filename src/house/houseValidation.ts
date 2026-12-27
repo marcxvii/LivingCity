@@ -5,6 +5,14 @@
  */
 import { FURNITURE_DEFS } from '../content/furniture';
 import {
+  checkSimpleOrthogonalPolygon,
+  computeFootprintBounds,
+  getFootprintCornerInsetBounds,
+  getHouseFootprint,
+  isPointInFootprint,
+  resolveOpeningOnFootprint,
+} from './houseFootprint';
+import {
   HOUSE_LIMITS,
   type DetectedRoom,
   type FurnitureItem,
@@ -27,18 +35,8 @@ export interface OrientedRect {
 }
 
 export function getOpeningWorldPos(design: HouseDesign, o: WallOpening): { x: number; z: number; nx: number; nz: number } {
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
-  switch (o.wall) {
-    case 'south':
-      return { x: o.offsetM, z: halfD, nx: 0, nz: -1 };
-    case 'north':
-      return { x: o.offsetM, z: -halfD, nx: 0, nz: 1 };
-    case 'east':
-      return { x: halfW, z: o.offsetM, nx: -1, nz: 0 };
-    case 'west':
-      return { x: -halfW, z: o.offsetM, nx: 1, nz: 0 };
-  }
+  const res = resolveOpeningOnFootprint(design, o);
+  return { x: res.x, z: res.z, nx: res.nx, nz: res.nz };
 }
 
 export function getFrontDoorDirection(wall: WallSide): { dx: number; dz: number } {
@@ -170,30 +168,92 @@ function distPointToSegment(px: number, pz: number, x1: number, z1: number, x2: 
 export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   const issues: ValidationIssue[] = [];
   const conflictIds = new Set<string>();
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
+  const poly = getHouseFootprint(design);
+  const bounds = computeFootprintBounds(poly);
   const extT = HOUSE_LIMITS.exteriorWallThicknessM;
-  const innerMinX = -halfW + extT;
-  const innerMaxX = halfW - extT;
-  const innerMinZ = -halfD + extT;
-  const innerMaxZ = halfD - extT;
+  const innerMinX = bounds.minX + extT;
+  const innerMaxX = bounds.maxX - extT;
+  const innerMinZ = bounds.minZ + extT;
+  const innerMaxZ = bounds.maxZ - extT;
 
-  // 1. Validate bounds for all furniture items
+  // 0. Validate orthogonal footprint polygon geometry (self-intersection, thin necks, min length)
+  const polyCheck = checkSimpleOrthogonalPolygon(poly);
+  if (!polyCheck.ok) {
+    issues.push({
+      id: 'footprint_invalid',
+      severity: 'error',
+      message: polyCheck.reason ?? '外墙轮廓非法',
+      x: polyCheck.x,
+      z: polyCheck.z,
+    });
+  }
+
+  // 0b. Validate exterior openings (front door & windows) sit cleanly on exterior walls without overlapping
+  const allOpenings: Array<{ o: WallOpening; isDoor: boolean; res: ReturnType<typeof resolveOpeningOnFootprint> }> = [
+    { o: design.frontDoor, isDoor: true, res: resolveOpeningOnFootprint(design, design.frontDoor) },
+    ...design.windows.map((w) => ({ o: w, isDoor: false, res: resolveOpeningOnFootprint(design, w) })),
+  ];
+  for (const entry of allOpenings) {
+    const label = entry.isDoor ? '入户门' : '窗户';
+    if (!entry.res.onEdge) {
+      conflictIds.add(entry.o.id);
+      issues.push({
+        id: `op_off_${entry.o.id}`,
+        severity: 'error',
+        message: `${label}脱离了外墙位置，请手动挪到有效墙面（不会自动删除）`,
+        itemId: entry.o.id,
+        x: entry.o.localX ?? entry.res.x,
+        z: entry.o.localZ ?? entry.res.z,
+      });
+    } else if (!entry.res.fitsOnEdge) {
+      conflictIds.add(entry.o.id);
+      issues.push({
+        id: `op_fit_${entry.o.id}`,
+        severity: 'error',
+        message: `${label}所在外墙段过短（${entry.res.edge.length.toFixed(2)}m），无法容纳 ${entry.o.widthM.toFixed(2)}m 洞口`,
+        itemId: entry.o.id,
+        x: entry.res.x,
+        z: entry.res.z,
+      });
+    }
+  }
+  for (let i = 0; i < allOpenings.length; i++) {
+    const a = allOpenings[i]!;
+    for (let j = i + 1; j < allOpenings.length; j++) {
+      const b = allOpenings[j]!;
+      if (a.res.edge.index !== b.res.edge.index) continue;
+      if (!a.res.onEdge || !b.res.onEdge) continue;
+      const dist = Math.hypot(a.res.x - b.res.x, a.res.z - b.res.z);
+      const minGap = (a.o.widthM + b.o.widthM) * 0.5 + 0.08;
+      if (dist < minGap) {
+        conflictIds.add(a.o.id);
+        conflictIds.add(b.o.id);
+        issues.push({
+          id: `op_ov_${a.o.id}_${b.o.id}`,
+          severity: 'error',
+          message: `${a.isDoor || b.isDoor ? '门窗' : '两扇窗户'}位置重叠，请拉开间距`,
+          itemId: b.o.id,
+          x: (a.res.x + b.res.x) * 0.5,
+          z: (a.res.z + b.res.z) * 0.5,
+        });
+      }
+    }
+  }
+
+  // 1. Validate bounds for all furniture items against the exact orthogonal polygon!
   const solidFurniture: Array<{ item: FurnitureItem; rect: OrientedRect }> = [];
   for (const item of design.furniture) {
     const def = FURNITURE_DEFS[item.defId];
     const rect = getFurnitureOrientedRect(item);
     const corners = getObbCorners(rect);
-    let outside = false;
-    for (const c of corners) {
-      if (
-        c.x < innerMinX - (def.wallMounted ? 0.14 : 0.02) ||
-        c.x > innerMaxX + (def.wallMounted ? 0.14 : 0.02) ||
-        c.z < innerMinZ - (def.wallMounted ? 0.14 : 0.02) ||
-        c.z > innerMaxZ + (def.wallMounted ? 0.14 : 0.02)
-      ) {
-        outside = true;
-        break;
+    const wallMargin = def.wallMounted ? 0.06 : extT - 0.03;
+    let outside = !isPointInFootprint(poly, item.x, item.z, Math.max(0.02, wallMargin * 0.5));
+    if (!outside) {
+      for (const c of corners) {
+        if (!isPointInFootprint(poly, c.x, c.z, wallMargin)) {
+          outside = true;
+          break;
+        }
       }
     }
     if (outside) {
@@ -201,7 +261,7 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
       issues.push({
         id: `out_${item.id}`,
         severity: 'error',
-        message: `${def.name}超出外墙范围，请向室内移动`,
+        message: `${def.name}超出外墙范围（或落入凹院），请移动家具或调整外墙`,
         itemId: item.id,
         x: item.x,
         z: item.z,
@@ -233,18 +293,20 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   }
 
   // 3. Check front door clearance zone (1.0m wide x 1.0m deep immediately inside entrance)
-  const doorPos = getOpeningWorldPos(design, design.frontDoor);
+  const doorResolved = resolveOpeningOnFootprint(design, design.frontDoor);
+  const doorPos = { x: doorResolved.x, z: doorResolved.z, nx: doorResolved.nx, nz: doorResolved.nz };
   const doorZoneCenterX = doorPos.x + doorPos.nx * (extT + 0.55);
   const doorZoneCenterZ = doorPos.z + doorPos.nz * (extT + 0.55);
+  const doorHoriz = doorResolved.edge.axis === 'x';
   const doorClearRect: OrientedRect = {
     cx: doorZoneCenterX,
     cz: doorZoneCenterZ,
-    hx: design.frontDoor.wall === 'north' || design.frontDoor.wall === 'south' ? Math.max(0.55, design.frontDoor.widthM * 0.52) : 0.55,
-    hz: design.frontDoor.wall === 'east' || design.frontDoor.wall === 'west' ? Math.max(0.55, design.frontDoor.widthM * 0.52) : 0.55,
+    hx: doorHoriz ? Math.max(0.55, design.frontDoor.widthM * 0.52) : 0.55,
+    hz: !doorHoriz ? Math.max(0.55, design.frontDoor.widthM * 0.52) : 0.55,
     rotRad: 0,
   };
 
-  let entranceClear = true;
+  let entranceClear = isPointInFootprint(poly, doorZoneCenterX, doorZoneCenterZ, 0.12);
   for (const sf of solidFurniture) {
     if (obbOverlap(sf.rect, doorClearRect, 0.01)) {
       entranceClear = false;
@@ -338,6 +400,11 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
       const p = toWorld(c, r);
+      if (!isPointInFootprint(poly, p.x, p.z, extT * 0.75)) {
+        roomWallMask[idx] = 1;
+        navBlockedMask[idx] = 1;
+        continue;
+      }
       for (const seg of wallSegs) {
         if (distPointToSegment(p.x, p.z, seg.x1, seg.z1, seg.x2, seg.z2) <= wallPad) {
           roomWallMask[idx] = 1;
@@ -401,6 +468,10 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
       const p = toWorld(c, r);
+      if (!isPointInFootprint(poly, p.x, p.z, extT * 0.75)) {
+        structuralRoomMask[idx] = 1;
+        continue;
+      }
       for (const seg of allWallSegs) {
         if (distPointToSegment(p.x, p.z, seg.x1, seg.z1, seg.x2, seg.z2) <= wallPad) {
           structuralRoomMask[idx] = 1;
@@ -491,8 +562,10 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     }
   }
 
-  // 7. Compute area, beds, comfort, costs, and valuation breakdown
-  const floorAreaM2 = Math.round((innerMaxX - innerMinX) * (innerMaxZ - innerMinZ) * 10) / 10;
+  // 7. Compute exact polygon floor area, beds, comfort, costs, and valuation breakdown
+  const floorAreaM2 = design.footprint && design.footprint.length > 4
+    ? getFootprintCornerInsetBounds(poly)
+    : Math.round((innerMaxX - innerMinX) * (innerMaxZ - innerMinZ) * 10) / 10;
   let bedCapacity = 0;
   let furnitureCost = 0;
   let furnitureComfort = 0;
