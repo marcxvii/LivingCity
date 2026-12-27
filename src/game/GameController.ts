@@ -119,6 +119,9 @@ class GameController {
         onNearCityCathedral: (near) => {
           if (token === this.mountToken) useGameStore.getState().setNearCityCathedral(near);
         },
+        onWalkHousePrompt: (prompt) => {
+          if (token === this.mountToken) useGameStore.getState().setWalkHousePrompt(prompt);
+        },
       },
       (label, pct) => {
         if (token === this.mountToken) useGameStore.getState().setLoading(true, label, pct);
@@ -195,6 +198,12 @@ class GameController {
       setPolicy: (id: PolicyId, enabled: boolean) => this.setPolicy(id, enabled),
       setLightingMode: (m: LightingMode) => this.setLightingMode(m),
       enterFirstPersonCity: () => this.enterFirstPersonCity(),
+      enterFirstPersonAtHouse: (buildingId: number, spawnMode?: 'street' | 'door' | 'inside') =>
+        this.enterFirstPersonAtHouse(buildingId, spawnMode),
+      toggleWalkHouse: () => this.renderer?.toggleWalkHouse() ?? false,
+      setFirstPersonPose: (x: number, z: number, yaw: number, pitch?: number, groundY?: number) =>
+        this.renderer?.setFirstPersonPose(x, z, yaw, pitch, groundY),
+      getWalkState: () => this.renderer?.getWalkState() ?? null,
       enterCathedral: () => this.enterCathedralInterior(),
       jumpCathedralPreset: (id: string) => this.jumpCathedralPreset(id),
       returnToCityMode: () => this.returnToCityMode(),
@@ -440,7 +449,10 @@ class GameController {
     await this.loadSlot('slot_auto');
   }
 
-  async enterFirstPersonCity(): Promise<void> {
+  async enterFirstPersonCity(options?: {
+    focusBuildingId?: number;
+    spawnMode?: 'street' | 'door' | 'inside';
+  }): Promise<void> {
     if (!this.renderer) return;
     const store = useGameStore.getState();
     store.setTool({ kind: 'select' });
@@ -449,11 +461,26 @@ class GameController {
     store.setShowPolicies(false);
     store.setShowMilestones(false);
     store.setShowDiagnostics(false);
+    store.setShowBlueprints(false);
+    store.setShowPropertyModal(false);
     this.selectBuilding(null);
     this.selectResident(null);
-    await this.renderer.enterFirstPersonCity();
+    await this.renderer.enterFirstPersonCity(options);
     store.setViewMode('first_person_city');
     this.audio.playClick();
+  }
+
+  async enterFirstPersonAtHouse(
+    buildingId: number,
+    spawnMode: 'street' | 'door' | 'inside' = 'street',
+  ): Promise<void> {
+    await this.enterFirstPersonCity({ focusBuildingId: buildingId, spawnMode });
+  }
+
+  toggleWalkHouse(): void {
+    if (this.renderer?.toggleWalkHouse()) {
+      this.audio.playClick();
+    }
   }
 
   async enterCathedralInterior(): Promise<void> {

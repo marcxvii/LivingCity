@@ -1,0 +1,430 @@
+/**
+ * Pure shared geometry helpers for walking from the street into editable homes (`02-05`).
+ * Zero Three.js / DOM / Rapier dependencies so Node/Vitest, Rapier physics,
+ * renderer door interaction, and indoor resident placement share the exact same math.
+ */
+import { BUILDING_DEFS } from '../../content/buildings';
+import { FURNITURE_DEFS } from '../../content/furniture';
+import { createDefaultCustomHouseDesign } from '../../house/housePresets';
+import { HOUSE_LIMITS, type HouseDesign, type WallSide } from '../../house/houseTypes';
+import {
+  getFurnitureOrientedRect,
+  getInteriorWallSolidSegments,
+  getOpeningWorldPos,
+} from '../../house/houseValidation';
+import type { BuildingInstance } from '../../simulation/types';
+import { getFootprintSize, gridToWorldCenter, MAP_CONFIG } from '../../world/mapConfig';
+
+export interface WallSegment2D {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  thickness: number;
+  height: number;
+  kind: 'exterior' | 'interior';
+}
+
+export interface HouseDoorInfo {
+  buildingId: number;
+  centerX: number;
+  centerZ: number;
+  yawRad: number;
+  doorLocal: { x: number; z: number };
+  outwardNormalLocal: { x: number; z: number };
+  doorWorld: { x: number; z: number };
+  outwardNormalWorld: { x: number; z: number };
+  outsidePos: { x: number; z: number };
+  streetSpawnPos: { x: number; z: number };
+  streetApproachYaw: number;
+  insidePos: { x: number; z: number };
+  insideLookYaw: number;
+}
+
+export interface IndoorResidentPose {
+  residentId: number;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+}
+
+export function isWalkableHouse(b: BuildingInstance): boolean {
+  return b.defId === 'house_custom' || Boolean(b.customDesign);
+}
+
+export function getWalkableHouseDesign(b: BuildingInstance): HouseDesign | null {
+  if (b.customDesign) return b.customDesign;
+  if (b.defId === 'house_custom') return createDefaultCustomHouseDesign();
+  return null;
+}
+
+export function getBuildingCenterAndYaw(b: BuildingInstance): { cx: number; cz: number; yawRad: number } {
+  const def = BUILDING_DEFS[b.defId];
+  const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
+  const [x0, z0] = gridToWorldCenter(b.gx, b.gz);
+  const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+  const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+  const yawRad = b.yawDeg !== undefined ? (b.yawDeg * Math.PI) / 180 : b.rotation * (Math.PI * 0.5);
+  return { cx, cz, yawRad };
+}
+
+/** Match Three.js right-handed rotation.y = yawRad: local -> world. */
+export function houseLocalToWorld(
+  lx: number,
+  lz: number,
+  cx: number,
+  cz: number,
+  yawRad: number,
+): { x: number; z: number } {
+  const c = Math.cos(yawRad);
+  const s = Math.sin(yawRad);
+  return {
+    x: cx + lx * c + lz * s,
+    z: cz - lx * s + lz * c,
+  };
+}
+
+/** Exact inverse of `houseLocalToWorld`: world -> local. */
+export function worldToHouseLocal(
+  wx: number,
+  wz: number,
+  cx: number,
+  cz: number,
+  yawRad: number,
+): { x: number; z: number } {
+  const c = Math.cos(yawRad);
+  const s = Math.sin(yawRad);
+  const dx = wx - cx;
+  const dz = wz - cz;
+  return {
+    x: dx * c - dz * s,
+    z: dx * s + dz * c,
+  };
+}
+
+export function dirLocalToWorld(
+  dxL: number,
+  dzL: number,
+  yawRad: number,
+): { x: number; z: number } {
+  const c = Math.cos(yawRad);
+  const s = Math.sin(yawRad);
+  return {
+    x: dxL * c + dzL * s,
+    z: -dxL * s + dzL * c,
+  };
+}
+
+/**
+ * Clamp a local position so it does not collide with interior wall segments or solid furniture.
+ */
+export function resolveSafeHouseLocalPoint(
+  design: HouseDesign,
+  nx: number,
+  nz: number,
+  radius = 0.28,
+): { x: number; z: number } {
+  const halfW = design.widthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
+  const halfD = design.depthM * 0.5 - HOUSE_LIMITS.exteriorWallThicknessM - radius;
+  let x = Math.max(-halfW, Math.min(halfW, nx));
+  let z = Math.max(-halfD, Math.min(halfD, nz));
+
+  const pad = HOUSE_LIMITS.interiorWallThicknessM * 0.5 + radius;
+  for (const w of design.interiorWalls) {
+    for (const s of getInteriorWallSolidSegments(w)) {
+      const dx = s.x2 - s.x1;
+      const dz = s.z2 - s.z1;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0, Math.min(1, ((x - s.x1) * dx + (z - s.z1) * dz) / len2));
+      const cx = s.x1 + t * dx;
+      const cz = s.z1 + t * dz;
+      const vx = x - cx;
+      const vz = z - cz;
+      const dist = Math.hypot(vx, vz);
+      if (dist < pad && dist > 1e-4) {
+        const push = pad - dist;
+        x += (vx / dist) * push;
+        z += (vz / dist) * push;
+      }
+    }
+  }
+
+  for (const item of design.furniture) {
+    const def = FURNITURE_DEFS[item.defId];
+    if (def.walkable || def.wallMounted) continue;
+    const r = getFurnitureOrientedRect(item);
+    const c = Math.cos(-r.rotRad);
+    const s = Math.sin(-r.rotRad);
+    const dx = x - r.cx;
+    const dz = z - r.cz;
+    const lx = dx * c - dz * s;
+    const lz = dx * s + dz * c;
+    const ex = r.hx + radius * 0.72;
+    const ez = r.hz + radius * 0.72;
+    if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+      const px = ex - Math.abs(lx);
+      const pz = ez - Math.abs(lz);
+      let nlx = lx;
+      let nlz = lz;
+      if (px < pz) nlx = lx >= 0 ? ex : -ex;
+      else nlz = lz >= 0 ? ez : -ez;
+      const ic = Math.cos(r.rotRad);
+      const is = Math.sin(r.rotRad);
+      x = r.cx + nlx * ic - nlz * is;
+      z = r.cz + nlx * is + nlz * ic;
+    }
+  }
+
+  return { x, z };
+}
+
+export function isLocalPointInsideHouse(design: HouseDesign, lx: number, lz: number, margin = 0): boolean {
+  const hw = design.widthM * 0.5 - margin;
+  const hd = design.depthM * 0.5 - margin;
+  return Math.abs(lx) <= hw && Math.abs(lz) <= hd;
+}
+
+/**
+ * Compute exact solid wall segments for Rapier physics:
+ * - Exterior walls match `HouseMeshBuilder` thickness and cut an exact doorway opening for `frontDoor`
+ * - Interior partition walls use `getInteriorWallSolidSegments` so interior doorways stay walkable
+ */
+export function buildHouseWallSegments(design: HouseDesign): WallSegment2D[] {
+  const segs: WallSegment2D[] = [];
+  const halfW = design.widthM * 0.5;
+  const halfD = design.depthM * 0.5;
+  const tExt = HOUSE_LIMITS.exteriorWallThicknessM;
+  const halfExt = tExt * 0.5;
+  const h = design.wallHeightM;
+
+  const addExteriorSide = (side: WallSide) => {
+    const isHoriz = side === 'north' || side === 'south';
+    const wallLen = isHoriz ? design.widthM : design.depthM;
+    const fixedCoord =
+      side === 'south'
+        ? halfD - halfExt
+        : side === 'north'
+          ? -halfD + halfExt
+          : side === 'east'
+            ? halfW - halfExt
+            : -halfW + halfExt;
+
+    const pushSeg = (a: number, b: number) => {
+      if (b - a < 0.08) return;
+      if (isHoriz) {
+        segs.push({ x1: a, z1: fixedCoord, x2: b, z2: fixedCoord, thickness: tExt, height: h, kind: 'exterior' });
+      } else {
+        segs.push({ x1: fixedCoord, z1: a, x2: fixedCoord, z2: b, thickness: tExt, height: h, kind: 'exterior' });
+      }
+    };
+
+    const start = -wallLen * 0.5;
+    const end = wallLen * 0.5;
+    if (design.frontDoor.wall !== side) {
+      pushSeg(start, end);
+      return;
+    }
+
+    // Leave the full front door clear opening so capsule (r=0.28m) walks straight through.
+    const dCenter = Math.max(start + 0.55, Math.min(end - 0.55, design.frontDoor.offsetM));
+    const dHalf = design.frontDoor.widthM * 0.5 - 0.04;
+    const gapMin = Math.max(start, dCenter - dHalf);
+    const gapMax = Math.min(end, dCenter + dHalf);
+    pushSeg(start, gapMin);
+    pushSeg(gapMax, end);
+  };
+
+  for (const side of ['south', 'north', 'east', 'west'] as WallSide[]) {
+    addExteriorSide(side);
+  }
+
+  const tInt = HOUSE_LIMITS.interiorWallThicknessM;
+  for (const w of design.interiorWalls) {
+    for (const s of getInteriorWallSolidSegments(w)) {
+      if (Math.hypot(s.x2 - s.x1, s.z2 - s.z1) < 0.08) continue;
+      segs.push({
+        x1: s.x1,
+        z1: s.z1,
+        x2: s.x2,
+        z2: s.z2,
+        thickness: tInt,
+        height: h,
+        kind: 'interior',
+      });
+    }
+  }
+
+  return segs;
+}
+
+export function getHouseDoorInfo(b: BuildingInstance): HouseDoorInfo | null {
+  const design = getWalkableHouseDesign(b);
+  if (!design) return null;
+  const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
+  const dp = getOpeningWorldPos(design, design.frontDoor);
+  // `getOpeningWorldPos` returns inward normal `(nx, nz)`. Flip for outward normal.
+  const outL = { x: -dp.nx, z: -dp.nz };
+  const outW = dirLocalToWorld(outL.x, outL.z, yawRad);
+
+  const doorWorld = houseLocalToWorld(dp.x, dp.z, cx, cz, yawRad);
+  const outsidePos = houseLocalToWorld(
+    dp.x + outL.x * (HOUSE_LIMITS.exteriorWallThicknessM + 1.35),
+    dp.z + outL.z * (HOUSE_LIMITS.exteriorWallThicknessM + 1.35),
+    cx,
+    cz,
+    yawRad,
+  );
+  const streetSpawnPos = houseLocalToWorld(
+    dp.x + outL.x * Math.max(7.2, Math.min(9.0, HOUSE_LIMITS.exteriorWallThicknessM + 7.6)),
+    dp.z + outL.z * Math.max(7.2, Math.min(9.0, HOUSE_LIMITS.exteriorWallThicknessM + 7.6)),
+    cx,
+    cz,
+    yawRad,
+  );
+  const insideLocalRaw = {
+    x: dp.x + dp.nx * (HOUSE_LIMITS.exteriorWallThicknessM + 1.05),
+    z: dp.z + dp.nz * (HOUSE_LIMITS.exteriorWallThicknessM + 1.05),
+  };
+  const insideLocal = resolveSafeHouseLocalPoint(design, insideLocalRaw.x, insideLocalRaw.z, 0.3);
+  const insidePos = houseLocalToWorld(insideLocal.x, insideLocal.z, cx, cz, yawRad);
+
+  const sofa = design.furniture.find((f) => f.defId === 'sofa');
+  const focalL = sofa ? { x: sofa.x, z: sofa.z } : { x: 0, z: 0 };
+  const focalW = houseLocalToWorld(focalL.x, focalL.z, cx, cz, yawRad);
+
+  // Camera forward vector is `(-sin(yaw), -cos(yaw))`.
+  const streetApproachYaw = Math.atan2(-(doorWorld.x - streetSpawnPos.x), -(doorWorld.z - streetSpawnPos.z));
+  const insideLookYaw = Math.atan2(-(focalW.x - insidePos.x), -(focalW.z - insidePos.z));
+
+  return {
+    buildingId: b.id,
+    centerX: cx,
+    centerZ: cz,
+    yawRad,
+    doorLocal: { x: dp.x, z: dp.z },
+    outwardNormalLocal: outL,
+    doorWorld,
+    outwardNormalWorld: outW,
+    outsidePos,
+    streetSpawnPos,
+    streetApproachYaw,
+    insidePos,
+    insideLookYaw,
+  };
+}
+
+/**
+ * Locate the closest walkable house door (or the house the player is currently inside).
+ */
+export function findWalkableHouseNear(
+  buildings: readonly BuildingInstance[],
+  wx: number,
+  wz: number,
+  doorRadius = 3.6,
+): { building: BuildingInstance; design: HouseDesign; door: HouseDoorInfo; inside: boolean; distance: number } | null {
+  let insideMatch: { building: BuildingInstance; design: HouseDesign; door: HouseDoorInfo; inside: boolean; distance: number } | null = null;
+  let nearestDoor: { building: BuildingInstance; design: HouseDesign; door: HouseDoorInfo; inside: boolean; distance: number } | null = null;
+
+  for (const b of buildings) {
+    if (!isWalkableHouse(b)) continue;
+    const design = getWalkableHouseDesign(b);
+    const door = getHouseDoorInfo(b);
+    if (!design || !door) continue;
+
+    const local = worldToHouseLocal(wx, wz, door.centerX, door.centerZ, door.yawRad);
+    if (isLocalPointInsideHouse(design, local.x, local.z, 0.05)) {
+      const dist = Math.hypot(wx - door.doorWorld.x, wz - door.doorWorld.z);
+      if (!insideMatch || dist < insideMatch.distance) {
+        insideMatch = { building: b, design, door, inside: true, distance: dist };
+      }
+      continue;
+    }
+
+    const dist = Math.hypot(wx - door.doorWorld.x, wz - door.doorWorld.z);
+    if (dist <= doorRadius && (!nearestDoor || dist < nearestDoor.distance)) {
+      nearestDoor = { building: b, design, door, inside: false, distance: dist };
+    }
+  }
+
+  return insideMatch ?? nearestDoor;
+}
+
+/**
+ * Deterministic safe standing poses inside a walkable home for its real `home_rest` residents.
+ * Uses furniture anchors (sofa front, dining nook, bedroom window) and resolves wall/furniture collisions.
+ */
+export function computeIndoorResidentPoses(
+  b: BuildingInstance,
+  design: HouseDesign,
+  homeResidentIds: number[],
+): IndoorResidentPose[] {
+  if (homeResidentIds.length === 0) return [];
+  const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
+  const candidates: Array<{ x: number; z: number; lookX: number; lookZ: number }> = [];
+
+  // Place residents at airy, natural living-area spots (near windows or open center)
+  // — never wedged against the coffee table or walls!
+  const sofa = design.furniture.find((f) => f.defId === 'sofa');
+  if (sofa) {
+    candidates.push({ x: sofa.x + 1.05, z: sofa.z + 2.35, lookX: sofa.x, lookZ: sofa.z - 0.5 });
+    candidates.push({ x: sofa.x - 1.55, z: sofa.z + 2.15, lookX: sofa.x, lookZ: sofa.z - 0.5 });
+  }
+  const win = design.windows.find((w) => w.wall === 'north' || w.wall === 'west') ?? design.windows[0];
+  if (win) {
+    const wp = getOpeningWorldPos(design, win);
+    candidates.push({
+      x: wp.x + wp.nx * 1.15,
+      z: wp.z + wp.nz * 1.15,
+      lookX: wp.x,
+      lookZ: wp.z,
+    });
+  }
+  const dining = design.furniture.find((f) => f.defId === 'dining_table');
+  if (dining) {
+    candidates.push({ x: dining.x + 1.55, z: dining.z, lookX: dining.x, lookZ: dining.z });
+  }
+  const bed = design.furniture.find((f) => f.defId === 'bed_double' || f.defId === 'bed_single');
+  if (bed) {
+    candidates.push({ x: bed.x - 0.95, z: bed.z + 1.25, lookX: bed.x, lookZ: bed.z });
+  }
+  // Fallback grid points
+  candidates.push(
+    { x: -1.35, z: 0.45, lookX: -2.4, lookZ: -2.35 },
+    { x: 0.0, z: 1.4, lookX: -1.5, lookZ: 0 },
+    { x: 1.8, z: 0.2, lookX: 2.5, lookZ: -1 },
+  );
+
+  const poses: IndoorResidentPose[] = [];
+  const usedLocal: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < homeResidentIds.length; i++) {
+    const rid = homeResidentIds[i]!;
+    let picked = resolveSafeHouseLocalPoint(design, candidates[i % candidates.length]!.x, candidates[i % candidates.length]!.z, 0.34);
+    let lookL = { x: candidates[i % candidates.length]!.lookX, z: candidates[i % candidates.length]!.lookZ };
+
+    // Avoid stacking residents on top of each other if a sofa/anchor was already claimed.
+    if (usedLocal.some((u) => Math.hypot(u.x - picked.x, u.z - picked.z) < 0.72)) {
+      for (const cand of candidates) {
+        const safe = resolveSafeHouseLocalPoint(design, cand.x, cand.z, 0.34);
+        if (!usedLocal.some((u) => Math.hypot(u.x - safe.x, u.z - safe.z) < 0.72)) {
+          picked = safe;
+          lookL = { x: cand.lookX, z: cand.lookZ };
+          break;
+        }
+      }
+    }
+    usedLocal.push(picked);
+    const wPos = houseLocalToWorld(picked.x, picked.z, cx, cz, yawRad);
+    const wLook = houseLocalToWorld(lookL.x, lookL.z, cx, cz, yawRad);
+    poses.push({
+      residentId: rid,
+      x: wPos.x,
+      y: HOUSE_LIMITS.floorSlabHeightM,
+      z: wPos.z,
+      heading: Math.atan2(wLook.x - wPos.x, wLook.z - wPos.z),
+    });
+  }
+
+  return poses;
+}

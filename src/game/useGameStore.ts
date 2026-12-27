@@ -48,6 +48,14 @@ export interface DialogueState {
   replies: Array<{ label: string; next?: number }>;
 }
 
+export interface WalkHousePrompt {
+  buildingId: number;
+  label: string;
+  inside: boolean;
+  occupantCount: number;
+  homeCount: number;
+}
+
 interface GameUiState {
   started: boolean;
   loading: boolean;
@@ -68,6 +76,7 @@ interface GameUiState {
   cathedralState: CathedralInteractionState | null;
   dialogue: DialogueState | null;
   nearCityCathedral: boolean;
+  walkHousePrompt: WalkHousePrompt | null;
   showGuide: boolean;
   showMilestones: boolean;
   showDiagnostics: boolean;
@@ -102,6 +111,7 @@ interface GameUiState {
   setCathedralState: (st: CathedralInteractionState | null) => void;
   setDialogue: (d: DialogueState | null) => void;
   setNearCityCathedral: (v: boolean) => void;
+  setWalkHousePrompt: (p: WalkHousePrompt | null) => void;
   setShowGuide: (v: boolean) => void;
   setShowMilestones: (v: boolean) => void;
   setShowDiagnostics: (v: boolean) => void;
@@ -141,6 +151,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   cathedralState: null,
   dialogue: null,
   nearCityCathedral: false,
+  walkHousePrompt: null,
   showGuide: true,
   showMilestones: false,
   showDiagnostics: false,
@@ -215,6 +226,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   setCathedralState: (cathedralState) => set({ cathedralState }),
   setDialogue: (dialogue) => set({ dialogue }),
   setNearCityCathedral: (nearCityCathedral) => set({ nearCityCathedral }),
+  setWalkHousePrompt: (walkHousePrompt) => set({ walkHousePrompt }),
   setShowGuide: (showGuide) => set({ showGuide }),
   setShowMilestones: (showMilestones) => set({ showMilestones }),
   setShowDiagnostics: (showDiagnostics) => set({ showDiagnostics }),

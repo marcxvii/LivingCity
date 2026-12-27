@@ -19,7 +19,7 @@ import {
 } from '../world/mapConfig';
 import { planAutoRoad, type BuildingFootprintInput, type RoadSource } from '../world/autoRoad';
 import { cellKey, getRoadBitmask, keyToCell } from '../world/roadNetwork';
-import type { ActiveTool, PerfStats } from '../game/useGameStore';
+import type { ActiveTool, PerfStats, WalkHousePrompt } from '../game/useGameStore';
 import type { WorldGeometrySnapshot } from '../workers/protocol';
 import {
   CathedralInteriorScene,
@@ -27,6 +27,18 @@ import {
 } from '../features/cathedral/CathedralInteriorScene';
 import { SISTER_SERENE_DIALOGUE } from '../features/cathedral/cathedralConstants';
 import { CityWalkPhysics } from '../features/firstPerson/CityWalkPhysics';
+import {
+  computeIndoorResidentPoses,
+  findWalkableHouseNear,
+  getHouseDoorInfo,
+  getWalkableHouseDesign,
+  houseLocalToWorld,
+  isLocalPointInsideHouse,
+  isWalkableHouse,
+  resolveSafeHouseLocalPoint,
+  worldToHouseLocal,
+  type HouseDoorInfo,
+} from '../features/firstPerson/houseWalkGeometry';
 import {
   createDaylightSkyMaterial,
   createRiverWaterMaterial,
@@ -75,6 +87,7 @@ export interface RendererCallbacks {
   onCathedralState?: (state: CathedralInteractionState | null) => void;
   onDialogueChange?: (node: { speaker: string; text: string; replies: Array<{ label: string; next?: number }> } | null) => void;
   onNearCityCathedral?: (near: boolean) => void;
+  onWalkHousePrompt?: (prompt: WalkHousePrompt | null) => void;
 }
 
 interface BuildingVisual {
@@ -236,6 +249,12 @@ export class CityRenderer {
   private cathTalking = false;
   private isFPLooking = false;
   private lastCathHudPush = 0;
+  private activeWalkHouseId: number | null = null;
+  private activeWalkHouseDoor: HouseDoorInfo | null = null;
+  private walkHousePrompt: WalkHousePrompt | null = null;
+  private doorOpenProgress = new Map<number, number>();
+  private lastPromptKey = '';
+  private lastIndoorSyncKey = '';
 
   // House editor live preview state (shares exact world coordinates & lighting with the city!)
   private editorBuildingId: number | null = null;
@@ -904,61 +923,272 @@ export class CityRenderer {
     return this.viewMode;
   }
 
-  public async enterFirstPersonCity(): Promise<void> {
+  public async enterFirstPersonCity(options?: {
+    focusBuildingId?: number;
+    spawnMode?: 'street' | 'door' | 'inside';
+  }): Promise<void> {
     this.leaveCathedralIfMounted();
+    this.clearActiveWalkHouseState();
     this.edgeX = this.edgeZ = 0;
     this.overCanvas = false;
     this.viewMode = 'first_person_city';
     this.gridOverlay.visible = false;
     this.previewGroup.clear();
-    // Spawn right on a central avenue facing the heart of the city (or Cathedral spire if built)!
+
     const g = MAP_CONFIG.gridSize;
     const buildings = this.geometry.buildings;
-    let aimX = 0;
-    let aimZ = 0;
-    const cathedral = buildings.find((b) => b.defId === 'landmark_cathedral');
-    if (cathedral) {
-      const def = BUILDING_DEFS[cathedral.defId];
-      const { w, d } = getFootprintSize(def.width, def.depth, cathedral.rotation);
-      const [bx, bz] = gridToWorldCenter(cathedral.gx, cathedral.gz);
-      aimX = bx + (w - 1) * MAP_CONFIG.cellSize * 0.5;
-      aimZ = bz + (d - 1) * MAP_CONFIG.cellSize * 0.5;
-    } else if (buildings.length > 0) {
-      for (const b of buildings) {
-        const [bx, bz] = gridToWorldCenter(b.gx, b.gz);
-        aimX += bx;
-        aimZ += bz;
-      }
-      aimX /= buildings.length;
-      aimZ /= buildings.length;
-    }
-
-    // Pick a connected road cell facing the Cathedral's twin-tower rose-window front facade (+Z side) or vibrant downtown avenue!
     let sx = -40;
     let sz = -4;
-    let bestScore = Infinity;
-    for (const rk of this.connectedRoadSet) {
-      const gx = rk % g;
-      const gz = Math.floor(rk / g);
-      const [rx, rz] = gridToWorldCenter(gx, gz);
-      const dist = Math.hypot(rx - aimX, rz - aimZ);
-      const desired = cathedral ? 58 : 34;
-      const behindCathedralPenalty = cathedral ? (rz < aimZ + 12 ? 90 : 0) : 0;
-      const score = Math.abs(dist - desired) + behindCathedralPenalty;
-      if (score < bestScore) {
-        bestScore = score;
-        sx = rx;
-        sz = rz;
+    let spawnGroundY = 0;
+    let yaw = 0;
+    let pitch = 0.01;
+
+    const focusBuilding =
+      options?.focusBuildingId !== undefined
+        ? buildings.find((b) => b.id === options.focusBuildingId)
+        : undefined;
+    const focusDoor = focusBuilding ? getHouseDoorInfo(focusBuilding) : null;
+
+    if (focusBuilding && focusDoor) {
+      const mode = options?.spawnMode ?? 'street';
+      if (mode === 'inside') {
+        sx = focusDoor.insidePos.x;
+        sz = focusDoor.insidePos.z;
+        spawnGroundY = HOUSE_LIMITS.floorSlabHeightM;
+        yaw = focusDoor.insideLookYaw;
+        pitch = -0.02;
+      } else if (mode === 'door') {
+        sx = focusDoor.outsidePos.x;
+        sz = focusDoor.outsidePos.z;
+        spawnGroundY = 0;
+        yaw = focusDoor.streetApproachYaw;
+        pitch = 0.0;
+      } else {
+        sx = focusDoor.streetSpawnPos.x;
+        sz = focusDoor.streetSpawnPos.z;
+        spawnGroundY = 0;
+        yaw = focusDoor.streetApproachYaw;
+        pitch = 0.02;
       }
+      this.doorOpenProgress.set(focusBuilding.id, mode === 'street' ? 0.35 : 1);
+    } else {
+      // Spawn right on a central avenue facing the heart of the city (or Cathedral spire if built)!
+      let aimX = 0;
+      let aimZ = 0;
+      const cathedral = buildings.find((b) => b.defId === 'landmark_cathedral');
+      if (cathedral) {
+        const def = BUILDING_DEFS[cathedral.defId];
+        const { w, d } = getFootprintSize(def.width, def.depth, cathedral.rotation);
+        const [bx, bz] = gridToWorldCenter(cathedral.gx, cathedral.gz);
+        aimX = bx + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+        aimZ = bz + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+      } else if (buildings.length > 0) {
+        for (const b of buildings) {
+          const [bx, bz] = gridToWorldCenter(b.gx, b.gz);
+          aimX += bx;
+          aimZ += bz;
+        }
+        aimX /= buildings.length;
+        aimZ /= buildings.length;
+      }
+
+      // Pick a connected road cell facing the Cathedral's twin-tower rose-window front facade (+Z side) or vibrant downtown avenue!
+      let bestScore = Infinity;
+      for (const rk of this.connectedRoadSet) {
+        const gx = rk % g;
+        const gz = Math.floor(rk / g);
+        const [rx, rz] = gridToWorldCenter(gx, gz);
+        const dist = Math.hypot(rx - aimX, rz - aimZ);
+        const desired = cathedral ? 58 : 34;
+        const behindCathedralPenalty = cathedral ? (rz < aimZ + 12 ? 90 : 0) : 0;
+        const score = Math.abs(dist - desired) + behindCathedralPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          sx = rx;
+          sz = rz;
+        }
+      }
+      yaw = Math.atan2(-(aimX - sx), -(aimZ - sz));
+      pitch = cathedral ? 0.08 : 0.01;
     }
-    await this.cityWalkPhysics.init(this.geometry, sx, sz);
-    this.fpPos.set(sx, 2.0, sz);
-    this.fpYaw = Math.atan2(-(aimX - sx), -(aimZ - sz));
-    this.fpPitch = cathedral ? 0.08 : 0.01;
+
+    await this.cityWalkPhysics.init(this.geometry, sx, sz, spawnGroundY);
+    this.fpPos.set(sx, spawnGroundY + 1.66, sz);
+    this.fpYaw = yaw;
+    this.fpPitch = pitch;
     this.camera.fov = 62;
     this.camera.updateProjectionMatrix();
     this.callbacks.onCathedralState?.(null);
     this.callbacks.onDialogueChange?.(null);
+    this.updateWalkHouseProximity(0.016);
+  }
+
+  public toggleWalkHouse(): boolean {
+    if (this.viewMode !== 'first_person_city') return false;
+    const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 5.5);
+    if (!match) return false;
+    this.doorOpenProgress.set(match.building.id, 1);
+    this.buildingVisuals.get(match.building.id)?.houseHandle?.setDoorOpen(1);
+
+    if (match.inside) {
+      // Step outside onto front porch / street facing outward!
+      this.cityWalkPhysics.teleport(match.door.outsidePos.x, match.door.outsidePos.z, 0);
+      this.fpPos.set(match.door.outsidePos.x, 1.66, match.door.outsidePos.z);
+      this.fpYaw = Math.atan2(-match.door.outwardNormalWorld.x, -match.door.outwardNormalWorld.z);
+      this.fpPitch = 0.0;
+    } else {
+      // Open front door, switch on warm interior lights & step inside facing living room & windows!
+      this.cityWalkPhysics.teleport(
+        match.door.insidePos.x,
+        match.door.insidePos.z,
+        HOUSE_LIMITS.floorSlabHeightM,
+      );
+      this.fpPos.set(
+        match.door.insidePos.x,
+        HOUSE_LIMITS.floorSlabHeightM + 1.62,
+        match.door.insidePos.z,
+      );
+      this.fpYaw = match.door.insideLookYaw;
+      this.fpPitch = -0.02;
+    }
+    this.updateWalkHouseProximity(0.016);
+    return true;
+  }
+
+  public setFirstPersonPose(x: number, z: number, yaw: number, pitch = 0, groundY?: number): void {
+    if (this.viewMode !== 'first_person_city') return;
+    let gy = groundY;
+    if (gy === undefined) {
+      const m = findWalkableHouseNear(this.geometry.buildings, x, z, 0.05);
+      gy = m?.inside ? HOUSE_LIMITS.floorSlabHeightM : 0;
+    }
+    this.cityWalkPhysics.teleport(x, z, gy);
+    this.fpPos.set(x, gy + 1.62, z);
+    this.fpYaw = yaw;
+    this.fpPitch = pitch;
+    this.updateWalkHouseProximity(0.016);
+  }
+
+  public getWalkState(): {
+    viewMode: ViewMode;
+    pos: { x: number; y: number; z: number };
+    yaw: number;
+    pitch: number;
+    insideHouseId: number | null;
+    activeHouseId: number | null;
+    activeDoorOpen: number;
+    totalInteriorLights: number;
+    indoorResidentCount: number;
+    staticColliderCount: number;
+    prompt: WalkHousePrompt | null;
+  } {
+    let totalInteriorLights = 0;
+    for (const vis of this.buildingVisuals.values()) {
+      totalInteriorLights += vis.houseHandle?.getInteriorLightsCount() ?? 0;
+    }
+    const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 3.8);
+    return {
+      viewMode: this.viewMode,
+      pos: { x: this.fpPos.x, y: this.fpPos.y, z: this.fpPos.z },
+      yaw: this.fpYaw,
+      pitch: this.fpPitch,
+      insideHouseId: match?.inside ? match.building.id : null,
+      activeHouseId: this.activeWalkHouseId,
+      activeDoorOpen:
+        this.activeWalkHouseId !== null ? (this.doorOpenProgress.get(this.activeWalkHouseId) ?? 0) : 0,
+      totalInteriorLights,
+      indoorResidentCount: this.residentGroup?.getActiveIndoorCount() ?? 0,
+      staticColliderCount: this.cityWalkPhysics.getStaticColliderCount(),
+      prompt: this.walkHousePrompt,
+    };
+  }
+
+  private clearActiveWalkHouseState(): void {
+    for (const [id, vis] of this.buildingVisuals) {
+      if (vis.houseHandle) {
+        vis.houseHandle.setDoorOpen(0);
+        vis.houseHandle.setInteriorLightsActive(false);
+      }
+      this.doorOpenProgress.delete(id);
+    }
+    this.activeWalkHouseId = null;
+    this.activeWalkHouseDoor = null;
+    this.walkHousePrompt = null;
+    this.lastPromptKey = '';
+    this.lastIndoorSyncKey = '';
+    this.residentGroup?.setIndoorOverrides(null);
+    this.callbacks.onWalkHousePrompt?.(null);
+  }
+
+  private updateWalkHouseProximity(dt: number): void {
+    if (this.viewMode !== 'first_person_city') return;
+    const match = findWalkableHouseNear(this.geometry.buildings, this.fpPos.x, this.fpPos.z, 4.2);
+    const nextActiveId = match ? match.building.id : null;
+    this.activeWalkHouseId = nextActiveId;
+    this.activeWalkHouseDoor = match ? match.door : null;
+
+    // Lazily mount warm interior lights ONLY for the active home; dispose all others immediately!
+    for (const [id, vis] of this.buildingVisuals) {
+      if (!vis.houseHandle) continue;
+      const isTarget = id === nextActiveId;
+      vis.houseHandle.setInteriorLightsActive(isTarget);
+      const prevOpen = this.doorOpenProgress.get(id) ?? 0;
+      const targetOpen = isTarget ? 1 : 0;
+      const nextOpen =
+        Math.abs(targetOpen - prevOpen) < 0.01
+          ? targetOpen
+          : prevOpen + (targetOpen - prevOpen) * Math.min(1, dt * 6.5);
+      if (nextOpen > 0.001 || prevOpen > 0.001) {
+        this.doorOpenProgress.set(id, nextOpen);
+        vis.houseHandle.setDoorOpen(nextOpen);
+      }
+    }
+
+    // Sync real `home_rest` residents inside the active home (never fake NPCs!)
+    if (match) {
+      const homeIds = match.building.residentIds.filter((rid) => {
+        const w = this.residentGroup.getWalker(rid);
+        return w && w.activity === 0;
+      });
+      const syncKey = `${match.building.id}:${match.door.centerX.toFixed(2)}:${match.door.centerZ.toFixed(2)}:${match.door.yawRad.toFixed(2)}:${homeIds.join(',')}`;
+      if (syncKey !== this.lastIndoorSyncKey) {
+        this.lastIndoorSyncKey = syncKey;
+        if (homeIds.length > 0) {
+          const poses = computeIndoorResidentPoses(match.building, match.design, homeIds);
+          const map = new Map<number, { x: number; y: number; z: number; heading: number }>();
+          for (const p of poses) {
+            map.set(p.residentId, { x: p.x, y: p.y, z: p.z, heading: p.heading });
+          }
+          this.residentGroup.setIndoorOverrides(map);
+        } else {
+          this.residentGroup.setIndoorOverrides(null);
+        }
+      }
+
+      const def = BUILDING_DEFS[match.building.defId];
+      const label = match.building.sourceBlueprintName
+        ? `${match.building.sourceBlueprintName}`
+        : `${def.name} #${match.building.id}`;
+      const prompt: WalkHousePrompt = {
+        buildingId: match.building.id,
+        label,
+        inside: match.inside,
+        occupantCount: match.building.residentIds.length,
+        homeCount: homeIds.length,
+      };
+      const pKey = `${prompt.buildingId}:${prompt.inside ? 1 : 0}:${prompt.label}:${prompt.occupantCount}:${prompt.homeCount}`;
+      if (pKey !== this.lastPromptKey) {
+        this.lastPromptKey = pKey;
+        this.walkHousePrompt = prompt;
+        this.callbacks.onWalkHousePrompt?.(prompt);
+      }
+    } else if (this.lastPromptKey !== '' || this.lastIndoorSyncKey !== '') {
+      this.lastPromptKey = '';
+      this.lastIndoorSyncKey = '';
+      this.walkHousePrompt = null;
+      this.residentGroup.setIndoorOverrides(null);
+      this.callbacks.onWalkHousePrompt?.(null);
+    }
   }
 
   public async enterCathedralInterior(
@@ -966,6 +1196,7 @@ export class CityRenderer {
     onProgress?: (label: string, pct: number) => void,
   ): Promise<void> {
     this.leaveCathedralIfMounted();
+    this.clearActiveWalkHouseState();
     this.cityWalkPhysics.dispose();
     const cath = new CathedralInteriorScene();
     await cath.load(cityVisitors, onProgress);
@@ -1046,6 +1277,7 @@ export class CityRenderer {
 
   public returnToCityMode(): void {
     this.leaveCathedralIfMounted();
+    this.clearActiveWalkHouseState();
     this.cityWalkPhysics.dispose();
     this.viewMode = 'city';
     this.camera.fov = 46;
@@ -1067,6 +1299,17 @@ export class CityRenderer {
   }
 
   public applyWorldGeometry(geo: WorldGeometrySnapshot): void {
+    const prevWalkId = this.activeWalkHouseId;
+    const prevDoor = this.activeWalkHouseDoor;
+    const prevWasInside =
+      this.viewMode === 'first_person_city' &&
+      prevWalkId !== null &&
+      this.walkHousePrompt?.inside === true;
+    const prevLocal =
+      prevWasInside && prevDoor
+        ? worldToHouseLocal(this.fpPos.x, this.fpPos.z, prevDoor.centerX, prevDoor.centerZ, prevDoor.yawRad)
+        : null;
+
     this.geometry = geo;
     this.roadSet = new Set(geo.roads);
     this.connectedRoadSet = new Set(geo.connectedRoads);
@@ -1082,6 +1325,36 @@ export class CityRenderer {
     this.updateSelectionRing();
     this.sunLight.shadow.needsUpdate = true;
     this.rebuildPreview();
+
+    if (this.viewMode === 'first_person_city') {
+      this.cityWalkPhysics.syncGeometry(geo);
+      if (prevWasInside && prevWalkId !== null) {
+        const nextB = geo.buildings.find((x) => x.id === prevWalkId);
+        const nextDoor = nextB && isWalkableHouse(nextB) ? getHouseDoorInfo(nextB) : null;
+        const nextDesign = nextB && isWalkableHouse(nextB) ? getWalkableHouseDesign(nextB) : null;
+        if (nextDoor && nextDesign && prevDoor && prevLocal) {
+          const moved =
+            Math.hypot(nextDoor.centerX - prevDoor.centerX, nextDoor.centerZ - prevDoor.centerZ) > 0.05 ||
+            Math.abs(nextDoor.yawRad - prevDoor.yawRad) > 0.01;
+          if (moved) {
+            const safeL = resolveSafeHouseLocalPoint(nextDesign, prevLocal.x, prevLocal.z, 0.3);
+            const nextW = houseLocalToWorld(safeL.x, safeL.z, nextDoor.centerX, nextDoor.centerZ, nextDoor.yawRad);
+            this.cityWalkPhysics.teleport(nextW.x, nextW.z, HOUSE_LIMITS.floorSlabHeightM);
+            this.fpPos.set(nextW.x, HOUSE_LIMITS.floorSlabHeightM + 1.62, nextW.z);
+            this.fpYaw += nextDoor.yawRad - prevDoor.yawRad;
+          } else if (!isLocalPointInsideHouse(nextDesign, prevLocal.x, prevLocal.z, 0.1)) {
+            this.cityWalkPhysics.teleport(nextDoor.insidePos.x, nextDoor.insidePos.z, HOUSE_LIMITS.floorSlabHeightM);
+            this.fpPos.set(nextDoor.insidePos.x, HOUSE_LIMITS.floorSlabHeightM + 1.62, nextDoor.insidePos.z);
+          }
+        } else {
+          // House was demolished or replaced on load — safely return player onto street ground level.
+          this.cityWalkPhysics.teleport(this.fpPos.x, this.fpPos.z, 0);
+          this.fpPos.y = 1.66;
+        }
+      }
+      this.lastIndoorSyncKey = '';
+      this.updateWalkHouseProximity(0.016);
+    }
   }
 
   private rebuildRoads(): void {
@@ -1916,6 +2189,9 @@ export class CityRenderer {
       }
       if (e.code === 'KeyE' && this.viewMode === 'cathedral_interior') {
         this.handleCathedralInteract();
+      } else if (e.code === 'KeyE' && this.viewMode === 'first_person_city' && this.walkHousePrompt) {
+        e.preventDefault();
+        this.toggleWalkHouse();
       }
     }, { signal: sig });
 
@@ -1949,7 +2225,7 @@ export class CityRenderer {
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) side -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) side += 1;
     if (this.keys.has('KeyQ')) this.fpYaw += dt * 1.4;
-    if (this.keys.has('KeyE') && this.viewMode === 'first_person_city') this.fpYaw -= dt * 1.4;
+    if (this.keys.has('KeyE') && this.viewMode === 'first_person_city' && !this.walkHousePrompt) this.fpYaw -= dt * 1.4;
 
     const speed = (this.keys.has('ShiftLeft') ? 10.5 : 5.6) * dt;
     const sinY = Math.sin(this.fpYaw);
@@ -1960,6 +2236,7 @@ export class CityRenderer {
     if (this.viewMode === 'first_person_city') {
       const next = this.cityWalkPhysics.move(dx, dz, dt);
       this.fpPos.set(next.x, next.y, next.z);
+      this.updateWalkHouseProximity(dt);
       // Detect proximity to placed Cathedral
       const cath = this.geometry.buildings.find((b) => b.defId === 'landmark_cathedral');
       if (cath) {
@@ -2305,6 +2582,7 @@ export class CityRenderer {
     this.disposed = true;
     this.eventAbort.abort();
     this.leaveCathedralIfMounted();
+    this.clearActiveWalkHouseState();
     if (this.bpPreviewHandle) {
       this.bpPreviewHandle.dispose();
       this.bpPreviewHandle = null;

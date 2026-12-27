@@ -36,6 +36,7 @@ export class StreetResidents extends THREE.Group {
   private parts!: THREE.InstancedMesh;
   private shadows!: THREE.InstancedMesh;
   private capacity = 0;
+  private indoorOverrides: Map<number, { x: number; y: number; z: number; heading: number }> | null = null;
 
   constructor(private shadowMap: THREE.Texture) {
     super();
@@ -76,6 +77,24 @@ export class StreetResidents extends THREE.Group {
     return this.walkers.get(id);
   }
 
+  /**
+   * Show real `home_rest` residents inside a walkable house the player is visiting/peeking into.
+   * Residents who are actually commuting/working/shopping stay on the street buffers as usual.
+   */
+  setIndoorOverrides(poses: Map<number, { x: number; y: number; z: number; heading: number }> | null): void {
+    this.indoorOverrides = poses && poses.size > 0 ? poses : null;
+  }
+
+  getActiveIndoorCount(): number {
+    if (!this.indoorOverrides) return 0;
+    let count = 0;
+    for (const id of this.indoorOverrides.keys()) {
+      const w = this.walkers.get(id);
+      if (w && w.activity === 0) count++;
+    }
+    return count;
+  }
+
   pick(ray: THREE.Raycaster) {
     const index = ray.intersectObject(this.parts, false)[0]?.instanceId;
     return index === undefined ? undefined : this.owners[index];
@@ -108,12 +127,30 @@ export class StreetResidents extends THREE.Group {
   update(dt: number, camera: THREE.Vector3, follow: number | null) {
     let visible = 0;
     for (const w of this.walkers.values()) {
-      if (w.activity % 2 || w.activity === 6 || w.id === follow) visible++;
+      const showIndoor = w.activity === 0 && Boolean(this.indoorOverrides?.has(w.id));
+      if (w.activity % 2 || w.activity === 6 || w.id === follow || showIndoor) visible++;
     }
     this.reserve(visible);
     this.parts.count = this.shadows.count = 0;
     const blend = 1 - Math.exp(-dt * 7.5);
     for (const w of this.walkers.values()) {
+      const indoorPose = w.activity === 0 ? this.indoorOverrides?.get(w.id) : undefined;
+      if (indoorPose) {
+        this.rootPose.position.set(indoorPose.x, indoorPose.y + 0.02, indoorPose.z);
+        this.rootPose.rotation.y = indoorPose.heading;
+        this.rootPose.scale.setScalar(w.scale);
+        this.rootPose.updateMatrix();
+        this.shadows.setMatrixAt(this.shadows.count++, this.rootPose.matrix);
+        const savedPhase = w.phase;
+        const savedStride = w.stride;
+        w.phase = 0;
+        w.stride = 0;
+        this.draw(w, true);
+        w.phase = savedPhase;
+        w.stride = savedStride;
+        continue;
+      }
+
       const dx = (w.targetX - w.curX) * blend;
       const dz = (w.targetZ - w.curZ) * blend;
       w.curX += dx;

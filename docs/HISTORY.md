@@ -2,6 +2,27 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-05：从街道走进自己的家
+
+**可见变化**
+- 新增纯几何共享模块 `src/features/firstPerson/houseWalkGeometry.ts`：统一房屋世界↔局部坐标变换、门厅定位、街边出发点/门内玄关点、外墙与内隔墙门洞分段及真实住户室内站位，供渲染、物理与门厅交互共享。
+- 升级 `src/features/firstPerson/CityWalkPhysics.ts`：对可进入住宅（`house_custom` 或带 `customDesign` 的住宅）不再生成实心方块，而是按精确几何生成抬升 `0.18m` 地板台阶（`enableAutostep` 丝滑上阶）、留出前门洞的外墙实心段、留出卧室门洞的内隔墙实心段及非可行走家具的旋转 OBB 碰撞体；支持 `syncGeometry()` 与 `teleport()` 在移房、装修保存与读档后原地重建碰撞。
+- 升级 `src/renderer/HouseMeshBuilder.ts`：玻璃材质补上 `depthWrite: false` 确保窗外城市通透无遮挡；前门暴露 `setDoorOpen(0..1)` 向内平滑推开约 80°；柔和室内暖光改为按需创建、离开立即 `dispose()`（`setInteriorLightsActive` / `getInteriorLightsCount`），并下调灯高及微弱天花板漫反射消除过曝圆斑、增强暖白砖缝纹理。
+- 升级 `src/renderer/StreetResidents.ts`：新增 `setIndoorOverrides()`，进入/靠近住宅时展示此刻真正处于 `home_rest` 的本户居民（保留真实外观与站位，出门上班即回街道 Buffers，零虚假 NPC）。
+- 升级 `src/renderer/CityRenderer.ts`、`src/game/GameController.ts`、`src/game/useGameStore.ts`、`src/ui/InspectorDrawer.tsx` 与 `src/ui/FirstPersonHud.tsx`：住宅详情面板新增「从街边走进这个家」直达按钮；漫游靠近门口自动开门亮灯并提示 `E` 进出家门与当前在家住户人数；移房或读档替换后自动同步玩家与碰撞体，退出俯视或进教堂时统一回收灯光与门状态。
+
+**实际验证**
+- `npm test`：9 个套件共 45 项单测通过（含新增 `tests/houseWalk.test.ts` 5 项：任意旋转坐标互逆、外墙/内墙门洞分段、安全落点与邻近检测、住户室内防重叠站位、以及 Rapier 3D 胶囊体真实穿门/撞墙/移房旋转 25° 同步测试）。
+- `npm run build`：`tsc --noEmit && vite build` 通过。
+- 后台外部 Chrome WebGPU 三套 E2E 全通过，零控制台错误、零页面异常、零失败请求：
+  - `node tests/e2e_walk_home.mjs`：验证街边出生（`totalInteriorLights: 0`）、真实按 `W` 迈上门廊穿过敞开前门（`insideHouseId: 1`, `activeDoorOpen: 1`, `totalInteriorLights: 3`, `pos.y: 1.83`）、硬顶西墙不穿模、连续往返 3 次与退回俯视后 `totalInteriorLights: 0`（零泄漏）、移房旋转 25° + 保存 + 重载页面 + 读档 + 重新入室（`indoorResidentCount: 1` 真实在家住户出现）。复审 `walk_home_street.png`、`walk_home_interior_window.png`（透过北窗清晰看见对门独栋住宅、花箱、树木与街道）、`walk_home_reloaded.png` 并据此完成天花板柔光、砖缝清晰度、街边视角与住户站位打磨。
+  - `node tests/e2e_house_editor.mjs`：住宅编辑工作台与保存回归通过（178 FPS，`WebGPU · nvidia`）。
+  - `node tests/e2e_full_plan.mjs`：第 42 天解锁全部六级，143 人、127 人就业、30 栋建筑、幸福度 88%、健康度 94%、5 对伴侣；街道漫游、教堂重入与 v2 存读档一致；`2560×1440` NVIDIA WebGPU 单次采样 154 FPS。
+
+**剩余限制**
+- 室内坐下休息、推窗开关与阳台自由走动属于后续室内生活细节精修；普通预制 `house_detached` 需经过一次「编辑户型与装修」生成 `customDesign` 后才会变成可进入室内。
+- 本次未做连续 20～30 分钟真人手玩测试与持续帧率曲线采样。
+
 ## 2026-12-27　第二阶段 02-04：自住、出租、出售与家庭选房
 
 **可见变化**

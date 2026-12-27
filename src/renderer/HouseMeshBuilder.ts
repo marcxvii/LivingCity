@@ -30,6 +30,12 @@ export interface HouseBuildOptions {
 
 export interface BuiltHouseHandle {
   group: THREE.Group;
+  /** Open/close the front door leaf (0 = closed, 1 = open inward ~80°). */
+  setDoorOpen: (openAmount: number) => void;
+  /** Lazily mount or dispose warm interior point lights (saves GPU/memory when far away). */
+  setInteriorLightsActive: (active: boolean) => void;
+  /** Number of currently mounted interior point lights (for lifecycle diagnostics). */
+  getInteriorLightsCount: () => number;
   dispose: () => void;
 }
 
@@ -63,8 +69,8 @@ function getFloorTexture(matId: FloorMaterialId): THREE.CanvasTexture {
       ctx.fillRect(0, y + 1, 256, 30);
     }
   } else if (matId === 'warm_tile' || matId === 'terracotta_tile') {
-    ctx.strokeStyle = matId === 'terracotta_tile' ? 'rgba(95,42,24,0.28)' : 'rgba(140,124,104,0.24)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = matId === 'terracotta_tile' ? 'rgba(95,42,24,0.34)' : 'rgba(130,112,92,0.36)';
+    ctx.lineWidth = 4;
     for (let i = 0; i <= 256; i += 64) {
       ctx.beginPath();
       ctx.moveTo(i, 0);
@@ -74,6 +80,13 @@ function getFloorTexture(matId: FloorMaterialId): THREE.CanvasTexture {
       ctx.moveTo(0, i);
       ctx.lineTo(256, i);
       ctx.stroke();
+    }
+    // Subtle checkerboard tone variation so tiles read cleanly under soft interior lighting
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? 'rgba(255,250,240,0.08)' : 'rgba(105,88,68,0.06)';
+        ctx.fillRect(c * 64 + 2, r * 64 + 2, 60, 60);
+      }
     }
   } else if (matId === 'marble_light') {
     ctx.strokeStyle = 'rgba(155,152,146,0.22)';
@@ -154,8 +167,9 @@ function buildExteriorWallWithOpenings(
   shutterMat: THREE.Material,
   trackGeo: THREE.BufferGeometry[],
   trackMat: THREE.Material[],
-): void {
+): THREE.Group | null {
   const wallLen = wall === 'north' || wall === 'south' ? design.widthM : design.depthM;
+  let capturedDoorLeaf: THREE.Group | null = null;
   const h = design.wallHeightM;
   const t = HOUSE_LIMITS.exteriorWallThicknessM;
   const halfT = t * 0.5;
@@ -248,10 +262,11 @@ function buildExteriorWallWithOpenings(
         addBox(wg, 0.28, oh, 0.04, s.maxX + 0.18, oy, halfT + 0.02, shutterMat, trackGeo);
       }
     } else {
-      // Front door slightly ajar visually (open ~25 deg inward) or crisp panel door with brass handle
+      // Front door leaf pivoted at left jamb so `setDoorOpen(0..1)` swings cleanly inward!
       const doorLeaf = new THREE.Group();
       doorLeaf.position.set(s.minX + 0.05, sill, 0);
       doorLeaf.rotation.y = 0.0;
+      capturedDoorLeaf = doorLeaf;
       const leafGeo = new THREE.BoxGeometry(ow - 0.1, oh - 0.05, 0.06);
       trackGeo.push(leafGeo);
       const leafMesh = new THREE.Mesh(leafGeo, doorWoodMat);
@@ -299,6 +314,7 @@ function buildExteriorWallWithOpenings(
   // Interior baseboard along wall floor edge
   addBox(wg, wallLen - 0.06, 0.12, 0.04, 0, 0.06, -halfT - 0.015, trimMat, trackGeo, false, true);
   parent.add(wg);
+  return capturedDoorLeaf;
 }
 
 function buildRoof(
@@ -423,9 +439,9 @@ function buildRoof(
     addBox(group, 0.78, 0.14, 0.78, w * 0.26, h + 2.48, -d * 0.2, trimMat, trackGeo);
   }
 
-  // Subtle warm interior ceiling visible from eye-level preview
+  // Subtle warm interior ceiling visible from eye-level preview (gentle bounce to avoid dark rim)
   if (!isCutaway) {
-    const ceilMat = makeStd('#f8f3ea', 0.92, 0);
+    const ceilMat = makeStd('#f8f3ea', 0.94, 0, { emissive: '#f4ead8', emissiveIntensity: 0.16 });
     trackMat.push(ceilMat);
     const cGeo = new THREE.PlaneGeometry(w - 0.1, d - 0.1);
     cGeo.rotateX(Math.PI * 0.5);
@@ -667,7 +683,8 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   const doorWoodMat = makeStd('#7d5538', 0.58, 0.04);
   const shutterMat = makeStd('#4f7a6c', 0.66, 0.04);
   const brassMat = makeStd('#d6b468', 0.3, 0.72);
-  const glassMat = makeStd('#e6f4fa', 0.1, 0.08, { transparent: true, opacity: 0.16 });
+  const glassMat = makeStd('#e6f4fa', 0.08, 0.06, { transparent: true, opacity: 0.14 });
+  glassMat.depthWrite = false;
 
   const floorTex = getFloorTexture(design.floorMat);
   const floorMat = new THREE.MeshStandardNodeMaterial({
@@ -730,8 +747,9 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   const byWall: Record<WallSide, WallOpening[]> = { north: [], south: [], east: [], west: [] };
   byWall[design.frontDoor.wall].push(design.frontDoor);
   for (const win of design.windows) byWall[win.wall].push(win);
+  let doorLeafRef: THREE.Group | null = null;
   for (const side of ['south', 'north', 'east', 'west'] as WallSide[]) {
-    buildExteriorWallWithOpenings(
+    const leaf = buildExteriorWallWithOpenings(
       houseGroup,
       side,
       design,
@@ -746,6 +764,7 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       trackGeo,
       trackMat,
     );
+    if (leaf) doorLeafRef = leaf;
   }
 
   // Interior partition walls with true walk-through doorways!
@@ -832,20 +851,33 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     }
   }
 
-  // Soft warm interior lighting in editor / eye-level preview so wallpaper, oak floor & furniture glow naturally!
-  const trackLights: THREE.PointLight[] = [];
-  if (opts.isEditor) {
-    const warmLight1 = new THREE.PointLight('#ffe8bf', 14, 16, 1.45);
-    warmLight1.position.set(-design.widthM * 0.22, design.wallHeightM - 0.35, -design.depthM * 0.08);
+  // Soft warm interior lighting: active immediately in editor, lazily mounted/disposed when entering from street!
+  // Hang lights lower than the ceiling slab so there is no blown-out hotspot overhead.
+  let activeLights: THREE.PointLight[] = [];
+  const mountInteriorLights = () => {
+    if (activeLights.length > 0) return;
+    const warmLight1 = new THREE.PointLight('#ffebd0', 9.5, 18, 1.25);
+    warmLight1.position.set(-design.widthM * 0.22, design.wallHeightM - 0.9, -design.depthM * 0.02);
     houseGroup.add(warmLight1);
-    const warmLight2 = new THREE.PointLight('#ffe2b4', 12, 14, 1.45);
-    warmLight2.position.set(design.widthM * 0.26, design.wallHeightM - 0.35, -design.depthM * 0.08);
+    const warmLight2 = new THREE.PointLight('#ffe5c2', 8.5, 16, 1.25);
+    warmLight2.position.set(design.widthM * 0.26, design.wallHeightM - 0.9, -design.depthM * 0.02);
     houseGroup.add(warmLight2);
-    const porchLight = new THREE.PointLight('#ffd996', 6, 8, 1.6);
+    const porchLight = new THREE.PointLight('#ffdca0', 5.5, 9, 1.5);
     const dp = getOpeningWorldPos(design, design.frontDoor);
-    porchLight.position.set(dp.x - dp.nx * 0.85, 2.25, dp.z - dp.nz * 0.85);
+    porchLight.position.set(dp.x - dp.nx * 0.9, 2.25, dp.z - dp.nz * 0.9);
     houseGroup.add(porchLight);
-    trackLights.push(warmLight1, warmLight2, porchLight);
+    activeLights = [warmLight1, warmLight2, porchLight];
+  };
+  const unmountInteriorLights = () => {
+    if (activeLights.length === 0) return;
+    for (const l of activeLights) {
+      houseGroup.remove(l);
+      l.dispose();
+    }
+    activeLights = [];
+  };
+  if (opts.isEditor) {
+    mountInteriorLights();
   }
 
   // Roof
@@ -854,10 +886,21 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
 
   return {
     group: root,
+    setDoorOpen: (openAmount: number) => {
+      if (!doorLeafRef) return;
+      const t = Math.max(0, Math.min(1, openAmount));
+      // Local +Z points outward, so positive Y rotation swings +X (right edge) inward into -Z room!
+      doorLeafRef.rotation.y = t * (Math.PI * 0.46);
+    },
+    setInteriorLightsActive: (active: boolean) => {
+      if (active) mountInteriorLights();
+      else unmountInteriorLights();
+    },
+    getInteriorLightsCount: () => activeLights.length,
     dispose: () => {
+      unmountInteriorLights();
       for (const g of trackGeo) g.dispose();
       for (const m of trackMat) m.dispose();
-      for (const l of trackLights) l.dispose();
     },
   };
 }

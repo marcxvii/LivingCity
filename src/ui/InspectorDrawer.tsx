@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, BookMarked, Briefcase, Check, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Tag, X } from 'lucide-react';
+import { ArrowLeftRight, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Tag, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
@@ -123,6 +123,16 @@ export function InspectorDrawer() {
                   <PencilRuler size={15} />
                   编辑户型与装修 · E
                 </button>
+                {(b.defId === 'house_custom' || Boolean(b.customDesign)) && (
+                  <button
+                    type="button"
+                    onClick={() => gameController.enterFirstPersonAtHouse(b.id, 'street')}
+                    className="lc-btn mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] py-1.5 text-[13px] font-bold text-[var(--lc-accent)] hover:bg-[var(--lc-accent)] hover:text-white"
+                  >
+                    <DoorOpen size={15} />
+                    从街边走进这个家
+                  </button>
+                )}
                 {!bpOpen ? (
                   <button
                     type="button"

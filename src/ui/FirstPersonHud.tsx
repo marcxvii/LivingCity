@@ -1,4 +1,4 @@
-import { ArrowLeft, Flame, Landmark, Map } from 'lucide-react';
+import { ArrowLeft, DoorOpen, Flame, Home, Landmark, Map } from 'lucide-react';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 
@@ -8,6 +8,7 @@ export function FirstPersonHud() {
   const cath = useGameStore((s) => s.cathedralState);
   const dialogue = useGameStore((s) => s.dialogue);
   const nearCath = useGameStore((s) => s.nearCityCathedral);
+  const walkPrompt = useGameStore((s) => s.walkHousePrompt);
 
   if (viewMode === 'city') return null;
 
@@ -87,6 +88,29 @@ export function FirstPersonHud() {
 
       {/* Bottom-center contextual prompt bar */}
       <div className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2">
+        {viewMode === 'first_person_city' && walkPrompt && (
+          <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+            {walkPrompt.inside && (
+              <div className="lc-panel-sm flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[12px] font-medium text-[var(--lc-ink)]">
+                <Home size={13} className="text-[var(--lc-accent)]" />
+                {walkPrompt.occupantCount === 0
+                  ? `${walkPrompt.label} · 室内（空置）`
+                  : walkPrompt.homeCount > 0
+                    ? `${walkPrompt.label} · 家中有 ${walkPrompt.homeCount} 位住户休息中（共 ${walkPrompt.occupantCount} 人）`
+                    : `${walkPrompt.label} · ${walkPrompt.occupantCount} 位住户外出工作或休闲`}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => gameController.toggleWalkHouse()}
+              className="lc-btn flex items-center gap-1.5 rounded-full bg-[var(--lc-accent)] px-5 py-2 text-[14px] font-bold text-white shadow-lg"
+            >
+              <DoorOpen size={16} />
+              {walkPrompt.inside ? `走出「${walkPrompt.label}」到街道 (E)` : `推门走进「${walkPrompt.label}」(E)`}
+            </button>
+          </div>
+        )}
+
         {viewMode === 'first_person_city' && hud?.hasCathedral && (
           <button
             type="button"
@@ -117,7 +141,9 @@ export function FirstPersonHud() {
         <div className="lc-panel-sm rounded-full px-4 py-1 text-[13px] text-[var(--lc-ink-muted)]">
           {viewMode === 'cathedral_interior'
             ? '圣光大教堂 · WASD 行走 · 按住鼠标拖动环顾 · E 交互 · Space 跳跃 · Esc 退出'
-            : '第一人称街道漫游 · WASD 行走 · 按住鼠标拖动环顾 · Space 跳跃 · Esc 返回建设'}
+            : walkPrompt
+              ? '第一人称漫游 · WASD 行走 · 按住鼠标拖动环顾 · E 进出家门 · Space 跳跃 · Esc 返回建设'
+              : '第一人称街道漫游 · WASD 行走 · 按住鼠标拖动环顾 · Space 跳跃 · Esc 返回建设'}
         </div>
       </div>
     </>
