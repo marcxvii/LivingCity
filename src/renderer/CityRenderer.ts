@@ -127,6 +127,8 @@ export class CityRenderer {
   private previewGroup = new THREE.Group();
   private gridOverlay!: THREE.LineSegments;
   private selectionRing!: THREE.Mesh;
+  private starterBeacon!: THREE.Group;
+  private eventAbort = new AbortController();
 
   // Shared geometries & materials for residents
   private resBodyGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.88, 10);
@@ -241,6 +243,7 @@ export class CityRenderer {
     this.buildTerrainAndRiver();
     this.buildSubtleGridOverlay();
     this.buildSelectionRing();
+    this.buildStarterBeacon();
 
     this.scene.add(this.roadGroup, this.buildingGroup, this.residentGroup, this.previewGroup);
 
@@ -326,21 +329,41 @@ export class CityRenderer {
     const step = MAP_CONFIG.cellSize;
     for (let i = 0; i <= MAP_CONFIG.gridSize; i++) {
       const v = -half + i * step;
-      // Only draw soft grid on buildable plateau (west side of map)
-      pts.push(v, 0.06, -216, v, 0.06, 216);
-      pts.push(-224, 0.06, v, 148, 0.06, v);
+      pts.push(v, 0.12, -216, v, 0.12, 216);
+      pts.push(-224, 0.12, v, 148, 0.12, v);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const mat = new THREE.LineBasicMaterial({
+    const mat = new THREE.LineBasicNodeMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.24,
       depthWrite: false,
     });
     this.gridOverlay = new THREE.LineSegments(geo, mat);
     this.gridOverlay.visible = false;
     this.scene.add(this.gridOverlay);
+  }
+
+  private buildStarterBeacon(): void {
+    // Gentle pulsing teal anchor at the end of the pre-built west main avenue so players instantly see where to build!
+    const [wx, wz] = gridToWorldCenter(MAP_CONFIG.starterRoadEndX, MAP_CONFIG.externalEntryCell.z);
+    const g = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(4.6, 5.8, 36),
+      new THREE.MeshBasicNodeMaterial({ color: 0x2c9e82, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    ring.rotation.x = -Math.PI * 0.5;
+    ring.position.y = 0.28;
+    const pin = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.4, 0),
+      new THREE.MeshBasicNodeMaterial({ color: 0x2c9e82 }),
+    );
+    pin.position.y = 5.5;
+    g.add(ring, pin);
+    g.position.set(wx + MAP_CONFIG.cellSize, 0, wz);
+    this.starterBeacon = g;
+    this.scene.add(g);
   }
 
   private buildSelectionRing(): void {
@@ -1070,6 +1093,7 @@ export class CityRenderer {
 
   private bindEvents(): void {
     const dom = this.renderer.domElement;
+    const sig = this.eventAbort.signal;
 
     const onResize = () => {
       if (this.disposed) return;
@@ -1079,9 +1103,9 @@ export class CityRenderer {
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
     };
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', onResize, { signal: sig });
 
-    dom.addEventListener('contextmenu', (e) => e.preventDefault());
+    dom.addEventListener('contextmenu', (e) => e.preventDefault(), { signal: sig });
 
     dom.addEventListener('pointerdown', (e) => {
       this.lastPointer = { x: e.clientX, y: e.clientY };
@@ -1102,7 +1126,7 @@ export class CityRenderer {
           }
         }
       }
-    });
+    }, { signal: sig });
 
     dom.addEventListener('pointermove', (e) => {
       const dx = e.clientX - this.lastPointer.x;
@@ -1139,12 +1163,18 @@ export class CityRenderer {
           this.rebuildPreview();
         }
       }
-    });
+    }, { signal: sig });
 
     window.addEventListener('pointerup', (e) => {
-      if (e.button === 2) this.isRotating = false;
-      if (e.button === 1) this.isPanningDrag = false;
+      if (e.button === 2) { this.isRotating = false; return; }
+      if (e.button === 1) { this.isPanningDrag = false; return; }
       if (e.button !== 0) return;
+
+      // Ignore clicks/releases that land on HTML UI buttons instead of the 3D canvas!
+      if (e.target !== dom) {
+        this.roadDragStart = null;
+        return;
+      }
 
       const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
       if (this.activeTool.kind === 'build' && this.activeTool.defId === 'road' && this.roadDragStart) {
@@ -1157,6 +1187,11 @@ export class CityRenderer {
 
       if (moved > 8 || this.titleOrbit) return;
       this.updatePointerNDC(e);
+      const pt = this.raycastGround();
+      if (pt) {
+        const g = worldToGrid(pt.x, pt.z);
+        if (isInsideGrid(g.x, g.z)) this.hoverCell = g;
+      }
 
       if (this.activeTool.kind === 'demolish' && this.hoverCell) {
         this.callbacks.onDemolish?.(this.hoverCell.x, this.hoverCell.z);
@@ -1183,7 +1218,7 @@ export class CityRenderer {
       }
       this.callbacks.onSelectBuilding?.(null);
       this.callbacks.onSelectResident?.(null);
-    });
+    }, { signal: sig });
 
     dom.addEventListener(
       'wheel',
@@ -1191,18 +1226,16 @@ export class CityRenderer {
         e.preventDefault();
         this.camDistanceDesired = Math.max(24, Math.min(265, this.camDistanceDesired * (e.deltaY > 0 ? 1.12 : 0.89)));
       },
-      { passive: false },
+      { passive: false, signal: sig },
     );
 
-    const onKeyDown = (e: KeyboardEvent) => {
+    window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
       this.keys.add(e.code);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
+    }, { signal: sig });
+    window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    }, { signal: sig });
   }
 
   private clampTarget(): void {
@@ -1232,12 +1265,12 @@ export class CityRenderer {
     this.lastFrameMs = nowMs;
     this.elapsedSec += dt;
 
-    // 1. Camera input / gentle title screen panorama overlooking valley + Azure River + bridge!
+    // 1. Camera input / gentle title screen panorama framing starter road, valley & Azure River!
     if (this.titleOrbit) {
-      this.camYawDesired = -0.92 + Math.sin(this.elapsedSec * 0.14) * 0.18;
-      this.camTargetDesired.set(-28, 0, -10);
-      this.camDistanceDesired = 132;
-      this.camPitchDesired = 0.42;
+      this.camYawDesired = -0.52 + Math.sin(this.elapsedSec * 0.14) * 0.14;
+      this.camTargetDesired.set(-72, 0, -4);
+      this.camDistanceDesired = 122;
+      this.camPitchDesired = 0.50;
     } else {
       const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
       let fx = 0;
@@ -1285,7 +1318,21 @@ export class CityRenderer {
     );
     this.camera.lookAt(this.camTarget);
 
-    // 2. Building pop-in spring & floating warning diamond pulse
+    // 2. Starter road beacon animation (only shown while player hasn't extended the starter road yet!)
+    if (this.starterBeacon) {
+      const showBeacon = !this.titleOrbit && this.connectedRoadSet.size <= MAP_CONFIG.starterRoadEndX + 2;
+      this.starterBeacon.visible = showBeacon;
+      if (showBeacon) {
+        const ring = this.starterBeacon.children[0]!;
+        const pin = this.starterBeacon.children[1]!;
+        const pulse = 1 + Math.sin(this.elapsedSec * 3.4) * 0.18;
+        ring.scale.set(pulse, pulse, 1);
+        pin.position.y = 5.4 + Math.sin(this.elapsedSec * 3.0) * 0.8;
+        pin.rotation.y += dt * 2.0;
+      }
+    }
+
+    // 3. Building pop-in spring & floating warning diamond pulse
     for (const vis of this.buildingVisuals.values()) {
       if (vis.spawnProgress < 1) {
         vis.spawnProgress = Math.min(1, vis.spawnProgress + dt * 4.5);
@@ -1348,6 +1395,7 @@ export class CityRenderer {
 
   public dispose(): void {
     this.disposed = true;
+    this.eventAbort.abort();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentElement === this.container) {

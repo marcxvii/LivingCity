@@ -114,6 +114,15 @@ export function TopHud() {
                 <span className="text-[13px] font-semibold text-[var(--lc-ink)]">下一步：{nextStep.title}</span>
                 <span className="hidden xl:inline text-[13px] text-[var(--lc-ink-muted)]">{nextStep.why}</span>
               </div>
+              {nextStep.id === 'road' && (
+                <button
+                  type="button"
+                  onClick={() => gameController.focusStarterRoad()}
+                  className="lc-btn rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[13px] font-semibold text-[var(--lc-accent)]"
+                >
+                  定位道路
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}

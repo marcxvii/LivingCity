@@ -30,7 +30,8 @@ class GameController {
   private selectedBuildingId: number | null = null;
   private selectedResidentId: number | null = null;
   private hoverListeners = new Set<(hint: HoverHint) => void>();
-  private mounted = false;
+  private mountToken = 0;
+  private storeUnsub: (() => void) | null = null;
 
   onHoverChange(cb: (hint: HoverHint) => void): () => void {
     this.hoverListeners.add(cb);
@@ -42,27 +43,31 @@ class GameController {
   }
 
   async mount(container: HTMLElement): Promise<void> {
-    if (this.mounted) return;
-    this.mounted = true;
+    const token = ++this.mountToken;
+    this.cleanupInstances();
 
     const store = useGameStore.getState();
     store.setLoading(true, '正在启动城市模拟核心…', 8);
 
     // Check existing auto-save
     const auto = await loadGameSlot('slot_auto');
+    if (token !== this.mountToken) return;
     store.setHasAutoSave(Boolean(auto));
 
     // Start dedicated Web Worker for simulation
-    this.worker = new Worker(new URL('../workers/simWorker.ts', import.meta.url), { type: 'module' });
-    this.worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
+    const worker = new Worker(new URL('../workers/simWorker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
+      if (token !== this.mountToken) return;
       this.handleWorkerMessage(ev.data);
     };
+    this.worker = worker;
 
-    // Initialize WebGPU Three.js renderer
-    this.renderer = await CityRenderer.create(
+    // Initialize WebGPU Three.js renderer (guard strictly against React StrictMode unmount/remount races!)
+    const renderer = await CityRenderer.create(
       container,
       {
         onCellHover: (gx, gz, cost, warning) => {
+          if (token !== this.mountToken) return;
           this.emitHover({ gx, gz, cost, warning });
         },
         onPlaceBuilding: (defId, gx, gz, rotation) => this.placeBuilding(defId, gx, gz, rotation),
@@ -70,15 +75,26 @@ class GameController {
         onDemolish: (gx, gz) => this.demolish(gx, gz),
         onSelectBuilding: (id) => this.selectBuilding(id),
         onSelectResident: (id) => this.selectResident(id),
-        onPerfUpdate: (perf) => useGameStore.getState().setPerf(perf),
+        onPerfUpdate: (perf) => {
+          if (token === this.mountToken) useGameStore.getState().setPerf(perf);
+        },
       },
-      (label, pct) => useGameStore.getState().setLoading(true, label, pct),
+      (label, pct) => {
+        if (token === this.mountToken) useGameStore.getState().setLoading(true, label, pct);
+      },
     );
+    if (token !== this.mountToken) {
+      renderer.dispose();
+      worker.terminate();
+      return;
+    }
+    this.renderer = renderer;
 
     // Sync initial empty world geometry & start paused gentle title orbit
     this.post({ type: 'INIT', cityName: '晴岚湾', seed: 20261227 });
     this.post({ type: 'SET_SPEED', speed: 0 });
     this.renderer.setTitleOrbit(true);
+    this.renderer.setTool(useGameStore.getState().tool);
 
     // Expose read-only test handle for Playwright automated verification
     (window as unknown as { __livingCity?: unknown }).__livingCity = {
@@ -103,7 +119,7 @@ class GameController {
     };
 
     // Sync store tool/audio changes into renderer & WebAudio
-    useGameStore.subscribe((state, prev) => {
+    this.storeUnsub = useGameStore.subscribe((state, prev) => {
       if (state.tool !== prev.tool) {
         this.renderer?.setTool(state.tool);
       }
@@ -129,6 +145,26 @@ class GameController {
     }, 60000);
 
     store.setLoading(false, '就绪', 100);
+  }
+
+  private cleanupInstances(): void {
+    window.removeEventListener('keydown', this.handleKeyDown);
+    if (this.autosaveTimer !== null) {
+      clearInterval(this.autosaveTimer);
+      this.autosaveTimer = null;
+    }
+    if (this.storeUnsub) {
+      this.storeUnsub();
+      this.storeUnsub = null;
+    }
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
@@ -269,7 +305,10 @@ class GameController {
     store.setActiveCategory(null);
     store.setStarted(true);
     this.renderer?.setTitleOrbit(false);
-    this.renderer?.setCameraPose({ targetX: -40, targetZ: -8, distance: 118, yaw: -0.82, pitch: 0.46 });
+    // Frame the pre-built west main road end (-100, -4), open buildable meadow, AND the Azure River & bridge together!
+    this.renderer?.setCameraPose({ targetX: -72, targetZ: -4, distance: 120, yaw: -0.46, pitch: 0.52 });
+    store.setActiveCategory('road');
+    store.setTool({ kind: 'build', defId: 'road', rotation: 0 });
     this.post({ type: 'INIT', cityName, seed: 20261227 });
     this.post({ type: 'SET_SPEED', speed: 1 });
     this.audio.playMilestone();
@@ -378,12 +417,13 @@ class GameController {
     if (slotId === 'slot_auto') useGameStore.getState().setHasAutoSave(false);
   }
 
+  focusStarterRoad(): void {
+    this.renderer?.setCameraPose({ targetX: -72, targetZ: -4, distance: 116, yaw: -0.46, pitch: 0.52 });
+  }
+
   dispose(): void {
-    window.removeEventListener('keydown', this.handleKeyDown);
-    if (this.autosaveTimer !== null) clearInterval(this.autosaveTimer);
-    this.worker?.terminate();
-    this.renderer?.dispose();
-    this.mounted = false;
+    this.mountToken++;
+    this.cleanupInstances();
   }
 }
 
