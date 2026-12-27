@@ -165,6 +165,19 @@ try {
 
   await page.screenshot({ path: path.join(SHOT_DIR, 're_01_inspector.png') });
 
+  // Inspect the decision on the occupied home, not just the vacant listing.
+  const occupied = await page.evaluate(() =>
+    window.__livingCity.getHud().residentialSummaries.find(h => h.occupancy > 0)?.id);
+  assert(occupied, 'Expected an occupied home');
+  await page.evaluate(id => window.__livingCity.selectBuilding(id), occupied);
+  const stay = page.locator('aside').getByText('后决定留下').first();
+  await stay.waitFor({ timeout: 5000 });
+  assert((await stay.innerText()).includes('$99'), 'Original rent should be visible');
+  await stay.scrollIntoViewIfNeeded();
+  await page.locator('aside').screenshot({ path: path.join(SHOT_DIR, 're_stay.png') });
+  await page.evaluate(id => window.__livingCity.selectBuilding(id), ids.rent);
+  await page.waitForFunction(id => window.__livingCity.getHud().selectedBuilding?.id === id, ids.rent);
+
   // 2. Lower rent to $8/day via UI and advance 3 days -> real tenant moves in and pays rent!
   await page.fill('aside input[type="number"]', '8');
   await page.click('aside button:has-text("改价")');
@@ -183,7 +196,7 @@ try {
       diff: h.conservationDiff,
     };
   }, ids.rent);
-  assert(afterRent.occ > 0, `Affordable rental should attract tenant, got ${afterRent.occ}`);
+  assert(afterRent.occ === 1, `A newcomer must not overwrite an existing lease, got ${afterRent.occ}`);
   assert(afterRent.totalRent > 0, `Occupied rental should collect rent, got ${afterRent.totalRent}`);
   assert(afterRent.cash > afterExpensive.cash, `Player cash should increase after rent collection: ${afterExpensive.cash} -> ${afterRent.cash}`);
   assert(afterRent.diff < 0.1, `Conservation diff after rent: ${afterRent.diff}`);

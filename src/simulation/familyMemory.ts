@@ -43,6 +43,7 @@ export function appendBuildingHistory(
   entry: {
     kind: BuildingHistoryKind;
     summary: string;
+    actorId?: number;
     actorName?: string;
     cost?: number;
     furnitureDefId?: FurnitureDefId;
@@ -54,6 +55,7 @@ export function appendBuildingHistory(
     hour: Math.round(state.hour * 10) / 10,
     kind: entry.kind,
     summary: entry.summary,
+    actorId: entry.actorId,
     actorName: entry.actorName,
     cost: entry.cost,
     furnitureDefId: entry.furnitureDefId,
@@ -131,15 +133,30 @@ function countFurniture(design: HouseDesign | undefined, defId: FurnitureDefId):
   return design.furniture.filter((f) => f.defId === defId).length;
 }
 
+function decorReserve(home: BuildingInstance) {
+  const lease = home.property;
+  const rent = lease?.mode === 'rent' ? lease.leaseRentDaily ?? lease.askingRentDaily : 0;
+  return RESIDENT_DECOR_BUFFER + rent * 2;
+}
+
 /** Derive a concrete, grounded wish from real occupants, personalities & current house furniture. */
-export function deriveHouseholdWish(
+export function deriveHouseholdWish(home: BuildingInstance, occupants: readonly Resident[]): HouseholdWish | null {
+  const wish = chooseWish(home, occupants);
+  if (wish?.desiredFurniture && !wish.canAfford && !home.decorLocked && home.allowResidentDecor !== false && home.property?.mode !== 'self_use') {
+    const reserve = decorReserve(home);
+    wish.detail += ` 先存钱，买完还要留 $${reserve}${reserve > RESIDENT_DECOR_BUFFER ? '（含两天房租）' : ' 备用'}。`;
+  }
+  return wish;
+}
+
+function chooseWish(
   home: BuildingInstance,
   occupants: readonly Resident[],
 ): HouseholdWish | null {
   if (occupants.length === 0) return null;
   const design = home.customDesign;
-  const pool = getHouseholdPooledWealth(occupants);
-  const canSpend = (cost: number) => pool >= cost + RESIDENT_DECOR_BUFFER;
+  const canSpend = (cost: number) => occupants.some(r =>
+    r.lifeStage !== 'child' && r.wealth >= cost + decorReserve(home));
 
   const hasChild = occupants.some((r) => r.lifeStage === 'child');
   const hasScholar = occupants.some((r) => r.personality === 'scholar');
@@ -160,6 +177,15 @@ export function deriveHouseholdWish(
       desiredFurniture: 'bed_single',
       estimatedCost: cost,
       canAfford: canSpend(cost),
+    };
+  }
+
+  if (hasSenior && design && !countFurniture(design, 'chair')) {
+    const cost = FURNITURE_DEFS.chair.cost;
+    return {
+      kind: 'cozy_living', title: '给长辈添把扶手椅',
+      detail: `想让家里的长辈有个歇脚的地方。扶手椅要 $${cost}。`,
+      desiredFurniture: 'chair', estimatedCost: cost, canAfford: canSpend(cost),
     };
   }
 
@@ -323,7 +349,7 @@ export function planResidentFurniturePurchase(
   if (addedCount >= 4) return null;
 
   const wish = deriveHouseholdWish(home, occupants);
-  if (!wish || !wish.desiredFurniture) return null;
+  if (!wish?.canAfford || !wish.desiredFurniture) return null;
 
   // Prefer the richest adult occupant to pay from personal wealth (strict buffer kept!)
   const adults = occupants
@@ -334,7 +360,7 @@ export function planResidentFurniturePurchase(
 
   const defId = wish.desiredFurniture;
   const def = FURNITURE_DEFS[defId];
-  if (buyer.wealth < def.cost + RESIDENT_DECOR_BUFFER) return null;
+
 
   // Candidate grid search across the interior avoiding front door & collisions
   const base = home.customDesign;
@@ -609,6 +635,6 @@ export function buildBlueprintTwinSide(b: BuildingInstance, state: CitySimState)
     originalFurnitureCount: origCount,
     residentAddedFurniture: resFurniture,
     formerFamilies: [...(b.formerFamilies ?? [])],
-    history: [...(b.houseHistory ?? [])].slice(0, 12),
+    history: [...(b.houseHistory ?? [])],
   };
 }

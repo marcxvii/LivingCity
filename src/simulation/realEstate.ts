@@ -258,6 +258,7 @@ export interface HouseholdProfile {
   dailyRentBudget: number;
   purchaseBudget: number;
   workplacePos?: [number, number];
+  workplaces?: [number, number][];
   residentName?: string;
 }
 
@@ -283,12 +284,15 @@ export function classifyResidentHousehold(
   const combinedWealth = members.reduce((s, m) => s + m.wealth, 0);
 
   let archetype: HouseholdArchetypeId = 'worker';
-  if (kids.length > 0 || (spouse && r.lifeStage === 'adult')) archetype = 'family_with_kids';
-  else if (r.lifeStage === 'senior') archetype = 'senior';
+  if (kids.some(id => allResidents.some(c => c.id === id && c.lifeStage === 'child'))) archetype = 'family_with_kids';
+  else if (members.some(m => m.lifeStage === 'senior')) archetype = 'senior';
   else if (r.lifeStage === 'youth' && !spouse) archetype = 'graduate';
   else if (r.personality === 'romantic' || r.personality === 'scholar') archetype = 'artist';
 
-  const wp = r.workplaceId !== null ? buildings.find((b) => b.id === r.workplaceId) : undefined;
+  const jobs = members.flatMap(m => {
+    const job = buildings.find(b => b.id === m.workplaceId);
+    return job ? [getBuildingCenterWorld(job)] : [];
+  });
   const householdSize = 1 + (spouse ? 1 : 0) + kids.length;
   const requiredBeds = householdSize;
   const dailyRentBudget = Math.max(5, round2(combinedIncome * 0.48 + combinedWealth * 0.015));
@@ -301,7 +305,8 @@ export function classifyResidentHousehold(
     requiredBeds,
     dailyRentBudget,
     purchaseBudget,
-    workplacePos: wp ? getBuildingCenterWorld(wp) : undefined,
+    workplacePos: jobs[0],
+    workplaces: jobs,
     residentName: r.name,
   };
 }
@@ -344,6 +349,13 @@ export function getRepresentativeArchetypes(): HouseholdProfile[] {
   ];
 }
 
+function commuteCells(home: BuildingInstance, profile: HouseholdProfile) {
+  const jobs = profile.workplaces ?? (profile.workplacePos ? [profile.workplacePos] : []);
+  if (!jobs.length) return null;
+  const [x, z] = getBuildingCenterWorld(home);
+  return jobs.reduce((sum, [wx, wz]) => sum + Math.hypot(x - wx, z - wz), 0) / jobs.length / MAP_CONFIG.cellSize;
+}
+
 export function evaluateHouseForProfile(
   b: BuildingInstance,
   val: PropertyValuation,
@@ -353,8 +365,6 @@ export function evaluateHouseForProfile(
 ): PropertyViewingReport {
   const reasons: string[] = [];
   const blockers: string[] = [];
-  const [bx, bz] = getBuildingCenterWorld(b);
-
   const askRent = opts?.askingRentDaily ?? b.property?.askingRentDaily ?? val.suggestedDailyRent;
   const askSale = opts?.askingSalePrice ?? b.property?.askingSalePrice ?? val.estimatedValue;
 
@@ -404,9 +414,9 @@ export function evaluateHouseForProfile(
 
   // 4. Weighted preference scoring (honest, archetype-driven)
   let score = 50;
-  if (profile.workplacePos) {
-    const distCells = Math.hypot(bx - profile.workplacePos[0], bz - profile.workplacePos[1]) / MAP_CONFIG.cellSize;
-    const commuteWeight = profile.archetype === 'graduate' ? 1.8 : 1.0;
+  const distCells = commuteCells(b, profile);
+  if (distCells !== null) {
+    const commuteWeight = profile.archetype === 'family_with_kids' ? 1 : 1.8;
     const commuteDelta = Math.round((10 - distCells) * commuteWeight);
     score += commuteDelta;
     if (distCells <= 7) reasons.push(`通勤便捷（距工作地 ${distCells.toFixed(0)} 格）`);
@@ -462,4 +472,40 @@ export function evaluateHouseForProfile(
     blockers: blockers.slice(0, 4),
     residentName: profile.residentName,
   };
+}
+
+// Compare the signed lease (public housing is free) with the actual listing.
+// Keep the explanation frozen at viewing time, even if jobs or prices change later.
+export function compareRental(
+  current: BuildingInstance, currentVal: PropertyValuation,
+  offer: BuildingInstance, offerVal: PropertyValuation,
+  profile: HouseholdProfile, buildings: readonly BuildingInstance[],
+) {
+  const lease = current.property;
+  const rent = lease?.mode === 'rent' ? lease.leaseRentDaily ?? lease.askingRentDaily : 0;
+  const ask = offer.property!.askingRentDaily;
+  const before = evaluateHouseForProfile(current, currentVal, profile, buildings, { checkMode: 'rent', askingRentDaily: rent });
+  const after = evaluateHouseForProfile(offer, offerVal, profile, buildings, { checkMode: 'rent' });
+  const from = commuteCells(current, profile);
+  const to = commuteCells(offer, profile);
+  const kids = profile.archetype === 'family_with_kids';
+  const blocked = ask > profile.dailyRentBudget ? '租金超预算'
+    : offerVal.bedCapacity < profile.requiredBeds ? `需要 ${profile.requiredBeds} 张床，只有 ${offerVal.bedCapacity} 张`
+    : kids && offerVal.bedroomCount < 2 ? '想给孩子单独一间卧室' : after.blockers[0];
+  if (!after.eligibleRent) {
+    return { obstacle: blocked, gain: -Infinity, score: after.score,
+      detail: `日租 $${ask}，每天最多能付 $${profile.dailyRentBudget}` };
+  }
+  const facts = [`日租从 $${rent} 到 $${ask}，预算 $${profile.dailyRentBudget}`];
+  if (kids && currentVal.bedroomCount !== offerVal.bedroomCount) facts.push(`孩子需要分房，卧室从 ${currentVal.bedroomCount} 间到 ${offerVal.bedroomCount} 间`);
+  if (from !== null && to !== null) facts.push(`上班直线距离从 ${from.toFixed(1)} 格到 ${to.toFixed(1)} 格`);
+  if (kids && currentVal.schoolBonus !== offerVal.schoolBonus)
+    facts.push(offerVal.schoolBonus > currentVal.schoolBonus ? '附近的学校和图书馆更方便' : '原住处的文教设施更方便');
+  if (profile.archetype === 'senior' && currentVal.healthBonus !== offerVal.healthBonus)
+    facts.push(offerVal.healthBonus > currentVal.healthBonus ? '就医更方便' : '原住处就医更方便');
+  if (currentVal.comfortScore !== offerVal.comfortScore)
+    facts.push(`舒适度从 ${currentVal.comfortScore} 到 ${offerVal.comfortScore}`);
+  const gain = after.score - before.score + Math.min(25, Math.max(-25, rent - ask));
+  const obstacle = gain < 6 ? '换房不划算' : undefined;
+  return { obstacle, gain, score: after.score, detail: facts.join('，') };
 }

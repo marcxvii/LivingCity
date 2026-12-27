@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildFamilySummaries, deriveHouseholdWish, planResidentFurniturePurchase } from '../src/simulation/familyMemory';
 import { ECONOMY_CONFIG } from '../src/content/buildings';
 import { SEASON_DAYS, SEASONS_ORDER } from '../src/content/seasonsAndCivic';
 import { createDefaultCustomHouseDesign } from '../src/house/housePresets';
@@ -494,5 +495,152 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     expect(reloaded25.getResidentById(res.id)!.age).toBe(ageAt24);
     expect(reloaded25.getResidentById(res.id)!.ageDaysAccum).toBe(accumAt24 + 1);
     expect(reloaded25.getResidentById(res.id)!.familyId).toBe(savedFamId);
+  });
+});
+
+
+describe('02-15 同图两户', () => {
+  function twins() {
+    const sim = CitySimulation.createNew('两家人的选择', 20261227, 'life_economy');
+    const design = createDefaultCustomHouseDesign();
+    design.interiorWalls = [];
+    const place = (x: number) => sim.placeBuilding('house_custom', x, 29, 0, {
+      autoRoad: true, customDesign: structuredClone(design), sourceBlueprintId: 'twins',
+    }).placedIds![0]!;
+    const a = place(3), b = place(7);
+    const near = sim.placeBuilding('work_workshop', 10, 30, 0, { autoRoad: true }).placedIds![0]!;
+    const far = sim.placeBuilding('work_workshop', 20, 32, 0, { autoRoad: true }).placedIds![0]!;
+    sim.setBuildingDecorLock(a, true);
+    sim.advanceHours(20);
+    const offer = sim.placeBuilding('house_custom', 18, 29, 0, {
+      autoRoad: true, customDesign: createTwoBedroomFamilyDesign(),
+    }).placedIds![0]!;
+    const state = sim.getState();
+    const [worker, parent, child] = state.residents;
+    expect(child).toBeDefined();
+    // Reconcile the fixture's opening balances with the three controlled arrivals.
+    state.totals.residentArrivals += 360 - state.residents.reduce((sum, r) => sum + r.wealth, 0);
+    state.residents = [worker!, parent!, child!];
+    for (const h of state.buildings) {
+      h.workerIds = [];
+      h.residentIds = [];
+    }
+    for (const r of state.residents) {
+      Object.assign(r, {
+        homeBuildingId: r === worker ? a : b, homeMovedInDay: 1,
+        familyId: r === worker ? 1 : 2, personality: 'diligent', spouseId: null,
+        lifeStage: r === child ? 'child' : 'adult', age: r === child ? 9 : 35,
+        parentIds: r === child ? [parent!.id] : [], childrenIds: r === parent ? [child!.id] : [],
+        workplaceId: r === worker ? far : null, income: r === child ? 0 : 40, wealth: r === child ? 0 : 180,
+      });
+      sim.getBuildingById(r.homeBuildingId)!.residentIds.push(r.id);
+    }
+    sim.getBuildingById(far)!.workerIds = [worker!.id];
+    for (const id of [a, b, offer]) {
+      const home = sim.getBuildingById(id)!;
+      home.property = { mode: 'rent', ownerKind: 'city', askingRentDaily: 12, askingSalePrice: 500,
+        totalRentCollected: 0, leaseRentDaily: id === offer ? undefined : 12, tenantResidentId: home.residentIds[0] };
+    }
+    state.arrivalCooldownHours = 999;
+    state.hour = 9.75;
+    state.pendingHours = 0;
+    return { state, a, b, near, far, offer };
+  }
+
+  it('same budget, high rent keeps both households, lower rent rewards a shorter commute', () => {
+    const { state, a, b, near, far, offer } = twins();
+    const run = (rent: number) => {
+      const sim = CitySimulation.fromState(structuredClone(state));
+      sim.getBuildingById(offer)!.property!.askingRentDaily = rent;
+      const before = sim.checkMoneyConservation().diff;
+      sim.advanceHours(0.25);
+      expect(sim.checkMoneyConservation().diff).toBeCloseTo(before);
+      return sim;
+    };
+    const expensive = run(99);
+    for (const id of [a, b]) expect(expensive.getBuildingById(id)!.houseHistory![0]!.summary).toContain('$99');
+    const cheap = run(12);
+    expect(cheap.getBuildingById(offer)!.residentIds).toEqual([state.residents[0]!.id]);
+    expect(cheap.getBuildingById(a)!.houseHistory![0]!.summary).toContain('上班直线距离');
+    expect(cheap.getBuildingById(b)!.residentIds).toHaveLength(2);
+    state.residents[0]!.workplaceId = near;
+    state.buildings.find(h => h.id === near)!.workerIds = [state.residents[0]!.id];
+    state.buildings.find(h => h.id === far)!.workerIds = [];
+    expect(run(12).getBuildingById(offer)!.residentIds).toEqual(state.residents.slice(1).map(r => r.id));
+  });
+
+  it('moving the job closer leaves the two bedrooms for the child, replay keeps kinship and purchases', () => {
+    const { state, a, b, near, far, offer } = twins();
+    const [worker, parent, child] = state.residents;
+    worker!.workplaceId = near;
+    state.buildings.find(h => h.id === near)!.workerIds = [worker!.id];
+    state.buildings.find(h => h.id === far)!.workerIds = [];
+    state.hour = 23.75;
+    state.day = b % 2 === 0 ? 2 : 3;
+    const original = CitySimulation.fromState(state);
+    const imports = state.totals.imports;
+    original.advanceHours(0.25);
+    const item = original.getBuildingById(b)!.customDesign!.furniture.find(f => f.addedByResidentId === parent!.id)!;
+    expect(item.defId).toBe('bed_single');
+    expect(original.getState().totals.imports - imports).toBeCloseTo(70);
+    expect(original.getResidentById(parent!.id)!.wealth).toBeCloseTo(180 - 12 - 70 - ECONOMY_CONFIG.dailyPropertyTaxPerResident);
+    const replay = CitySimulation.fromState(JSON.parse(JSON.stringify(original.getState())));
+    for (const sim of [original, replay]) {
+      sim.advanceHours(10);
+      expect(sim.checkMoneyConservation().diff).toBeLessThan(0.05);
+      expect(sim.getBuildingById(a)!.residentIds).toEqual([worker!.id]);
+      expect(sim.getBuildingById(offer)!.residentIds).toEqual([parent!.id, child!.id]);
+      expect(sim.getBuildingById(b)!.formerFamilies![0]!.familyId).toBe(2);
+      expect(sim.getBuildingById(b)!.customDesign!.furniture).toContainEqual(item);
+      expect(sim.getBuildingById(offer)!.customDesign!.furniture).not.toContainEqual(item);
+      expect(buildFamilySummaries(sim.getState()).find(f => f.familyId === 2)!.members).toHaveLength(2);
+    }
+    expect(replay.getBuildingById(b)!.houseHistory).toEqual(original.getBuildingById(b)!.houseHistory);
+  });
+
+  it('removing the bedroom partition alone keeps the family at home', () => {
+    const { state, near, far, b, offer } = twins();
+    state.residents[0]!.workplaceId = near;
+    state.buildings.find(h => h.id === near)!.workerIds = [state.residents[0]!.id];
+    state.buildings.find(h => h.id === far)!.workerIds = [];
+    const run = (open: boolean) => {
+      const sim = CitySimulation.fromState(state);
+      if (open) sim.getBuildingById(offer)!.customDesign!.interiorWalls = [];
+      sim.advanceHours(0.25);
+      return sim.getBuildingById(b)!;
+    };
+    expect(run(false).residentIds).toHaveLength(0);
+    expect(run(true).houseHistory![0]!.summary).toContain('给孩子单独一间');
+  });
+
+  it('keeps a family together when the only free home lacks beds after missed rent', () => {
+    const { state, b, offer } = twins();
+    state.hour = 23.75;
+    state.residents[1]!.wealth = 0;
+    state.buildings.find(h => h.id === b)!.property!.unpaidRentDays = 1;
+    const run = (beds: number) => {
+      const sim = CitySimulation.fromState(state);
+      const free = sim.getBuildingById(offer)!;
+      free.property!.mode = 'public';
+      if (beds === 1) free.customDesign!.furniture = free.customDesign!.furniture.filter(f => f.defId !== 'bed_double');
+      sim.advanceHours(0.25);
+      return sim.getBuildingById(b)!;
+    };
+    expect(run(1).residentIds).toHaveLength(2);
+    expect(run(3).residentIds).toHaveLength(0);
+  });
+
+  it('keeps two days of rent before buying a child bed and respects locked furniture', () => {
+    const { state, a, b } = twins();
+    const [, parent, child] = state.residents;
+    const home = state.buildings.find(h => h.id === b)!;
+    const occupants = [parent!, child!];
+    const wish = deriveHouseholdWish(home, occupants)!;
+    parent!.wealth = wish.estimatedCost! + 45;
+    expect(deriveHouseholdWish(home, occupants)!.detail).toContain('两天房租');
+    expect(planResidentFurniturePurchase(home, occupants, 2, 10)).toBeNull();
+    parent!.wealth += 24;
+    expect(planResidentFurniturePurchase(home, occupants, 2, 10)?.buyerId).toBe(parent!.id);
+    expect(planResidentFurniturePurchase(state.buildings.find(h => h.id === a)!, occupants, 2, 10)).toBeNull();
   });
 });

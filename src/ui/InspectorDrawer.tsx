@@ -654,10 +654,10 @@ export function InspectorDrawer() {
                   )}
 
                   {(b.houseHistory?.length ?? 0) > 0 && (
-                    <div className="space-y-1 text-[11px] text-[var(--lc-ink-muted)]">
-                      {b.houseHistory!.slice(0, 4).map((ev) => (
+                    <div className="lc-scroll max-h-48 space-y-2 overflow-y-auto pr-1 text-[12px] text-[var(--lc-ink-muted)]">
+                      {b.houseHistory!.map((ev) => (
                         <div key={ev.id} className="border-l-2 border-[var(--lc-amber)] pl-2 leading-snug">
-                          <span className="tabular-nums font-semibold">D{ev.day} </span>
+                          <span className="tabular-nums font-semibold">第 {ev.day} 天 </span>
                           <span>{ev.summary}</span>
                         </div>
                       ))}

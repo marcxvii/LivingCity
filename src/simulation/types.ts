@@ -290,6 +290,7 @@ export type BuildingHistoryKind =
   | 'built'
   | 'move_in'
   | 'move_out'
+  | 'stay'
   | 'decor_resident'
   | 'decor_player'
   | 'birth'
@@ -309,6 +310,7 @@ export interface BuildingHistoryEntry {
   hour: number;
   kind: BuildingHistoryKind;
   summary: string;
+  actorId?: number;
   actorName?: string;
   cost?: number;
   furnitureDefId?: FurnitureDefId;
