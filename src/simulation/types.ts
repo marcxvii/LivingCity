@@ -10,6 +10,7 @@ import type { MilestoneRequirement } from '../content/milestones';
 import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
 import type { RoadStyleId } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
+import type { CommercialDesign } from '../content/commercial';
 import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
@@ -134,6 +135,25 @@ export interface BuildingInstance {
   yawDeg?: number;
   /** Optional player-editable exterior shell, roof, rooms & interior furniture. */
   customDesign?: HouseDesign;
+  /** Optional customizable storefront theme, sign, awning & outdoor seating (`02-08`). */
+  commercialDesign?: CommercialDesign;
+  /** Pure provenance metadata when placed from the commercial blueprint library. */
+  sourceCommercialBlueprintId?: string;
+  sourceCommercialBlueprintName?: string;
+  /** Entrepreneur resident who owns/operates this shop (separate from residential property owner). */
+  ownerResidentId?: number | null;
+  founderName?: string;
+  ownerInvestedCapital?: number;
+  ownerDividendsPaid?: number;
+  entrepreneurSinceDay?: number;
+  successionCount?: number;
+  /** Whether eligible residents may autonomously invest personal wealth to open/take over this lot. */
+  allowEntrepreneurTakeover?: boolean;
+  /** Trailing 7-day revenue & customer history for side-by-side shop comparison. */
+  revenueHistory?: number[];
+  customerHistory?: number[];
+  /** Human-readable explanation of current shop state (thriving, low traffic, suspended, etc.). */
+  statusReason?: string;
   /** Pure provenance metadata when placed from the personal blueprint library. */
   sourceBlueprintId?: string;
   sourceBlueprintName?: string;
@@ -321,6 +341,8 @@ export interface CitySimState {
   lockedRoads?: number[];
   /** Explicit per-cell road surface style overrides; omitted entries use automatic context styling. */
   roadStyles?: Record<number, RoadStyleId>;
+  /** Global toggle allowing eligible residents to autonomously invest savings into shops (`02-08`). */
+  entrepreneurshipEnabled?: boolean;
   buildings: BuildingInstance[];
   residents: Resident[];
   activePolicies: PolicyId[];
@@ -380,9 +402,38 @@ export interface PropertyCompareEntry {
   viewings: PropertyViewingReport[];
 }
 
+export interface BusinessSummary {
+  id: number;
+  label: string;
+  defId: BuildingDefId;
+  gx: number;
+  gz: number;
+  businessStatus: BusinessStatus;
+  statusReason: string;
+  ownerResidentId: number | null;
+  ownerName: string;
+  founderName?: string;
+  successionCount: number;
+  businessFund: number;
+  ownerInvestedCapital: number;
+  ownerDividendsPaid: number;
+  todayCustomers: number;
+  lastDayCustomers: number;
+  dailyCustomerCap: number;
+  todayRevenue: number;
+  lastDayRevenue: number;
+  daysUnprofitable: number;
+  outdoorSeats: number;
+  isMixedUse: boolean;
+  revenueHistory: number[];
+  customerHistory: number[];
+  allowEntrepreneurTakeover: boolean;
+}
+
 export interface HudSnapshot {
   cityName: string;
   gameMode: GameMode;
+  entrepreneurshipEnabled: boolean;
   creativeWaivedConstruction: number;
   day: number;
   hour: number;
@@ -435,6 +486,8 @@ export interface HudSnapshot {
   selectedBuildingValuation: PropertyValuation | null;
   selectedBuildingViewings: PropertyViewingReport[];
   selectedBuildingOwnerName: string | null;
+  selectedBusinessOwnerName: string | null;
+  businessSummaries: BusinessSummary[];
   comparePair?: { a: PropertyCompareEntry | null; b: PropertyCompareEntry | null };
   selectedResident: Resident | null;
   selectedResidentHomeName: string | null;
@@ -458,8 +511,11 @@ export interface PlaceBuildingOptions {
   autoRoad?: boolean;
   yawDeg?: number;
   customDesign?: HouseDesign;
+  commercialDesign?: CommercialDesign;
   sourceBlueprintId?: string;
   sourceBlueprintName?: string;
+  sourceCommercialBlueprintId?: string;
+  sourceCommercialBlueprintName?: string;
 }
 
 export interface PlacementValidation {
@@ -516,6 +572,13 @@ export type UndoAction =
       buildingId: number;
       prevDesign: HouseDesign | undefined;
       prevYawDeg: number | undefined;
+      treasuryDelta: number;
+      waivedDelta?: number;
+    }
+  | {
+      kind: 'update_commercial_design';
+      buildingId: number;
+      prevDesign: CommercialDesign | undefined;
       treasuryDelta: number;
       waivedDelta?: number;
     };

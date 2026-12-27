@@ -5,6 +5,7 @@ import type { HouseBlueprint } from '../house/blueprintTypes';
 import { applyStylePreset } from '../house/housePresets';
 import { mirrorHouseDesign } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
+import type { CommercialBlueprint, CommercialCustomizableDefId, CommercialDesign } from '../content/commercial';
 import type { LightingMode, ViewMode } from '../renderer/CityRenderer';
 import type { GameMode, HudSnapshot } from '../simulation/types';
 import type { RoadDrawMode, RoadStyleSelection } from '../world/roadStyles';
@@ -23,6 +24,9 @@ export type ActiveTool =
       blueprintCost?: number;
       mirroredX?: boolean;
       styleVariantId?: string;
+      commercialDesign?: CommercialDesign;
+      commercialBlueprintId?: string;
+      commercialBlueprintName?: string;
     }
   | { kind: 'move'; buildingId: number; rotation: number; yawDeg?: number }
   | { kind: 'lock_road' }
@@ -75,6 +79,11 @@ interface GameUiState {
     design: HouseDesign;
     yawDeg: number;
   } | null;
+  editingCommercial: {
+    buildingId: number;
+    defId: CommercialCustomizableDefId;
+    design: CommercialDesign;
+  } | null;
   hud: HudSnapshot | null;
   followResidentId: number | null;
   cathedralState: CathedralInteractionState | null;
@@ -87,7 +96,9 @@ interface GameUiState {
   showPolicies: boolean;
   showDirectory: boolean;
   showBlueprints: boolean;
+  blueprintLibraryTab: 'house' | 'commercial';
   blueprints: HouseBlueprint[];
+  commercialBlueprints: CommercialBlueprint[];
   showPropertyModal: boolean;
   propertyModalTab: 'compare' | 'ledger';
   compareIds: [number | null, number | null];
@@ -110,6 +121,9 @@ interface GameUiState {
   setRoadDrawMode: (mode: RoadDrawMode) => void;
   setRoadStyleSelection: (style: RoadStyleSelection) => void;
   setEditingHouse: (h: { buildingId: number; design: HouseDesign; yawDeg: number } | null) => void;
+  setEditingCommercial: (c: { buildingId: number; defId: CommercialCustomizableDefId; design: CommercialDesign } | null) => void;
+  setBlueprintLibraryTab: (tab: 'house' | 'commercial') => void;
+  setCommercialBlueprints: (list: CommercialBlueprint[]) => void;
   rotateBuildTool: (stepDeg?: number) => void;
   mirrorBuildToolX: () => void;
   setBuildStyleVariant: (presetId: string | undefined) => void;
@@ -156,6 +170,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   roadDrawMode: 'line',
   roadStyleSelection: 'auto',
   editingHouse: null,
+  editingCommercial: null,
   hud: null,
   followResidentId: null,
   cathedralState: null,
@@ -168,7 +183,9 @@ export const useGameStore = create<GameUiState>((set) => ({
   showPolicies: false,
   showDirectory: false,
   showBlueprints: false,
+  blueprintLibraryTab: 'house',
   blueprints: [],
+  commercialBlueprints: [],
   showPropertyModal: false,
   propertyModalTab: 'compare',
   compareIds: [null, null],
@@ -191,6 +208,9 @@ export const useGameStore = create<GameUiState>((set) => ({
   setRoadDrawMode: (roadDrawMode) => set({ roadDrawMode }),
   setRoadStyleSelection: (roadStyleSelection) => set({ roadStyleSelection }),
   setEditingHouse: (editingHouse) => set({ editingHouse }),
+  setEditingCommercial: (editingCommercial) => set({ editingCommercial }),
+  setBlueprintLibraryTab: (blueprintLibraryTab) => set({ blueprintLibraryTab }),
+  setCommercialBlueprints: (commercialBlueprints) => set({ commercialBlueprints }),
   rotateBuildTool: (stepDeg) =>
     set((s) => {
       if (s.tool.kind === 'build') {

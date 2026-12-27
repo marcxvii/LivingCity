@@ -8,6 +8,23 @@ import {
   saveBlueprint,
 } from '../persistence/blueprintStore';
 import {
+  deleteCommercialBlueprint,
+  listCommercialBlueprints,
+  saveCommercialBlueprint,
+} from '../persistence/commercialBlueprintStore';
+import {
+  computeCommercialDecorCost,
+  generateCommercialBlueprintSvg,
+  getCommercialExtraCustomerCap,
+  getDefaultCommercialDesign,
+  getThemePreset,
+  isCommercialCustomizable,
+  normalizeCommercialDesign,
+  type CommercialBlueprint,
+  type CommercialCustomizableDefId,
+  type CommercialDesign,
+} from '../content/commercial';
+import {
   deleteSaveSlot,
   listSaveSlots,
   loadGameSlot,
@@ -171,9 +188,31 @@ class GameController {
         rotation = 0,
         autoRoad?: boolean,
         yawDeg?: number,
-        meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+        meta?: {
+          customDesign?: HouseDesign;
+          sourceBlueprintId?: string;
+          sourceBlueprintName?: string;
+          commercialDesign?: CommercialDesign;
+          sourceCommercialBlueprintId?: string;
+          sourceCommercialBlueprintName?: string;
+        },
       ) => this.placeBuilding(defId, gx, gz, rotation, autoRoad, yawDeg, meta),
       listBlueprints: () => listBlueprints(),
+      listCommercialBlueprints: () => listCommercialBlueprints(),
+      saveCommercialBlueprintFromBuilding: (buildingId: number, name: string) =>
+        this.saveCommercialBlueprintFromBuilding(buildingId, name),
+      startPlaceCommercialBlueprint: (id: string) => this.startPlaceCommercialBlueprint(id),
+      deleteCommercialBlueprint: (id: string) => this.deleteCommercialBlueprintById(id),
+      updateCommercialDesign: (buildingId: number, design: CommercialDesign) =>
+        this.saveCommercialDesign(buildingId, design),
+      openCommercialEditor: (buildingId: number) => this.openCommercialEditor(buildingId),
+      setEntrepreneurshipEnabled: (enabled: boolean) => this.setEntrepreneurshipEnabled(enabled),
+      setBuildingEntrepreneurToggle: (buildingId: number, allowed: boolean) =>
+        this.setBuildingEntrepreneurToggle(buildingId, allowed),
+      recruitEntrepreneurForShop: (buildingId: number) => this.recruitEntrepreneurForShop(buildingId),
+      playerInjectShopCapital: (buildingId: number, amount?: number) =>
+        this.playerInjectShopCapital(buildingId, amount),
+      getSeatedCustomerCount: () => this.renderer?.getSeatedCustomerCount() ?? 0,
       saveBlueprintFromBuilding: (buildingId: number, name: string) => this.saveBlueprintFromBuilding(buildingId, name),
       duplicateBlueprint: (id: string, newName?: string) => this.duplicateBlueprint(id, newName),
       deleteBlueprint: (id: string) => this.deleteBlueprintById(id),
@@ -580,7 +619,14 @@ class GameController {
     rotation = 0,
     autoRoad?: boolean,
     yawDeg?: number,
-    meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+    meta?: {
+      customDesign?: HouseDesign;
+      sourceBlueprintId?: string;
+      sourceBlueprintName?: string;
+      commercialDesign?: CommercialDesign;
+      sourceCommercialBlueprintId?: string;
+      sourceCommercialBlueprintName?: string;
+    },
   ): void {
     if (!BUILDING_DEFS[defId]) return;
     const reqId = this.reqSeq++;
@@ -595,15 +641,137 @@ class GameController {
       yawDeg,
       autoRoad: autoRoad ?? useGameStore.getState().autoRoadEnabled,
       customDesign: meta?.customDesign,
+      commercialDesign: meta?.commercialDesign,
       sourceBlueprintId: meta?.sourceBlueprintId,
       sourceBlueprintName: meta?.sourceBlueprintName,
+      sourceCommercialBlueprintId: meta?.sourceCommercialBlueprintId,
+      sourceCommercialBlueprintName: meta?.sourceCommercialBlueprintName,
     });
   }
 
   async refreshBlueprints(): Promise<HouseBlueprint[]> {
-    const list = await listBlueprints();
+    const [list, cList] = await Promise.all([listBlueprints(), listCommercialBlueprints()]);
     useGameStore.getState().setBlueprints(list);
+    useGameStore.getState().setCommercialBlueprints(cList);
     return list;
+  }
+
+  openCommercialEditor(buildingId: number): void {
+    const geo = this.renderer?.getGeometrySnapshot();
+    const b = geo?.buildings.find((x) => x.id === buildingId);
+    if (!b || !isCommercialCustomizable(b.defId)) return;
+    const design = normalizeCommercialDesign(b.commercialDesign, b.defId);
+    useGameStore.getState().setEditingCommercial({
+      buildingId,
+      defId: b.defId,
+      design,
+    });
+    this.audio.playClick();
+  }
+
+  saveCommercialDesign(buildingId: number, design: CommercialDesign): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'design' });
+    this.post({ type: 'UPDATE_COMMERCIAL_DESIGN', requestId: reqId, buildingId, design });
+    useGameStore.getState().setEditingCommercial(null);
+  }
+
+  async saveCommercialBlueprint(params: {
+    name: string;
+    baseDefId: CommercialCustomizableDefId;
+    design: CommercialDesign;
+  }): Promise<CommercialBlueprint | null> {
+    const cleanDesign = normalizeCommercialDesign(params.design, params.baseDefId);
+    const now = Date.now();
+    const bp: CommercialBlueprint = {
+      id: `cbp_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      name: params.name.trim().slice(0, 28) || cleanDesign.signText,
+      version: 1,
+      schemaVersion: 1,
+      baseDefId: params.baseDefId,
+      design: cleanDesign,
+      themeLabel: getThemePreset(cleanDesign.theme).name,
+      outdoorSeats: cleanDesign.outdoorSeats,
+      extraCapacity: getCommercialExtraCustomerCap(cleanDesign),
+      materialCost: BUILDING_DEFS[params.baseDefId].cost + computeCommercialDecorCost(cleanDesign),
+      thumbnailDataUrl: generateCommercialBlueprintSvg(cleanDesign, params.baseDefId === 'mixed_shophouse'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const ok = await saveCommercialBlueprint(bp);
+    if (!ok) {
+      useGameStore.getState().pushToast('保存商业蓝图失败', 'error');
+      return null;
+    }
+    await this.refreshBlueprints();
+    this.audio.playMilestone();
+    useGameStore.getState().pushToast(`已保存商业蓝图「${bp.name}」（${bp.outdoorSeats} 露台位 · $${bp.materialCost}）`, 'good');
+    return bp;
+  }
+
+  async saveCommercialBlueprintFromBuilding(buildingId: number, name: string): Promise<CommercialBlueprint | null> {
+    const geo = this.renderer?.getGeometrySnapshot();
+    const b = geo?.buildings.find((x) => x.id === buildingId);
+    if (!b || !isCommercialCustomizable(b.defId)) return null;
+    return this.saveCommercialBlueprint({
+      name,
+      baseDefId: b.defId,
+      design: normalizeCommercialDesign(b.commercialDesign ?? getDefaultCommercialDesign(b.defId), b.defId),
+    });
+  }
+
+  async startPlaceCommercialBlueprint(id: string): Promise<boolean> {
+    const list = await listCommercialBlueprints();
+    const bp = list.find((x) => x.id === id);
+    if (!bp) {
+      useGameStore.getState().pushToast('未找到指定商业蓝图', 'error');
+      return false;
+    }
+    const store = useGameStore.getState();
+    store.setShowBlueprints(false);
+    store.setActiveCategory(null);
+    store.setTool({
+      kind: 'build',
+      defId: bp.baseDefId,
+      rotation: 0,
+      commercialDesign: structuredClone(bp.design),
+      commercialBlueprintId: bp.id,
+      commercialBlueprintName: bp.name,
+    });
+    this.audio.playClick();
+    store.pushToast(`已选择商业蓝图「${bp.name}」：点击地块摆放，Esc 结束`, 'info');
+    return true;
+  }
+
+  async deleteCommercialBlueprintById(id: string): Promise<boolean> {
+    const ok = await deleteCommercialBlueprint(id);
+    await this.refreshBlueprints();
+    if (ok) useGameStore.getState().pushToast('已移除商业蓝图（已建商铺不受影响）', 'info');
+    return ok;
+  }
+
+  setEntrepreneurshipEnabled(enabled: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'policy' });
+    this.post({ type: 'SET_ENTREPRENEURSHIP_ENABLED', requestId: reqId, enabled });
+  }
+
+  setBuildingEntrepreneurToggle(buildingId: number, allowed: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'SET_BUILDING_ENTREPRENEUR_TOGGLE', requestId: reqId, buildingId, allowed });
+  }
+
+  recruitEntrepreneurForShop(buildingId: number): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'RECRUIT_ENTREPRENEUR', requestId: reqId, buildingId });
+  }
+
+  playerInjectShopCapital(buildingId: number, amount = 160): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'property' });
+    this.post({ type: 'PLAYER_INJECT_SHOP_CAPITAL', requestId: reqId, buildingId, amount });
   }
 
   async saveBlueprintFromDesign(params: {

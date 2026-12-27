@@ -20,6 +20,7 @@ export type BuildingDefId =
   | 'shop_bookstore'
   | 'shop_restaurant'
   | 'shop_supermarket'
+  | 'mixed_shophouse'
   | 'work_workshop'
   | 'work_service'
   | 'work_office'
@@ -189,6 +190,15 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
     jobCapacity: 8, wagePerDay: 30, seedBusinessFund: 780, itemPrice: 24, restockCostRatio: 0.38, dailyCustomerCap: 68,
     hungerRestore: 60, funRestore: 14, happinessRadiusCells: 7, happinessBonus: 8, socialBonus: 10,
     modelKey: 'shop_supermarket', swatchColor: '#c7d8e2', accentColor: '#4d9988',
+  },
+  mixed_shophouse: {
+    ...baseDef,
+    id: 'mixed_shophouse', name: '街角混合楼', shortDesc: '一楼沿街商铺（3 岗位/露台座位）+ 楼上公寓（容 6 人），早晚客流错峰共生',
+    category: 'commercial', width: 2, depth: 1, cost: 780, dailyUpkeep: 7, requiresRoad: true, unlockMilestone: 0,
+    housingCapacity: 6, comfort: 76,
+    jobCapacity: 3, wagePerDay: 26, seedBusinessFund: 320, itemPrice: 26, restockCostRatio: 0.36, dailyCustomerCap: 26,
+    hungerRestore: 34, funRestore: 30, happinessRadiusCells: 5, happinessBonus: 8, socialBonus: 18,
+    modelKey: 'mixed_shophouse', swatchColor: '#f3ead9', accentColor: '#2c7a6b',
   },
   // === Employment (4) ===
   work_workshop: {

@@ -12,6 +12,7 @@ import type {
 import type { RoadSource } from '../world/autoRoad';
 import type { GridCell, RoadStyleId, RoadStyleSelection } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
+import type { CommercialDesign } from '../content/commercial';
 
 export interface WorldGeometrySnapshot {
   version: number;
@@ -32,9 +33,14 @@ export type WorkerInboundMessage =
   | { type: 'SET_POLICY'; requestId: number; policyId: PolicyId; enabled: boolean }
   | { type: 'SELECT'; buildingId: number | null; residentId: number | null }
   | { type: 'SET_COMPARE_IDS'; idA: number | null; idB: number | null }
-  | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean; customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string }
+  | { type: 'PLACE_BUILDING'; requestId: number; defId: BuildingDefId; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean; customDesign?: HouseDesign; commercialDesign?: CommercialDesign; sourceBlueprintId?: string; sourceBlueprintName?: string; sourceCommercialBlueprintId?: string; sourceCommercialBlueprintName?: string }
   | { type: 'MOVE_BUILDING'; requestId: number; buildingId: number; gx: number; gz: number; rotation: number; yawDeg?: number; autoRoad?: boolean }
   | { type: 'UPDATE_HOUSE_DESIGN'; requestId: number; buildingId: number; design: HouseDesign; yawDeg?: number }
+  | { type: 'UPDATE_COMMERCIAL_DESIGN'; requestId: number; buildingId: number; design: CommercialDesign }
+  | { type: 'SET_ENTREPRENEURSHIP_ENABLED'; requestId: number; enabled: boolean }
+  | { type: 'SET_BUILDING_ENTREPRENEUR_TOGGLE'; requestId: number; buildingId: number; allowed: boolean }
+  | { type: 'RECRUIT_ENTREPRENEUR'; requestId: number; buildingId: number }
+  | { type: 'PLAYER_INJECT_SHOP_CAPITAL'; requestId: number; buildingId: number; amount?: number }
   | { type: 'ACQUIRE_PROPERTY'; requestId: number; buildingId: number }
   | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }

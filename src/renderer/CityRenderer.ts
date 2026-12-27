@@ -48,6 +48,14 @@ import {
 import { createAllRoadTextures, createContactShadowTexture, type AllRoadTextures, type RoadShapeKey } from './textures';
 import { buildLandscapeMesh, isProceduralLandscapeDef } from './LandscapeMeshBuilder';
 import {
+  buildCommercialPatioAddon,
+  buildMixedShophouseMesh,
+  computePatioSeatsWorld,
+  type PatioSeatPose,
+} from './CommercialMeshBuilder';
+import { isCommercialCustomizable, type CommercialDesign } from '../content/commercial';
+import { RESIDENT_SYNC_STRIDE } from '../simulation/cityEngine';
+import {
   classifyRoadCells,
   isCommercialDef,
   isWaterfrontRoadCell,
@@ -89,7 +97,14 @@ export interface RendererCallbacks {
     gz: number,
     rotation: number,
     yawDeg?: number,
-    meta?: { customDesign?: HouseDesign; sourceBlueprintId?: string; sourceBlueprintName?: string },
+    meta?: {
+      customDesign?: HouseDesign;
+      sourceBlueprintId?: string;
+      sourceBlueprintName?: string;
+      commercialDesign?: CommercialDesign;
+      sourceCommercialBlueprintId?: string;
+      sourceCommercialBlueprintName?: string;
+    },
   ) => void;
   onMoveBuilding?: (buildingId: number, gx: number, gz: number, rotation: number, yawDeg?: number) => void;
   onToggleRoadLock?: (gx: number, gz: number) => void;
@@ -115,6 +130,8 @@ interface BuildingVisual {
   upgradeCrown?: THREE.Mesh;
   houseHandle?: BuiltHouseHandle;
   houseDesignKey?: string;
+  patioAddon?: THREE.Group;
+  commercialKey?: string;
 }
 
 interface CommuterCar {
@@ -1701,15 +1718,23 @@ export class CityRenderer {
       const yawRad = b.yawDeg !== undefined ? (b.yawDeg * Math.PI) / 180 : b.rotation * (Math.PI * 0.5);
       const effectiveDesign = b.customDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : undefined);
       const designKey = effectiveDesign ? JSON.stringify(effectiveDesign) : '';
-      const tierY = effectiveDesign ? 1.0 : b.level === 3 ? 1.24 : b.level === 2 ? 1.12 : 1.0;
+      const isNightNow = this.simHour < 6.2 || this.simHour >= 18.5;
+      const isCommercialCustom = isCommercialCustomizable(b.defId);
+      const commercialKey = isCommercialCustom
+        ? `${b.businessStatus}_${isNightNow ? 1 : 0}_${JSON.stringify(b.commercialDesign ?? null)}`
+        : '';
+      const tierY = effectiveDesign || b.defId === 'mixed_shophouse' ? 1.0 : b.level === 3 ? 1.24 : b.level === 2 ? 1.12 : 1.0;
 
       let vis = this.buildingVisuals.get(b.id);
       if (!vis) {
         const root = new THREE.Group();
         let houseHandle: BuiltHouseHandle | undefined;
+        let patioAddon: THREE.Group | undefined;
         if (effectiveDesign) {
           houseHandle = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
           root.add(houseHandle.group);
+        } else if (b.defId === 'mixed_shophouse') {
+          root.add(buildMixedShophouseMesh(b, isNightNow));
         } else if (isProceduralLandscapeDef(b.defId)) {
           root.add(buildLandscapeMesh(b.defId));
         } else {
@@ -1721,13 +1746,17 @@ export class CityRenderer {
             fb.position.y = 2.5;
             root.add(fb);
           }
+          if (isCommercialCustom) {
+            patioAddon = buildCommercialPatioAddon(b, isNightNow);
+            root.add(patioAddon);
+          }
         }
         root.position.set(cx, 0, cz);
         root.rotation.y = yawRad;
         root.scale.set(0.01, 0.01, 0.01);
         root.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
         this.buildingGroup.add(root);
-        vis = { instance: b, root, spawnProgress: 0, houseHandle, houseDesignKey: designKey };
+        vis = { instance: b, root, spawnProgress: 0, houseHandle, houseDesignKey: designKey, patioAddon, commercialKey };
         this.buildingVisuals.set(b.id, vis);
       } else {
         vis.instance = b;
@@ -1751,6 +1780,21 @@ export class CityRenderer {
           vis.root.add(hh.group);
           vis.houseHandle = hh;
           vis.houseDesignKey = designKey;
+        } else if (b.defId === 'mixed_shophouse' && commercialKey !== vis.commercialKey) {
+          while (vis.root.children.length > 0) vis.root.remove(vis.root.children[0]!);
+          vis.upgradeCrown = undefined;
+          vis.alertSprite = undefined;
+          const sh = buildMixedShophouseMesh(b, isNightNow);
+          sh.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
+          vis.root.add(sh);
+          vis.commercialKey = commercialKey;
+        } else if (isCommercialCustom && b.defId !== 'mixed_shophouse' && commercialKey !== vis.commercialKey) {
+          if (vis.patioAddon) vis.root.remove(vis.patioAddon);
+          const pa = buildCommercialPatioAddon(b, isNightNow);
+          pa.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
+          vis.root.add(pa);
+          vis.patioAddon = pa;
+          vis.commercialKey = commercialKey;
         }
         if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
@@ -1796,9 +1840,58 @@ export class CityRenderer {
     this.selectionRing.visible = true;
   }
 
+  public getSeatedCustomerCount(): number {
+    return this.residentGroup.getActiveSeatedCount();
+  }
+
   public syncResidents(buf: Float32Array, hour: number, reset: boolean): void {
     this.simHour = hour;
     this.residentGroup.sync(buf, reset);
+
+    // Seat real `shopping` (activityCode === 4) customers onto the nearest shop's outdoor patio chairs
+    const commercialShops = this.geometry.buildings.filter(
+      (b) => isCommercialCustomizable(b.defId) && b.businessStatus !== 'suspended' && b.roadConnected,
+    );
+    if (commercialShops.length === 0) {
+      this.residentGroup.setPatioOverrides(null);
+      return;
+    }
+    const seatsByShop = new Map<number, { cx: number; cz: number; seats: PatioSeatPose[]; nextIdx: number }>();
+    for (const s of commercialShops) {
+      const def = BUILDING_DEFS[s.defId];
+      const { w, d } = getFootprintSize(def.width, def.depth, s.rotation);
+      const [x0, z0] = gridToWorldCenter(s.gx, s.gz);
+      seatsByShop.set(s.id, {
+        cx: x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5,
+        cz: z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5,
+        seats: computePatioSeatsWorld(s),
+        nextIdx: 0,
+      });
+    }
+    const patioMap = new Map<number, PatioSeatPose>();
+    for (let o = 0; o + RESIDENT_SYNC_STRIDE <= buf.length; o += RESIDENT_SYNC_STRIDE) {
+      const act = buf[o + 4]!;
+      if (act !== 4) continue; // strictly real `shopping` residents
+      const rid = buf[o]!;
+      const rx = buf[o + 1]!;
+      const rz = buf[o + 2]!;
+      let bestId: number | null = null;
+      let bestDist = 18 * 18;
+      for (const [sid, entry] of seatsByShop) {
+        if (entry.nextIdx >= entry.seats.length) continue;
+        const d2 = (rx - entry.cx) ** 2 + (rz - entry.cz) ** 2;
+        if (d2 < bestDist) {
+          bestDist = d2;
+          bestId = sid;
+        }
+      }
+      if (bestId !== null) {
+        const entry = seatsByShop.get(bestId)!;
+        const seat = entry.seats[entry.nextIdx++];
+        if (seat) patioMap.set(rid, seat);
+      }
+    }
+    this.residentGroup.setPatioOverrides(patioMap.size > 0 ? patioMap : null);
   }
 
   private getRoadLinePreviewCells(x0: number, z0: number, x1: number, z1: number) {
@@ -2004,6 +2097,38 @@ export class CityRenderer {
           this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
         }
         tmpl = this.editorCustomPreviewTemplate;
+      } else if (!tmpl && def.id === 'mixed_shophouse') {
+        tmpl = buildMixedShophouseMesh(
+          {
+            id: -1,
+            defId: 'mixed_shophouse',
+            gx: 0,
+            gz: 0,
+            rotation: rot,
+            commercialDesign: b.commercialDesign,
+            level: 1,
+            upgradeProgress: 0,
+            roadConnected: true,
+            hasAnyAdjacentRoad: true,
+            builtDay: 1,
+            businessFund: 0,
+            businessStatus: 'active',
+            daysUnprofitable: 0,
+            suspendedDays: 0,
+            todayRevenue: 0,
+            todayPayroll: 0,
+            todayImports: 0,
+            todayCustomers: 0,
+            lastDayRevenue: 0,
+            lastDayPayroll: 0,
+            lastDayCustomers: 0,
+            residentIds: [],
+            workerIds: [],
+            variant: 0,
+            accessCell: null,
+          },
+          false,
+        );
       } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
         tmpl = buildLandscapeMesh(def.id);
       }
@@ -2204,6 +2329,38 @@ export class CityRenderer {
           this.editorCustomPreviewTemplate = buildHouseMesh(createDefaultCustomHouseDesign(), { roofMode: 'show', showYardBase: false }).group;
         }
         tmpl = this.editorCustomPreviewTemplate;
+      } else if (!tmpl && def.id === 'mixed_shophouse') {
+        tmpl = buildMixedShophouseMesh(
+          {
+            id: -1,
+            defId: 'mixed_shophouse',
+            gx: 0,
+            gz: 0,
+            rotation: rot,
+            commercialDesign: buildTool.commercialDesign,
+            level: 1,
+            upgradeProgress: 0,
+            roadConnected: true,
+            hasAnyAdjacentRoad: true,
+            builtDay: 1,
+            businessFund: 0,
+            businessStatus: 'active',
+            daysUnprofitable: 0,
+            suspendedDays: 0,
+            todayRevenue: 0,
+            todayPayroll: 0,
+            todayImports: 0,
+            todayCustomers: 0,
+            lastDayRevenue: 0,
+            lastDayPayroll: 0,
+            lastDayCustomers: 0,
+            residentIds: [],
+            workerIds: [],
+            variant: 0,
+            accessCell: null,
+          },
+          false,
+        );
       } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
         tmpl = buildLandscapeMesh(def.id);
       }
@@ -2496,7 +2653,13 @@ export class CityRenderer {
               sourceBlueprintId: this.activeTool.blueprintId,
               sourceBlueprintName: this.activeTool.blueprintName,
             }
-          : undefined;
+          : this.activeTool.commercialDesign
+            ? {
+                commercialDesign: structuredClone(this.activeTool.commercialDesign),
+                sourceCommercialBlueprintId: this.activeTool.commercialBlueprintId,
+                sourceCommercialBlueprintName: this.activeTool.commercialBlueprintName,
+              }
+            : undefined;
         this.callbacks.onPlaceBuilding?.(
           this.activeTool.defId,
           this.hoverCell.x,

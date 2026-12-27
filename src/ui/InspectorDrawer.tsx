@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Tag, X } from 'lucide-react';
+import { ArrowLeftRight, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Move, PencilRuler, Sparkles, Store, Tag, UserPlus, X } from 'lucide-react';
 import { BUILDING_DEFS } from '../content/buildings';
+import { isCommercialCustomizable } from '../content/commercial';
 import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import { getEffectiveHousingCap, isEditableResidentialDef } from '../simulation/cityEngine';
+import { getEffectiveCustomerCap, isCommercialLot, isMixedUseBuilding } from '../simulation/commerce';
 import { PROPERTY_MODE_LABELS } from '../simulation/realEstate';
 import type { BusinessStatus, ResidentActivity } from '../simulation/types';
 
@@ -99,6 +101,17 @@ export function InspectorDrawer() {
               <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]">
                 <BookMarked size={12} />
                 来自蓝图「{b.sourceBlueprintName}」（独立实例）
+              </div>
+            )}
+            {b.sourceCommercialBlueprintName && (
+              <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-[var(--lc-amber-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[#8a5210]">
+                <Store size={12} />
+                商业蓝图「{b.sourceCommercialBlueprintName}」（独立经营）
+              </div>
+            )}
+            {isMixedUseBuilding(b) && (
+              <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]">
+                混合用途 · 一楼商铺 + 楼上 {effCap} 人公寓
               </div>
             )}
 
@@ -228,7 +241,7 @@ export function InspectorDrawer() {
                 </>
               )}
               {def.itemPrice > 0 && (
-                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">今日 / 昨日客流</span><span className="tabular-nums font-semibold">{b.todayCustomers} / {b.lastDayCustomers}</span></div>
+                <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">今日 / 昨日客流</span><span className="tabular-nums font-semibold">{b.todayCustomers} / {b.lastDayCustomers}（满载 {getEffectiveCustomerCap(b)}）</span></div>
               )}
               {def.healthBonus > 0 && (
                 <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">健康加成</span><span className="tabular-nums font-semibold text-[var(--lc-accent)]">+{def.healthBonus}</span></div>
@@ -241,6 +254,124 @@ export function InspectorDrawer() {
               )}
               <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">每日维护费</span><span className="tabular-nums">${def.dailyUpkeep}</span></div>
             </div>
+
+            {isCommercialLot(b) && (() => {
+              const hist = b.revenueHistory ?? [];
+              const custHist = b.customerHistory ?? [];
+              const maxRev = Math.max(20, ...hist, b.todayRevenue);
+              const allowAuto = b.allowEntrepreneurTakeover !== false;
+              const ownerLabel = hud.selectedBusinessOwnerName ?? (b.ownerResidentId ? '前店主' : '开放招商');
+              return (
+                <div className="mt-3.5 space-y-2 border-t border-[var(--lc-border)] pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[14px] font-bold">
+                      <Store size={14} className="text-[var(--lc-accent)]" />
+                      商铺经营与创业
+                    </div>
+                    {isCommercialCustomizable(b.defId) && (
+                      <button
+                        type="button"
+                        onClick={() => gameController.openCommercialEditor(b.id)}
+                        className="lc-btn rounded-lg bg-[var(--lc-accent-soft)] px-2 py-0.5 text-[12px] font-bold text-[var(--lc-accent)] hover:bg-[var(--lc-accent)] hover:text-white"
+                      >
+                        门面与蓝图
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl bg-[var(--lc-surface-soft)] p-2.5 text-[12px] space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">当前店主</span>
+                      <span className="font-bold text-[var(--lc-ink)]">
+                        {ownerLabel}
+                        {(b.successionCount ?? 0) > 0 && (
+                          <span className="ml-1 text-[11px] font-semibold text-[#8a5210]">（第 {b.successionCount} 次接手）</span>
+                        )}
+                      </span>
+                    </div>
+                    {b.founderName && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--lc-ink-muted)]">创始人</span>
+                        <span className="font-medium">{b.founderName}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">个人实投 / 累计分红</span>
+                      <span className="tabular-nums font-semibold">
+                        ${Math.round(b.ownerInvestedCapital ?? 0)} / ${Math.round(b.ownerDividendsPaid ?? 0)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--lc-ink-muted)]">露台座位</span>
+                      <span className="tabular-nums font-semibold">{b.commercialDesign?.outdoorSeats ?? 2} 座</span>
+                    </div>
+                    {b.statusReason && (
+                      <div className="mt-1 border-t border-black/5 pt-1 text-[11.5px] leading-snug text-[var(--lc-ink)]">
+                        {b.statusReason}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mini 7-day revenue bar chart */}
+                  {(hist.length > 0 || b.todayRevenue > 0) && (
+                    <div className="rounded-xl bg-[var(--lc-surface-soft)] px-2.5 py-2">
+                      <div className="flex justify-between text-[11px] text-[var(--lc-ink-muted)]">
+                        <span>近 7 日营收趋势</span>
+                        <span className="tabular-nums">今日客流 {b.todayCustomers}</span>
+                      </div>
+                      <div className="mt-1.5 flex h-9 items-end gap-1">
+                        {[...hist.slice(-6), b.todayRevenue].map((v, i, arr) => {
+                          const isToday = i === arr.length - 1;
+                          const cVal = isToday ? b.todayCustomers : (custHist[custHist.length - (arr.length - 1 - i)] ?? 0);
+                          return (
+                            <div
+                              key={i}
+                              title={`${isToday ? '今日' : `前 ${arr.length - 1 - i} 天`}：营收 $${Math.round(v)} / ${cVal} 客`}
+                              className="flex-1 rounded-t"
+                              style={{
+                                height: `${Math.max(10, Math.round((v / maxRev) * 100))}%`,
+                                backgroundColor: isToday ? 'var(--lc-accent)' : v <= 0 ? 'var(--lc-danger)' : 'rgba(44,122,107,0.52)',
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {!b.ownerResidentId && (
+                      <button
+                        type="button"
+                        onClick={() => gameController.recruitEntrepreneurForShop(b.id)}
+                        className="lc-btn flex items-center justify-center gap-1 rounded-xl border border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] py-1.5 text-[12px] font-bold text-[var(--lc-accent)] hover:bg-[var(--lc-accent)] hover:text-white"
+                      >
+                        <UserPlus size={13} />
+                        招募店主创业
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => gameController.playerInjectShopCapital(b.id, 160)}
+                      className="lc-btn flex items-center justify-center gap-1 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] py-1.5 text-[12px] font-semibold text-[var(--lc-ink)] hover:border-[var(--lc-amber)]"
+                    >
+                      个人注资 $160
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => gameController.setBuildingEntrepreneurToggle(b.id, !allowAuto)}
+                      className={`lc-btn col-span-2 rounded-xl border py-1 text-[12px] font-semibold ${
+                        allowAuto
+                          ? 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink)]'
+                          : 'border-[var(--lc-amber)] bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                      }`}
+                    >
+                      {allowAuto ? '已允许符合积蓄条件的居民自主创业/接手' : '已暂停自动招商（点击重新开放）'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {def.housingCapacity > 0 && hud.selectedBuildingValuation && (() => {
               const val = hud.selectedBuildingValuation;

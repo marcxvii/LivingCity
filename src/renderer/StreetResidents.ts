@@ -37,6 +37,7 @@ export class StreetResidents extends THREE.Group {
   private shadows!: THREE.InstancedMesh;
   private capacity = 0;
   private indoorOverrides: Map<number, { x: number; y: number; z: number; heading: number }> | null = null;
+  private patioOverrides: Map<number, { x: number; y: number; z: number; heading: number; seated: boolean }> | null = null;
 
   constructor(private shadowMap: THREE.Texture) {
     super();
@@ -95,6 +96,24 @@ export class StreetResidents extends THREE.Group {
     return count;
   }
 
+  /**
+   * Show real `shopping` (`activity === 4`) customers seated at outdoor café/bookstore/mixed-use
+   * bistro tables. Residents automatically stand up and walk when their activity switches.
+   */
+  setPatioOverrides(poses: Map<number, { x: number; y: number; z: number; heading: number; seated: boolean }> | null): void {
+    this.patioOverrides = poses && poses.size > 0 ? poses : null;
+  }
+
+  getActiveSeatedCount(): number {
+    if (!this.patioOverrides) return 0;
+    let count = 0;
+    for (const id of this.patioOverrides.keys()) {
+      const w = this.walkers.get(id);
+      if (w && w.activity === 4) count++;
+    }
+    return count;
+  }
+
   pick(ray: THREE.Raycaster) {
     const index = ray.intersectObject(this.parts, false)[0]?.instanceId;
     return index === undefined ? undefined : this.owners[index];
@@ -128,7 +147,8 @@ export class StreetResidents extends THREE.Group {
     let visible = 0;
     for (const w of this.walkers.values()) {
       const showIndoor = w.activity === 0 && Boolean(this.indoorOverrides?.has(w.id));
-      if (w.activity % 2 || w.activity === 6 || w.id === follow || showIndoor) visible++;
+      const showPatio = w.activity === 4 && Boolean(this.patioOverrides?.has(w.id));
+      if (w.activity % 2 || w.activity === 6 || w.id === follow || showIndoor || showPatio) visible++;
     }
     this.reserve(visible);
     this.parts.count = this.shadows.count = 0;
@@ -148,6 +168,18 @@ export class StreetResidents extends THREE.Group {
         this.draw(w, true);
         w.phase = savedPhase;
         w.stride = savedStride;
+        continue;
+      }
+
+      const patioPose = w.activity === 4 ? this.patioOverrides?.get(w.id) : undefined;
+      if (patioPose) {
+        // Seated pose lowers root slightly so pelvis rests naturally on the 0.44m chair seat
+        this.rootPose.position.set(patioPose.x, patioPose.y + (patioPose.seated ? -0.14 : 0.02), patioPose.z);
+        this.rootPose.rotation.y = patioPose.heading;
+        this.rootPose.scale.setScalar(w.scale);
+        this.rootPose.updateMatrix();
+        this.shadows.setMatrixAt(this.shadows.count++, this.rootPose.matrix);
+        this.draw(w, true, patioPose.seated);
         continue;
       }
 
@@ -193,13 +225,15 @@ export class StreetResidents extends THREE.Group {
     this.owners[index] = id;
   }
 
-  private draw(w: Walker, near: boolean) {
-    const { id, outfit, hair, phase, stride } = w;
+  private draw(w: Walker, near: boolean, seated = false) {
+    const { id, outfit, hair } = w;
+    const phase = seated ? 0 : w.phase;
+    const stride = seated ? 0 : w.stride;
     const face = skin[(id * 7 + (id >> 2)) % skin.length]!;
     const pants = trousers[id % trousers.length]!;
     const style = id % 5;
-    const rise = 0.032 * Math.cos(phase) ** 2 * stride;
-    const swing = Math.sin(phase) * stride;
+    const rise = seated ? 0 : 0.032 * Math.cos(phase) ** 2 * stride;
+    const swing = seated ? 0 : Math.sin(phase) * stride;
     const head = 1.42 + rise;
     const width = style === 0 ? 0.27 : 0.235;
     this.part(id, outfit, 0, 0.93 + rise, 0, width, 0.38, 0.19);
@@ -222,6 +256,18 @@ export class StreetResidents extends THREE.Group {
       }
     }
     for (const side of sides) {
+      if (seated) {
+        const x = side * 0.105;
+        // Relaxed arms reaching toward bistro table cup
+        this.part(id, outfit, side * width, 0.96, 0.14, 0.094, 0.24, 0.103, -0.95);
+        this.part(id, face, side * width * 0.9, 0.9, 0.28, 0.081, 0.09, 0.086);
+        this.part(id, 0x32242a, side * 0.089, head - 0.012, 0.214, 0.023, 0.033, 0.016);
+        // Horizontal thighs forward over chair edge + vertical shins resting on terrace
+        this.part(id, pants, x, 0.62, 0.17, 0.112, 0.22, 0.12, Math.PI * 0.5);
+        this.part(id, pants, x, 0.36, 0.3, 0.095, 0.22, 0.098, 0);
+        this.part(id, leather, x, 0.2, 0.36, 0.104, 0.08, 0.16);
+        continue;
+      }
       const step = side * swing;
       const lift = Math.max(0, side * Math.cos(phase)) * stride * 0.105;
       const foot = step * 0.225;

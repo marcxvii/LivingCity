@@ -3,6 +3,7 @@ import { gameController } from './game/GameController';
 import { useGameStore } from './game/useGameStore';
 import { BlueprintLibraryModal } from './ui/BlueprintLibraryModal';
 import { BuildToolbar } from './ui/BuildToolbar';
+import { CommercialEditorModal } from './ui/CommercialEditorModal';
 import { FirstPersonHud } from './ui/FirstPersonHud';
 import { HouseEditorModal } from './ui/HouseEditorModal';
 import { InspectorDrawer } from './ui/InspectorDrawer';
@@ -110,6 +111,7 @@ export default function App() {
           <SettingsModal />
           <SavesModal />
           <BlueprintLibraryModal />
+          <CommercialEditorModal />
           <PropertyLedgerModal />
         </>
       )}

@@ -122,8 +122,11 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
         autoRoad: msg.autoRoad,
         yawDeg: msg.yawDeg,
         customDesign: msg.customDesign,
+        commercialDesign: msg.commercialDesign,
         sourceBlueprintId: msg.sourceBlueprintId,
         sourceBlueprintName: msg.sourceBlueprintName,
+        sourceCommercialBlueprintId: msg.sourceCommercialBlueprintId,
+        sourceCommercialBlueprintName: msg.sourceCommercialBlueprintName,
       });
       sendGeometryIfChanged();
       sendHud();
@@ -141,6 +144,42 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
     }
     case 'UPDATE_HOUSE_DESIGN': {
       const result = sim.updateHouseDesign(msg.buildingId, msg.design, msg.yawDeg);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'UPDATE_COMMERCIAL_DESIGN': {
+      const result = sim.updateCommercialDesign(msg.buildingId, msg.design);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_ENTREPRENEURSHIP_ENABLED': {
+      const result = sim.setEntrepreneurshipEnabled(msg.enabled);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_BUILDING_ENTREPRENEUR_TOGGLE': {
+      const result = sim.setBuildingEntrepreneurToggle(msg.buildingId, msg.allowed);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'RECRUIT_ENTREPRENEUR': {
+      const result = sim.recruitEntrepreneurForShop(msg.buildingId);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'PLAYER_INJECT_SHOP_CAPITAL': {
+      const result = sim.playerInjectShopCapital(msg.buildingId, msg.amount);
       sendGeometryIfChanged();
       sendHud();
       sendRenderSync();

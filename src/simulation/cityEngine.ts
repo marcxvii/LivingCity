@@ -53,6 +53,26 @@ import { computeBlueprintPlacementCost } from '../house/houseTransforms';
 import type { HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import {
+  computeCommercialDecorCost,
+  getCommercialHoursAffinity,
+  getDefaultCommercialDesign,
+  isCommercialCustomizable,
+  normalizeCommercialDesign,
+  type CommercialDesign,
+} from '../content/commercial';
+import {
+  appendTrailingHistory,
+  buildShopStatusReason,
+  computeOwnerDividend,
+  computeResidentInvestment,
+  getEffectiveCustomerCap,
+  getShopDisplayLabel,
+  isCommercialLot,
+  isMixedUseBuilding,
+  pickAutonomousEntrepreneur,
+  pickFamilyHeir,
+} from './commerce';
+import {
   classifyResidentHousehold,
   evaluateHouseForProfile,
   evaluatePropertyValuation,
@@ -61,6 +81,7 @@ import {
 } from './realEstate';
 import type {
   BuildingInstance,
+  BusinessSummary,
   CityDiagnostic,
   CityEventLog,
   CitySimState,
@@ -280,6 +301,7 @@ export class CitySimulation {
     cloned.playerHomeBuildingId = cloned.playerHomeBuildingId ?? null;
     cloned.propertyTransactions = Array.isArray(cloned.propertyTransactions) ? cloned.propertyTransactions : [];
     cloned.gameMode = cloned.gameMode === 'creative' ? 'creative' : 'life_economy';
+    cloned.entrepreneurshipEnabled = cloned.entrepreneurshipEnabled !== false;
     cloned.creativeFreeRoads = Array.isArray(cloned.creativeFreeRoads)
       ? cloned.creativeFreeRoads.filter((rk) => cloned.roads.includes(rk))
       : [];
@@ -311,6 +333,15 @@ export class CitySimulation {
       b.level = b.level ?? 1;
       b.upgradeProgress = b.upgradeProgress ?? 0;
       b.suspendedDays = b.suspendedDays ?? 0;
+      if (isCommercialCustomizable(b.defId) && !b.commercialDesign) {
+        b.commercialDesign = getDefaultCommercialDesign(b.defId);
+      }
+      if (isCommercialLot(b)) {
+        b.allowEntrepreneurTakeover = b.allowEntrepreneurTakeover !== false;
+        b.revenueHistory = Array.isArray(b.revenueHistory) ? b.revenueHistory : [];
+        b.customerHistory = Array.isArray(b.customerHistory) ? b.customerHistory : [];
+        b.statusReason = b.statusReason ?? buildShopStatusReason(b);
+      }
     }
     for (const r of cloned.residents) {
       r.gender = r.gender ?? (r.id % 2 === 0 ? 'female' : 'male');
@@ -590,6 +621,189 @@ export class CitySimulation {
     }
   }
 
+  setEntrepreneurshipEnabled(enabled: boolean): CommandResult {
+    this.state.entrepreneurshipEnabled = enabled;
+    this.pushCityEvent(
+      enabled
+        ? '已开启居民自主创业（符合积蓄条件的居民可盘下开放铺位经营）'
+        : '已暂停居民自动创业（仍保留手动招募与家族接手）',
+      'info',
+    );
+    return {
+      ok: true,
+      code: 'entrepreneurship_toggled',
+      message: enabled ? '已开启居民自主创业' : '已暂停居民自动创业',
+    };
+  }
+
+  setBuildingEntrepreneurToggle(buildingId: number, allowed: boolean): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b || !isCommercialLot(b)) {
+      return { ok: false, code: 'not_commercial', message: '目标建筑不是商铺或混合楼' };
+    }
+    b.allowEntrepreneurTakeover = allowed;
+    b.statusReason = buildShopStatusReason(b);
+    return {
+      ok: true,
+      code: 'shop_takeover_toggled',
+      message: allowed
+        ? `「${getShopDisplayLabel(b)}」已开放居民自主创业/接手`
+        : `「${getShopDisplayLabel(b)}」已暂停自动招商`,
+    };
+  }
+
+  updateCommercialDesign(buildingId: number, rawDesign: CommercialDesign): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b || !isCommercialCustomizable(b.defId)) {
+      return { ok: false, code: 'not_commercial', message: '目标建筑不支持铺位设计与蓝图' };
+    }
+    const nextDesign = normalizeCommercialDesign(rawDesign, b.defId);
+    const prevDesign = b.commercialDesign ? structuredClone(b.commercialDesign) : undefined;
+    const prevCost = computeCommercialDecorCost(prevDesign);
+    const nextCost = computeCommercialDecorCost(nextDesign);
+    const delta = nextCost - prevCost;
+    const creative = this.isCreative();
+
+    let treasuryDelta = 0;
+    let waivedDelta = 0;
+    if (delta > 0) {
+      if (creative) {
+        waivedDelta = delta;
+        this.state.totals.creativeWaivedConstruction = round2(
+          (this.state.totals.creativeWaivedConstruction ?? 0) + delta,
+        );
+      } else {
+        if (this.state.treasury < delta) {
+          return {
+            ok: false,
+            code: 'insufficient_funds',
+            message: `扩展露台座位需要 $${delta}，当前财政不足`,
+          };
+        }
+        treasuryDelta = -delta;
+        this.state.treasury = round2(this.state.treasury - delta);
+        this.state.totals.construction = round2(this.state.totals.construction + delta);
+        this.state.today.construction = round2(this.state.today.construction + delta);
+      }
+    } else if (delta < 0 && !creative && !b.builtFree) {
+      const refund = round2(Math.abs(delta) * 0.5);
+      treasuryDelta = refund;
+      this.state.treasury = round2(this.state.treasury + refund);
+      this.state.totals.construction = round2(this.state.totals.construction - refund);
+    }
+
+    b.commercialDesign = nextDesign;
+    b.statusReason = buildShopStatusReason(b);
+    this.geometryVersion++;
+    this.undoStack.push({
+      kind: 'update_commercial_design',
+      buildingId: b.id,
+      prevDesign,
+      treasuryDelta,
+      ...(waivedDelta > 0 ? { waivedDelta } : {}),
+    });
+    if (this.undoStack.length > 25) this.undoStack.shift();
+
+    const costNote = creative && delta > 0
+      ? `（创造模式免收 $${delta}）`
+      : treasuryDelta < 0
+        ? `（-$${Math.abs(treasuryDelta)}）`
+        : treasuryDelta > 0
+          ? `（回收 +$${treasuryDelta}）`
+          : '';
+    this.pushCityEvent(`更新了「${getShopDisplayLabel(b)}」门面与露台布置 ${costNote}`.trim(), 'info');
+    return {
+      ok: true,
+      code: 'commercial_design_updated',
+      message: `已保存「${nextDesign.signText}」布置（${nextDesign.outdoorSeats} 个露台位）${costNote}`,
+      cost: Math.max(0, delta),
+    };
+  }
+
+  recruitEntrepreneurForShop(buildingId: number): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b || !isCommercialLot(b)) {
+      return { ok: false, code: 'not_commercial', message: '目标建筑不是商铺或混合楼' };
+    }
+    if (!b.roadConnected) {
+      return { ok: false, code: 'no_road', message: '请先接通道路再招募店主' };
+    }
+    const candidate = pickAutonomousEntrepreneur(b, this.state.residents, this.state.buildings);
+    if (!candidate) {
+      return {
+        ok: false,
+        code: 'no_candidate',
+        message: '目前没有储蓄充足且尚未开店的居民愿意接手',
+      };
+    }
+    const invest = computeResidentInvestment(candidate, b, false);
+    if (invest <= 0) {
+      return { ok: false, code: 'insufficient_savings', message: '候选居民积蓄不足以注资开店' };
+    }
+    // Strictly conserved transfer: resident.wealth -> building.businessFund
+    candidate.wealth = round2(candidate.wealth - invest);
+    b.businessFund = round2(b.businessFund + invest);
+    b.ownerResidentId = candidate.id;
+    b.founderName = b.founderName ?? candidate.name;
+    b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
+    b.entrepreneurSinceDay = this.state.day;
+    if (b.businessStatus === 'suspended' && b.businessFund >= BUILDING_DEFS[b.defId].wagePerDay) {
+      b.businessStatus = 'no_staff';
+      b.daysUnprofitable = 0;
+      b.suspendedDays = 0;
+    }
+    b.statusReason = buildShopStatusReason(b);
+    this.pushResidentEvent(candidate, `投入个人积蓄 $${Math.round(invest)} 接手「${getShopDisplayLabel(b)}」创业`, 'job');
+    this.pushCityEvent(`招募创业：「${candidate.name}」投入积蓄 $${Math.round(invest)} 经营「${getShopDisplayLabel(b)}」`, 'good');
+    return {
+      ok: true,
+      code: 'entrepreneur_recruited',
+      message: `「${candidate.name}」投入个人积蓄 $${Math.round(invest)} 成为「${getShopDisplayLabel(b)}」店主`,
+    };
+  }
+
+  playerInjectShopCapital(buildingId: number, amount = 160): CommandResult {
+    const b = this.getBuildingById(buildingId);
+    if (!b || !isCommercialLot(b)) {
+      return { ok: false, code: 'not_commercial', message: '目标建筑不是商铺或混合楼' };
+    }
+    const amt = round2(Math.max(40, Math.min(800, amount)));
+    const playerCash = this.state.playerCash ?? 0;
+    if (playerCash < amt) {
+      return {
+        ok: false,
+        code: 'insufficient_player_cash',
+        message: `个人账户不足 $${amt}（当前 $${Math.round(playerCash)}）`,
+      };
+    }
+    // Strictly conserved transfer: playerCash -> building.businessFund
+    this.state.playerCash = round2(playerCash - amt);
+    b.businessFund = round2(b.businessFund + amt);
+    if (b.businessStatus === 'suspended' && b.businessFund >= BUILDING_DEFS[b.defId].wagePerDay) {
+      b.businessStatus = 'no_staff';
+      b.daysUnprofitable = 0;
+      b.suspendedDays = 0;
+    }
+    this.pushPropertyTx({
+      buildingId: b.id,
+      buildingName: getShopDisplayLabel(b),
+      kind: 'acquire',
+      buyerLabel: '玩家个人',
+      sellerLabel: getShopDisplayLabel(b),
+      grossAmount: amt,
+      taxAmount: 0,
+      netAmount: amt,
+      note: '个人资金扶持注资重启商铺',
+    });
+    b.statusReason = buildShopStatusReason(b);
+    this.pushCityEvent(`玩家从个人账户向「${getShopDisplayLabel(b)}」注资 $${amt} 扶持营业`, 'good');
+    return {
+      ok: true,
+      code: 'capital_injected',
+      message: `已从个人账户向「${getShopDisplayLabel(b)}」注资 $${amt}`,
+    };
+  }
+
   private updateBuildingBusinessStatus(b: BuildingInstance): void {
     const def = BUILDING_DEFS[b.defId];
     if (def.jobCapacity <= 0) {
@@ -598,20 +812,25 @@ export class CitySimulation {
     }
     if (!b.roadConnected) {
       b.businessStatus = 'no_road';
+      if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
     if (b.businessStatus === 'suspended' && b.businessFund < def.wagePerDay) {
+      if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
     if (b.workerIds.length === 0) {
       b.businessStatus = 'no_staff';
+      if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
     if (b.daysUnprofitable >= 1 || b.businessFund < def.wagePerDay * Math.max(1, b.workerIds.length) * 1.1) {
       b.businessStatus = 'struggling';
+      if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
       return;
     }
     b.businessStatus = 'active';
+    if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
   }
 
   isBuildingUnlocked(defId: BuildingDefId): boolean {
@@ -621,11 +840,19 @@ export class CitySimulation {
     return this.state.unlockedMilestones.includes(def.unlockMilestone);
   }
 
-  private computePlacementCost(defId: BuildingDefId, customDesign?: HouseDesign): number {
+  private computePlacementCost(
+    defId: BuildingDefId,
+    customDesign?: HouseDesign,
+    commercialDesign?: CommercialDesign,
+  ): number {
     if (customDesign && isEditableResidentialDef(defId)) {
       return computeBlueprintPlacementCost(defId, customDesign);
     }
-    return BUILDING_DEFS[defId].cost;
+    const base = BUILDING_DEFS[defId].cost;
+    if (commercialDesign && isCommercialCustomizable(defId)) {
+      return base + computeCommercialDecorCost(commercialDesign);
+    }
+    return base;
   }
 
   validatePlacement(
@@ -636,7 +863,7 @@ export class CitySimulation {
     options?: PlaceBuildingOptions,
   ): PlacementValidation {
     const def = BUILDING_DEFS[defId];
-    const cost = this.computePlacementCost(defId, options?.customDesign);
+    const cost = this.computePlacementCost(defId, options?.customDesign, options?.commercialDesign);
     if (!this.isBuildingUnlocked(defId)) {
       const m = MILESTONES.find((ms) => ms.id === def.unlockMilestone);
       return {
@@ -802,6 +1029,10 @@ export class CitySimulation {
         ? createDefaultCustomHouseDesign()
         : undefined;
 
+    const commercialDesign = isCommercialCustomizable(defId)
+      ? normalizeCommercialDesign(options?.commercialDesign, defId)
+      : undefined;
+
     const building: BuildingInstance = {
       id: this.state.nextBuildingId++,
       defId,
@@ -810,8 +1041,26 @@ export class CitySimulation {
       rotation: ((rotation % 4) + 4) % 4,
       ...(normalizedYaw !== undefined ? { yawDeg: normalizedYaw } : {}),
       ...(clonedDesign ? { customDesign: clonedDesign } : {}),
+      ...(commercialDesign ? { commercialDesign } : {}),
       ...(options?.sourceBlueprintId ? { sourceBlueprintId: options.sourceBlueprintId } : {}),
       ...(options?.sourceBlueprintName ? { sourceBlueprintName: options.sourceBlueprintName } : {}),
+      ...(options?.sourceCommercialBlueprintId
+        ? { sourceCommercialBlueprintId: options.sourceCommercialBlueprintId }
+        : {}),
+      ...(options?.sourceCommercialBlueprintName
+        ? { sourceCommercialBlueprintName: options.sourceCommercialBlueprintName }
+        : {}),
+      ...(def.category === 'commercial'
+        ? {
+            ownerResidentId: null,
+            ownerInvestedCapital: 0,
+            ownerDividendsPaid: 0,
+            successionCount: 0,
+            allowEntrepreneurTakeover: true,
+            revenueHistory: [],
+            customerHistory: [],
+          }
+        : {}),
       ...(creative ? { builtFree: true } : {}),
       level: 1,
       upgradeProgress: 0,
@@ -1528,6 +1777,25 @@ export class CitySimulation {
       this.geometryVersion++;
       return { ok: true, code: 'undone', message: `已撤销「${BUILDING_DEFS[b.defId].name}」户型与装修修改` };
     }
+    if (action.kind === 'update_commercial_design') {
+      const b = this.getBuildingById(action.buildingId);
+      if (!b) return { ok: false, code: 'undo_stale', message: '目标商铺已不存在' };
+      if (action.prevDesign) b.commercialDesign = structuredClone(action.prevDesign);
+      else delete b.commercialDesign;
+      if (action.treasuryDelta !== 0) {
+        this.state.treasury = round2(this.state.treasury - action.treasuryDelta);
+        this.state.totals.construction = round2(this.state.totals.construction + action.treasuryDelta);
+      }
+      if (action.waivedDelta && action.waivedDelta > 0) {
+        this.state.totals.creativeWaivedConstruction = Math.max(
+          0,
+          round2((this.state.totals.creativeWaivedConstruction ?? 0) - action.waivedDelta),
+        );
+      }
+      b.statusReason = buildShopStatusReason(b);
+      this.geometryVersion++;
+      return { ok: true, code: 'undone', message: `已撤销「${getShopDisplayLabel(b)}」铺位布置修改` };
+    }
     if (action.kind === 'remove_roads') {
       for (const k of action.roadKeys) {
         this.roadSet.delete(k);
@@ -1780,6 +2048,44 @@ export class CitySimulation {
     }
     if (!inherited) {
       this.state.totals.residentDepartures = round2(this.state.totals.residentDepartures + r.wealth);
+    }
+
+    // Immediate family/friend business succession when a shop owner passes away!
+    for (const b of this.state.buildings) {
+      if (b.ownerResidentId === r.id) {
+        const heir = inheritToFamily
+          ? pickFamilyHeir(b, r, this.state.residents.filter((x) => x.id !== r.id), this.state.buildings)
+          : null;
+        if (heir) {
+          const invest = computeResidentInvestment(heir, b, true);
+          if (invest > 0) {
+            heir.wealth = round2(heir.wealth - invest);
+            b.businessFund = round2(b.businessFund + invest);
+            b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
+          }
+          b.ownerResidentId = heir.id;
+          b.successionCount = (b.successionCount ?? 0) + 1;
+          b.entrepreneurSinceDay = this.state.day;
+          if (b.businessStatus === 'suspended' && b.businessFund >= BUILDING_DEFS[b.defId].wagePerDay) {
+            b.businessStatus = 'no_staff';
+            b.daysUnprofitable = 0;
+            b.suspendedDays = 0;
+          }
+          this.pushResidentEvent(
+            heir,
+            `接手亲友「${r.name}」的「${getShopDisplayLabel(b)}」${invest > 0 ? `并注资 $${Math.round(invest)}` : ''}`,
+            'family',
+          );
+          this.pushCityEvent(
+            `家族传承：「${heir.name}」接手了「${getShopDisplayLabel(b)}」${invest > 0 ? `（投入个人积蓄 $${Math.round(invest)}）` : ''}`,
+            'good',
+          );
+        } else {
+          b.ownerResidentId = null;
+          this.pushCityEvent(`「${getShopDisplayLabel(b)}」原店主离开，铺位已开放招募新经营者`, 'warn');
+        }
+        b.statusReason = buildShopStatusReason(b);
+      }
     }
 
     for (const other of this.state.residents) {
@@ -2261,7 +2567,7 @@ export class CitySimulation {
         b.roadConnected &&
         b.workerIds.length > 0 &&
         b.businessStatus !== 'suspended' &&
-        b.todayCustomers < d.dailyCustomerCap &&
+        b.todayCustomers < getEffectiveCustomerCap(b) &&
         r.wealth >= d.itemPrice
       );
     });
@@ -2274,10 +2580,16 @@ export class CitySimulation {
       const [sx, sz] = this.getBuildingWorldCenter(s);
       const dist = cellDist(r.x, r.z, sx, sz) / MAP_CONFIG.cellSize;
       const eduBoost = r.personality === 'scholar' && sd.educationBonus > 0 ? 18 : 0;
+      const hoursAff = s.commercialDesign
+        ? getCommercialHoursAffinity(s.commercialDesign.openHoursMode, this.currentHour)
+        : 1.0;
+      const seatingBoost = s.commercialDesign ? Math.max(0, s.commercialDesign.outdoorSeats - 2) * 1.4 : 0;
       const value =
-        sd.hungerRestore * (1 - r.needs.hunger / 100) +
-        sd.funRestore * (1 - r.needs.fun / 100) +
-        eduBoost -
+        (sd.hungerRestore * (1 - r.needs.hunger / 100) +
+          sd.funRestore * (1 - r.needs.fun / 100) +
+          eduBoost +
+          seatingBoost) *
+          hoursAff -
         sd.itemPrice * 0.35 -
         dist * 1.1;
       if (value > bestScore) {
@@ -2353,7 +2665,7 @@ export class CitySimulation {
     r.activity = 'shopping';
     r.activityTimerHours = randRange(this.state.rng, 0.7, 1.3);
 
-    this.pushResidentEvent(r, `前往「${sd.name}」消费（-$${price}）`, 'money');
+    this.pushResidentEvent(r, `前往「${getShopDisplayLabel(shop)}」消费（-$${price}）`, 'money');
     this.trySocializeAtBuilding(r);
   }
 
@@ -2499,7 +2811,6 @@ export class CitySimulation {
       if (def.jobCapacity <= 0 || !b.roadConnected) continue;
       if (b.workerIds.length === 0) continue;
 
-      let paidAny = false;
       for (const wid of [...b.workerIds]) {
         const r = this.getResidentById(wid);
         if (!r) {
@@ -2522,7 +2833,6 @@ export class CitySimulation {
           this.state.treasury = round2(this.state.treasury + tax);
           this.state.totals.incomeTax = round2(this.state.totals.incomeTax + tax);
           this.state.today.incomeTax = round2(this.state.today.incomeTax + tax);
-          paidAny = true;
           this.pushResidentEvent(r, `收到「${def.name}」工资 $${Math.round(netWage)}（扣税 $${Math.round(tax)}）`, 'money');
         } else {
           b.workerIds = b.workerIds.filter((id) => id !== r.id);
@@ -2535,9 +2845,6 @@ export class CitySimulation {
         }
       }
 
-      if (paidAny) {
-        b.daysUnprofitable = b.todayRevenue < b.todayPayroll ? b.daysUnprofitable + 1 : 0;
-      }
       this.updateBuildingBusinessStatus(b);
     }
   }
@@ -2604,24 +2911,99 @@ export class CitySimulation {
       }
     }
 
-    // 4. Autonomous Franchise Takeover of Suspended Commercial Lots when city recovers!
+    // 4. Autonomous Resident Entrepreneurship, Family Succession & Fallback Franchise Recovery!
     const cityPop = this.state.residents.length;
+    const autoEntreOn = this.state.entrepreneurshipEnabled !== false;
     for (const b of this.state.buildings) {
       const def = BUILDING_DEFS[b.defId];
-      if (b.businessStatus !== 'suspended' || !b.roadConnected) {
+      if (!isCommercialLot(b) || !b.roadConnected) {
         b.suspendedDays = 0;
+        if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
         continue;
       }
-      b.suspendedDays += 1;
-      if (b.suspendedDays >= 4 && cityPop >= 12 && def.seedBusinessFund > 0) {
-        const recap = round2(def.seedBusinessFund * 0.9);
-        b.businessFund = round2(b.businessFund + recap);
-        this.state.totals.startupCapital = round2(this.state.totals.startupCapital + recap);
-        b.daysUnprofitable = 0;
+
+      if (b.businessStatus === 'suspended') {
+        b.suspendedDays += 1;
+        // 4a. Try family/friend succession first if there was a real owner!
+        if (b.ownerResidentId) {
+          const prevOwner = this.getResidentById(b.ownerResidentId);
+          if (prevOwner) {
+            const heir = pickFamilyHeir(b, prevOwner, this.state.residents, this.state.buildings);
+            if (heir) {
+              const invest = computeResidentInvestment(heir, b, true);
+              if (invest > 0) {
+                heir.wealth = round2(heir.wealth - invest);
+                b.businessFund = round2(b.businessFund + invest);
+                b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
+                b.ownerResidentId = heir.id;
+                b.successionCount = (b.successionCount ?? 0) + 1;
+                b.entrepreneurSinceDay = this.state.day;
+                b.daysUnprofitable = 0;
+                b.suspendedDays = 0;
+                b.businessStatus = 'no_staff';
+                b.statusReason = buildShopStatusReason(b);
+                this.pushResidentEvent(heir, `接手家人「${prevOwner.name}」的「${getShopDisplayLabel(b)}」并投入 $${Math.round(invest)} 续营`, 'family');
+                this.pushCityEvent(`家族接手：「${heir.name}」投入积蓄 $${Math.round(invest)} 重启了「${getShopDisplayLabel(b)}」`, 'good');
+                continue;
+              }
+            }
+          }
+        }
+        // 4b. Try autonomous resident entrepreneur takeover (real personal savings -> businessFund)
+        if (autoEntreOn && b.allowEntrepreneurTakeover !== false && b.suspendedDays >= 1) {
+          const founder = pickAutonomousEntrepreneur(b, this.state.residents, this.state.buildings);
+          if (founder) {
+            const invest = computeResidentInvestment(founder, b, false);
+            if (invest > 0) {
+              founder.wealth = round2(founder.wealth - invest);
+              b.businessFund = round2(b.businessFund + invest);
+              b.ownerResidentId = founder.id;
+              b.founderName = b.founderName ?? founder.name;
+              b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
+              b.entrepreneurSinceDay = this.state.day;
+              b.daysUnprofitable = 0;
+              b.suspendedDays = 0;
+              b.businessStatus = 'no_staff';
+              b.statusReason = buildShopStatusReason(b);
+              this.pushResidentEvent(founder, `投入个人积蓄 $${Math.round(invest)} 盘下停业的「${getShopDisplayLabel(b)}」创业`, 'job');
+              this.pushCityEvent(`自主创业：「${founder.name}」投入 $${Math.round(invest)} 重启了「${getShopDisplayLabel(b)}」`, 'good');
+              continue;
+            }
+          }
+        }
+        // 4c. External franchise investor fallback only after extended suspension
+        if (b.suspendedDays >= 6 && cityPop >= 12 && def.seedBusinessFund > 0) {
+          const recap = round2(def.seedBusinessFund * 0.9);
+          b.businessFund = round2(b.businessFund + recap);
+          this.state.totals.startupCapital = round2(this.state.totals.startupCapital + recap);
+          b.ownerResidentId = null;
+          b.daysUnprofitable = 0;
+          b.suspendedDays = 0;
+          b.businessStatus = 'no_staff';
+          b.statusReason = buildShopStatusReason(b);
+          this.pushCityEvent(`市场回暖，外部加盟经营者接手重启了「${getShopDisplayLabel(b)}」（注入资金 $${Math.round(recap)}）`, 'good');
+        }
+      } else {
         b.suspendedDays = 0;
-        b.businessStatus = 'no_staff';
-        this.pushCityEvent(`市场回暖，新经营者接手重启了「${def.name}」（注入启动资金 $${Math.round(recap)}）`, 'good');
+        // Newly opened unowned shop: let an eligible resident volunteer to invest & become owner!
+        if (autoEntreOn && b.allowEntrepreneurTakeover !== false && !b.ownerResidentId && this.state.residents.length >= 2) {
+          const founder = pickAutonomousEntrepreneur(b, this.state.residents, this.state.buildings);
+          if (founder) {
+            const invest = computeResidentInvestment(founder, b, false);
+            if (invest >= 90) {
+              founder.wealth = round2(founder.wealth - invest);
+              b.businessFund = round2(b.businessFund + invest);
+              b.ownerResidentId = founder.id;
+              b.founderName = founder.name;
+              b.ownerInvestedCapital = round2((b.ownerInvestedCapital ?? 0) + invest);
+              b.entrepreneurSinceDay = this.state.day;
+              this.pushResidentEvent(founder, `投入个人积蓄 $${Math.round(invest)} 成为「${getShopDisplayLabel(b)}」店主`, 'job');
+              this.pushCityEvent(`自主创业：「${founder.name}」投入积蓄 $${Math.round(invest)} 入股经营「${getShopDisplayLabel(b)}」`, 'good');
+            }
+          }
+        }
       }
+      b.statusReason = buildShopStatusReason(b);
     }
   }
 
@@ -2651,10 +3033,30 @@ export class CitySimulation {
       }
     }
 
-    // 3. Building + road + active policy upkeep
+    // 3. Building + road + active policy upkeep + owner dividends & 7-day shop history
     let upkeep = this.state.roads.length * BUILDING_DEFS.road.dailyUpkeep;
     for (const b of this.state.buildings) {
       upkeep += BUILDING_DEFS[b.defId].dailyUpkeep;
+      if (isCommercialLot(b)) {
+        // Real conserved profit dividend from profitable owned shop surplus -> owner personal wealth
+        if (b.ownerResidentId) {
+          const owner = this.getResidentById(b.ownerResidentId);
+          if (owner) {
+            const div = computeOwnerDividend(b);
+            if (div > 0 && b.businessFund >= div) {
+              b.businessFund = round2(b.businessFund - div);
+              owner.wealth = round2(owner.wealth + div);
+              b.ownerDividendsPaid = round2((b.ownerDividendsPaid ?? 0) + div);
+              this.pushResidentEvent(owner, `收到「${getShopDisplayLabel(b)}」经营分红 +$${Math.round(div)}`, 'money');
+            }
+          }
+        }
+        b.revenueHistory = appendTrailingHistory(b.revenueHistory, b.todayRevenue, 7);
+        b.customerHistory = appendTrailingHistory(b.customerHistory, b.todayCustomers, 7);
+      }
+      if (b.todayPayroll > 0) {
+        b.daysUnprofitable = b.todayRevenue < b.todayPayroll ? b.daysUnprofitable + 1 : 0;
+      }
       b.lastDayRevenue = b.todayRevenue;
       b.lastDayPayroll = b.todayPayroll;
       b.lastDayCustomers = b.todayCustomers;
@@ -2662,6 +3064,8 @@ export class CitySimulation {
       b.todayPayroll = 0;
       b.todayImports = 0;
       b.todayCustomers = 0;
+      this.updateBuildingBusinessStatus(b);
+      if (isCommercialLot(b)) b.statusReason = buildShopStatusReason(b);
     }
     for (const pid of this.state.activePolicies) {
       upkeep += POLICIES.find((p) => p.id === pid)?.dailyCost ?? 0;
@@ -3541,6 +3945,39 @@ export class CitySimulation {
           ? this.getOwnerLabel(selB.property)
           : '市政府'
         : null;
+    const selectedBusinessOwnerName =
+      selB && selB.ownerResidentId
+        ? (this.getResidentById(selB.ownerResidentId)?.name ?? '前店主')
+        : null;
+    const businessSummaries: BusinessSummary[] = this.state.buildings
+      .filter((b) => isCommercialLot(b))
+      .map((b) => ({
+        id: b.id,
+        label: getShopDisplayLabel(b),
+        defId: b.defId,
+        gx: b.gx,
+        gz: b.gz,
+        businessStatus: b.businessStatus,
+        statusReason: b.statusReason ?? buildShopStatusReason(b),
+        ownerResidentId: b.ownerResidentId ?? null,
+        ownerName: b.ownerResidentId ? (this.getResidentById(b.ownerResidentId)?.name ?? '前店主') : '开放招商',
+        founderName: b.founderName,
+        successionCount: b.successionCount ?? 0,
+        businessFund: round2(b.businessFund),
+        ownerInvestedCapital: round2(b.ownerInvestedCapital ?? 0),
+        ownerDividendsPaid: round2(b.ownerDividendsPaid ?? 0),
+        todayCustomers: b.todayCustomers,
+        lastDayCustomers: b.lastDayCustomers,
+        dailyCustomerCap: getEffectiveCustomerCap(b),
+        todayRevenue: round2(b.todayRevenue),
+        lastDayRevenue: round2(b.lastDayRevenue),
+        daysUnprofitable: b.daysUnprofitable,
+        outdoorSeats: b.commercialDesign?.outdoorSeats ?? 2,
+        isMixedUse: isMixedUseBuilding(b),
+        revenueHistory: [...(b.revenueHistory ?? [])],
+        customerHistory: [...(b.customerHistory ?? [])],
+        allowEntrepreneurTakeover: b.allowEntrepreneurTakeover !== false,
+      }));
     const makeCompareEntry = (id: number | null): PropertyCompareEntry | null => {
       if (id === null) return null;
       const b = this.getBuildingById(id);
@@ -3578,6 +4015,7 @@ export class CitySimulation {
     return {
       cityName: this.state.cityName,
       gameMode: this.getGameMode(),
+      entrepreneurshipEnabled: this.state.entrepreneurshipEnabled !== false,
       creativeWaivedConstruction: round2(this.state.totals.creativeWaivedConstruction ?? 0),
       day: this.state.day,
       hour: this.currentHour,
@@ -3643,6 +4081,8 @@ export class CitySimulation {
       selectedBuildingValuation,
       selectedBuildingViewings,
       selectedBuildingOwnerName,
+      selectedBusinessOwnerName,
+      businessSummaries,
       comparePair,
       selectedResident: selR ? structuredClone(selR) : null,
       selectedResidentHomeName: selR

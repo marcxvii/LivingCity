@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { ROOF_STYLES } from '../content/furniture';
+import { COMMERCIAL_HOURS_LABELS } from '../content/commercial';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import type { HouseBlueprint } from '../house/blueprintTypes';
@@ -17,7 +18,10 @@ import type { HouseBlueprint } from '../house/blueprintTypes';
 export function BlueprintLibraryModal() {
   const show = useGameStore((s) => s.showBlueprints);
   const setShow = useGameStore((s) => s.setShowBlueprints);
+  const tab = useGameStore((s) => s.blueprintLibraryTab);
+  const setTab = useGameStore((s) => s.setBlueprintLibraryTab);
   const blueprints = useGameStore((s) => s.blueprints);
+  const commercialBlueprints = useGameStore((s) => s.commercialBlueprints);
   const treasury = useGameStore((s) => s.hud?.treasury ?? 0);
   const isCreative = useGameStore((s) => s.hud?.gameMode === 'creative');
 
@@ -47,12 +51,32 @@ export function BlueprintLibraryModal() {
               <BookMarked size={20} className="text-[var(--lc-accent)]" />
               <h2 className="text-[19px] font-bold">个人蓝图库</h2>
               <span className="rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-bold text-[var(--lc-accent)] tabular-nums">
-                {blueprints.length} 份
+                {tab === 'house' ? blueprints.length : commercialBlueprints.length} 份
               </span>
             </div>
             <p className="mt-1 text-[13px] text-[var(--lc-ink-muted)]">
-              跨城市与存档通用 · 只保存户型与装修设计，不复制住户、现金或历史 · 移除蓝图不会影响已建房屋
+              跨城市与存档通用 · 只保存设计方案，不复制住户、店主、现金或历史 · 移除蓝图不会影响已建建筑
             </p>
+            <div className="mt-2.5 inline-flex rounded-xl bg-[var(--lc-surface-soft)] p-1">
+              <button
+                type="button"
+                onClick={() => setTab('house')}
+                className={`lc-btn rounded-lg px-3 py-1 text-[13px] font-bold ${
+                  tab === 'house' ? 'bg-[var(--lc-accent)] text-white' : 'text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                住宅蓝图 ({blueprints.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('commercial')}
+                className={`lc-btn rounded-lg px-3 py-1 text-[13px] font-bold ${
+                  tab === 'commercial' ? 'bg-[var(--lc-accent)] text-white' : 'text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                商业蓝图 ({commercialBlueprints.length})
+              </button>
+            </div>
           </div>
           <button
             type="button"
@@ -65,7 +89,73 @@ export function BlueprintLibraryModal() {
         </div>
 
         <div className="lc-scroll mt-4 flex-1 overflow-y-auto pr-1">
-          {blueprints.length === 0 ? (
+          {tab === 'commercial' ? (
+            commercialBlueprints.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--lc-border-strong)] bg-[var(--lc-surface-soft)] px-6 py-12 text-center">
+                <BookMarked size={32} className="text-[var(--lc-ink-muted)] opacity-60" />
+                <div className="mt-3 text-[15px] font-bold text-[var(--lc-ink)]">还没有保存过商业蓝图</div>
+                <p className="mt-1 max-w-[390px] text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">
+                  选中任意商铺或「街角混合楼」，点击「门面与露台布置」保存招牌、遮阳棚风格与露台座位数，即可在新街区或新存档批量复用。
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {commercialBlueprints.map((cbp) => (
+                  <div
+                    key={cbp.id}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] shadow-sm"
+                  >
+                    <div className="relative h-[132px] w-full overflow-hidden border-b border-[var(--lc-border)] bg-[#f3eee3]">
+                      <img src={cbp.thumbnailDataUrl} alt={cbp.name} className="h-full w-full object-contain p-1.5" />
+                      <span className="absolute left-2.5 top-2 rounded-full bg-[rgba(251,247,238,0.92)] px-2 py-0.5 text-[11px] font-bold text-[var(--lc-ink)] shadow-sm">
+                        {cbp.themeLabel}
+                      </span>
+                      {cbp.baseDefId === 'mixed_shophouse' && (
+                        <span className="absolute right-2.5 top-2 rounded-full bg-[var(--lc-amber-soft)] px-2 py-0.5 text-[11px] font-bold text-[#8a5210] shadow-sm">
+                          混合用途
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-1 flex-col p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-[15px] font-bold text-[var(--lc-ink)]">{cbp.name}</div>
+                          <div className="mt-0.5 text-[12px] text-[var(--lc-ink-muted)]">
+                            {COMMERCIAL_HOURS_LABELS[cbp.design.openHoursMode]}
+                          </div>
+                        </div>
+                        <span className="shrink-0 tabular-nums text-[14px] font-bold text-[var(--lc-accent)]">
+                          {isCreative ? '免费' : `$${cbp.materialCost}`}
+                        </span>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-x-3 text-[12px] font-medium text-[var(--lc-ink)] tabular-nums">
+                        <span>{cbp.outdoorSeats} 露台座位</span>
+                        <span>客流上限 +{cbp.extraCapacity}</span>
+                      </div>
+                      <div className="mt-3 flex items-center gap-1.5 border-t border-[var(--lc-border)] pt-2">
+                        <button
+                          type="button"
+                          onClick={() => gameController.startPlaceCommercialBlueprint(cbp.id)}
+                          className="lc-btn flex flex-1 items-center justify-center gap-1 rounded-xl bg-[var(--lc-accent)] py-1.5 text-[13px] font-bold text-white hover:bg-[var(--lc-accent-hover)]"
+                        >
+                          <Plus size={14} />
+                          摆放蓝图
+                        </button>
+                        <button
+                          type="button"
+                          title="从蓝图库移除"
+                          onClick={() => gameController.deleteCommercialBlueprintById(cbp.id)}
+                          className="lc-btn rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-soft)] p-1.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger-soft)]"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : blueprints.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--lc-border-strong)] bg-[var(--lc-surface-soft)] px-6 py-12 text-center">
               <BookMarked size={32} className="text-[var(--lc-ink-muted)] opacity-60" />
               <div className="mt-3 text-[15px] font-bold text-[var(--lc-ink)]">还没有保存过个人蓝图</div>

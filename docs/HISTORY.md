@@ -2,6 +2,26 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-08：商业蓝图、混合用途与自主创业
+
+**可见变化**
+- 新增 `src/content/commercial.ts` 与 `src/persistence/commercialBlueprintStore.ts`：提供 5 套商业门面主题（晨光咖啡 / 河畔书屋 / 暖炉烘焙 / 花艺小馆 / 晚风小馆）、自定义招牌/遮阳棚/外墙色板、`outdoorSeats` 2～8 座露台（每多 2 座提升真实日客流上限 `+4` 并按材料差价计费，支持撤销与创造模式免收）及独立本地 IndexedDB 商业蓝图库（`living_city_commercial_blueprints`）。
+- 新增 `mixed_shophouse`「街角混合楼」（开局即解锁，2×1 地块，一楼商铺 `3` 岗位/`$26` 客单/露台座位 + 楼上公寓容 `6` 人，独立门厅与早晚错峰客流）。
+- 新增 `src/simulation/commerce.ts` 并接入 `CitySimulation`、Worker 协议与 `GameController`：支持符合积蓄与性格条件的居民用真实个人积蓄自主创业（`resident.wealth → businessFund`，零凭空印钱）、盈利盈余向店主真实分红、店主离开/停业时优先由配偶/子女/挚友继承接手、支持一键全局/单店招商开关、手工招募店主与玩家个人账户扶持注资；同时将 `daysUnprofitable` 判定移至日终 24 小时结算，修正了 18:00 发薪时漏计晚间营收导致高营收商铺误标「经营吃紧」的问题。
+- 新增 `src/renderer/CommercialMeshBuilder.ts`：为 `mixed_shophouse` 构建条纹雨棚与波浪垂边、木质招牌、老虎窗、双门厅（含黄铜门灯）、花箱阳台、墙角壁柱及窗台/窗楣；为全部商业建筑挂载与 `outdoorSeats` 对应的遮阳伞与咖啡桌椅（停业收伞并立起木质「暂停营业」牌）；`StreetResidents.ts` 新增 `setPatioOverrides()`，将真实处于 `shopping` 的顾客以坐姿呈现在对应露天椅上。
+- 新增 `src/ui/CommercialEditorModal.tsx`，扩展 `BlueprintLibraryModal`（新增「住宅蓝图 / 商业蓝图」切换页签）与 `InspectorDrawer`（新增「商铺经营与创业」区块、近 7 日营收柱状图、店主/创始人/接手次数/个人实投与累计分红明细、中文经营原因说明与操作按钮）。
+
+**实际验证**
+- `npm test`：12 个套件共 60 项单测通过（含新增 `tests/commerce.test.ts` 5 项：`mixed_shophouse` 双用途与守恒、自主创业/个人注资守恒转账、露台扩座容量/费用/撤销、冷清商铺停业与旧档无损迁移、店主盈余分红）。
+- `npm run build`：`tsc --noEmit && vite build` 通过。
+- 后台外部 Chrome WebGPU 两套 E2E 全通过，零控制台错误、零页面异常、零失败请求：
+  - `node tests/e2e_commerce.mjs`：验证「商业」栏显示 `街角混合楼`，第 9 天 39 人，四账户守恒误差 `$0.00`；`晴岚混合书咖`（`active`，店主 `阮闻笛`，实投 `$108` / 分红 `$420` / 7 日营收历史完整）与 `河畔书屋`（`struggling`）同街真实并存；保存商业蓝图 `晴岚混合书咖(8seats)` 并在重载读档后完整保留；复审 `com_01_street.png`～`com_04_blueprints.png` 并完成条纹雨棚、老虎窗、斜顶 SVG 预览、壁柱窗楣及 `daysUnprofitable` 日终结算修复（街面实机 `180 FPS / 5.6 ms`）。
+  - `node tests/e2e_full_plan.mjs`：第 42 天解锁全部六级，145 人、127 人就业、30 栋建筑、幸福度 88%、健康度 94%、5 对伴侣、38 人受教育；街道漫游、教堂退出重入与 v2 存读档一致；`2560×1440` NVIDIA WebGPU 单次采样 140 FPS（`7.1 ms`）。
+
+**剩余限制**
+- 按确认路线，本次重点实现街面露台入座与门面定制，完整第一人称推门走进商铺室内留待后续精修。
+- 尚未进行连续 20～30 分钟真人手玩测试与持续帧率曲线采样；下一步将进入 `02-09 家庭选择与城市记忆`。
+
 ## 2026-12-27　第二阶段 02-07：街区、庭院和景观
 
 **可见变化**
