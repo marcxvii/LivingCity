@@ -76,7 +76,7 @@ import {
   isWaterfrontRoadCell,
   planCurveRoadCells,
   planFreehandRoadCells,
-  resolveEffectiveRoadStyle,
+  resolveAllRoadStyles,
   sampleCurveWorldPoints,
   suggestCurveControlPoint,
   type GridCell,
@@ -1752,6 +1752,14 @@ export class CityRenderer {
       }
     }
 
+    const styleByKey = resolveAllRoadStyles(
+      this.roadSet,
+      this.roadSourceMap,
+      this.roadStyleMap,
+      this.geometry.buildings,
+    );
+    const transitions: Array<{ wx: number; wz: number; rotY: number }> = [];
+
     const g = MAP_CONFIG.gridSize;
     for (const rk of this.roadSet) {
       const gx = rk % g;
@@ -1759,13 +1767,7 @@ export class CityRenderer {
       const [wx, wz] = gridToWorldCenter(gx, gz);
       const mask = getRoadBitmask(this.roadSet, gx, gz);
       const { key, rotY } = selectRoadTextureAndRot(mask);
-      const style = resolveEffectiveRoadStyle(
-        rk,
-        this.roadSet,
-        this.roadSourceMap,
-        this.roadStyleMap,
-        this.geometry.buildings,
-      );
+      const style = styleByKey.get(rk) ?? 'modern';
       const bucketKey = `${style}:${key}`;
       let bucket = byBucket.get(bucketKey);
       if (!bucket) {
@@ -1776,6 +1778,20 @@ export class CityRenderer {
       if (!this.connectedRoadSet.has(rk)) disconnected.push({ wx, wz });
       if (this.lockedRoadSet.has(rk)) locked.push({ wx, wz });
       if ((gx + gz) % 3 === 0) lamps.push({ wx, wz });
+
+      // Crisp warm granite threshold strip where two distinct road styles meet
+      if (isInsideGrid(gx + 1, gz)) {
+        const eastStyle = styleByKey.get(cellKey(gx + 1, gz));
+        if (eastStyle && eastStyle !== style) {
+          transitions.push({ wx: wx + MAP_CONFIG.cellSize * 0.5, wz, rotY: Math.PI * 0.5 });
+        }
+      }
+      if (isInsideGrid(gx, gz + 1)) {
+        const southStyle = styleByKey.get(cellKey(gx, gz + 1));
+        if (southStyle && southStyle !== style) {
+          transitions.push({ wx, wz: wz + MAP_CONFIG.cellSize * 0.5, rotY: 0 });
+        }
+      }
 
       if (style === 'boardwalk' && isWaterfrontRoadCell(gx, gz)) {
         const riverX = getRiverCenterX(wz);
@@ -1809,6 +1825,23 @@ export class CityRenderer {
       });
       inst.instanceMatrix.needsUpdate = true;
       this.roadGroup.add(inst);
+    }
+
+    // Subtle warm granite threshold strips softening transitions between distinct road materials
+    if (transitions.length > 0) {
+      const bandGeo = new THREE.BoxGeometry(MAP_CONFIG.cellSize * 0.78, 0.025, 0.36);
+      const bandMat = new THREE.MeshStandardNodeMaterial({ color: 0xe6ded0, roughness: 0.86, metalness: 0.0 });
+      const bandInst = new THREE.InstancedMesh(bandGeo, bandMat, transitions.length);
+      bandInst.receiveShadow = true;
+      transitions.forEach((tr, i) => {
+        dummy.position.set(tr.wx, 0.164, tr.wz);
+        dummy.rotation.set(0, tr.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bandInst.setMatrixAt(i, dummy.matrix);
+      });
+      bandInst.instanceMatrix.needsUpdate = true;
+      this.roadGroup.add(bandInst);
     }
 
     // Waterfront boardwalk timber railings & warm bollard lanterns facing Azure River

@@ -191,4 +191,79 @@ describe('02-07 街区、庭院与道路曲线/风格规则', () => {
     );
     expect(classified.map((c) => c.status)).toEqual(['exists', 'blocked', 'blocked', 'new']);
   });
+
+  it('自动支路按正交邻近与整段成片解析：避免单格碎石断层、斜角误触发与孤立石板方块', () => {
+    const sim = CitySimulation.createNew('晴岚湾', 20261227, 'creative');
+    // Replicate screenshot topology:
+    // - Starter road at z=31, x=0..19 (modern)
+    // - Branch north to a single townhouse (building at 14,25; road frontage at 15,26)
+    // - Branch south to workshop (16,36 -> 2x1) + single convenience store (18,36 -> 1x1) with road at z=35
+    sim.placeRoadLine(15, 26, 15, 35);
+    sim.placeRoadLine(15, 35, 19, 35);
+    expect(sim.placeBuilding('house_townhouse', 14, 25, 0, { autoRoad: false }).ok).toBe(true);
+    expect(sim.placeBuilding('work_workshop', 16, 36, 0, { autoRoad: false }).ok).toBe(true);
+    expect(sim.placeBuilding('shop_convenience', 18, 36, 0, { autoRoad: false }).ok).toBe(true);
+
+    const resolve = (x: number, z: number) =>
+      resolveEffectiveRoadStyle(
+        cellKey(x, z),
+        sim.getRoadSet(),
+        sim.getRoadSourcesSnapshot(),
+        sim.getRoadStylesSnapshot(),
+        sim.getState().buildings,
+      );
+
+    // Blank connector cells inherit 'modern' cleanly instead of olive gravel
+    expect(resolve(15, 29)).toBe('modern');
+    expect(resolve(15, 33)).toBe('modern');
+    // Lone townhouse dead-end does NOT abruptly turn into an isolated dark cobble square
+    expect(resolve(15, 26)).toBe('modern');
+    // Workshop + single shop + corner keep unified modern street
+    expect(resolve(15, 35)).toBe('modern');
+    expect(resolve(16, 35)).toBe('modern');
+    expect(resolve(18, 35)).toBe('modern');
+
+    // Adding a second townhouse turns the contiguous historic row into warm cobble!
+    expect(sim.placeBuilding('house_townhouse', 12, 25, 0, { autoRoad: false }).ok).toBe(true);
+    sim.placeRoadLine(13, 26, 15, 26);
+    expect(resolve(13, 26)).toBe('cobble');
+    expect(resolve(14, 26)).toBe('cobble');
+    expect(resolve(15, 26)).toBe('cobble');
+
+    // Diagonal corner next to a bookstore does NOT trigger cobble
+    expect(sim.placeBuilding('shop_bookstore', 10, 30, 0, { autoRoad: false }).ok).toBe(true);
+    expect(resolve(10, 31)).toBe('cobble'); // orthogonally adjacent -> cobble
+    expect(resolve(9, 31)).toBe('modern');  // diagonal only -> stays modern!
+    expect(resolve(11, 31)).toBe('modern'); // diagonal only -> stays modern!
+
+    // Contiguous commercial frontage (2 shops) blooms cleanly across ALL shopfront cells
+    sim.placeRoadLine(19, 31, 26, 31);
+    expect(sim.placeBuilding('shop_convenience', 23, 30, 0, { autoRoad: false }).ok).toBe(true);
+    expect(sim.placeBuilding('shop_cafe', 24, 30, 0, { autoRoad: false }).ok).toBe(true);
+    expect(resolve(23, 31)).toBe('pedestrian');
+    expect(resolve(24, 31)).toBe('pedestrian');
+    expect(resolve(25, 31)).toBe('pedestrian');
+  });
+
+  it('两段同风格街区之间 1-4 格空白路会自动桥接为统一材质', () => {
+    const sim = CitySimulation.createNew('晴岚湾', 20261227, 'creative');
+    sim.placeRoadLine(19, 31, 32, 31);
+    expect(sim.placeBuilding('shop_bookstore', 22, 30, 0, { autoRoad: false }).ok).toBe(true);
+    expect(sim.placeBuilding('shop_bookstore', 25, 30, 0, { autoRoad: false }).ok).toBe(true);
+
+    const resolve = (x: number, z: number) =>
+      resolveEffectiveRoadStyle(
+        cellKey(x, z),
+        sim.getRoadSet(),
+        sim.getRoadSourcesSnapshot(),
+        sim.getRoadStylesSnapshot(),
+        sim.getState().buildings,
+      );
+
+    expect(resolve(22, 31)).toBe('cobble');
+    expect(resolve(25, 31)).toBe('cobble');
+    // The 2 blank cells between the two bookstores bridge smoothly into cobble!
+    expect(resolve(23, 31)).toBe('cobble');
+    expect(resolve(24, 31)).toBe('cobble');
+  });
 });

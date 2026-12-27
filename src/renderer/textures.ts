@@ -56,14 +56,14 @@ const STYLE_PALETTES: Record<RoadStyleId, StylePalette> = {
     kind: 'pedestrian',
   },
   cobble: {
-    sidewalk: '#d8cec0',
-    sidewalkSpeckA: 'rgba(255,252,244,0.22)',
-    sidewalkSpeckB: 'rgba(128,116,104,0.15)',
-    roadbed: '#9e958a',
-    roadSpeckA: 'rgba(225,216,204,0.22)',
-    roadSpeckB: 'rgba(74,66,58,0.18)',
-    curb: '#e8dfd0',
-    pad: 34,
+    sidewalk: '#dcd3c3',
+    sidewalkSpeckA: 'rgba(255,252,245,0.22)',
+    sidewalkSpeckB: 'rgba(130,118,100,0.13)',
+    roadbed: '#a99f92',
+    roadSpeckA: 'rgba(235,226,214,0.22)',
+    roadSpeckB: 'rgba(84,76,68,0.14)',
+    curb: '#eee6d6',
+    pad: 40,
     kind: 'cobble',
   },
   boardwalk: {
@@ -122,7 +122,11 @@ function traceRoadShapePath(
   w: boolean,
 ): void {
   const r = size - pad;
-  const isCorner = [n, e, s, w].filter(Boolean).length === 2 && !((n && s) || (e && w));
+  const connections = [n, e, s, w].filter(Boolean).length;
+  const isCorner = connections === 2 && !((n && s) || (e && w));
+  const isDeadEnd = connections === 1;
+  const half = size * 0.5;
+  const capRadius = half - pad;
   ctx.beginPath();
 
   if (isCorner) {
@@ -134,6 +138,16 @@ function traceRoadShapePath(
     ctx.lineTo(size, outerR);
     ctx.arc(size, 0, outerR, Math.PI * 0.5, Math.PI, false);
     ctx.closePath();
+    return;
+  }
+
+  if (isDeadEnd) {
+    // Rounded cul-de-sac / forecourt end cap instead of an abrupt cut-off rectangle.
+    ctx.arc(half, half, capRadius, 0, Math.PI * 2);
+    if (n) ctx.rect(pad, 0, r - pad, half);
+    if (s) ctx.rect(pad, half, r - pad, half);
+    if (w) ctx.rect(0, pad, half, r - pad);
+    if (e) ctx.rect(half, pad, half, r - pad);
     return;
   }
 
@@ -162,6 +176,7 @@ function makeStyleTile(
 
   const connections = [n, e, s, w].filter(Boolean).length;
   const isCorner = connections === 2 && !((n && s) || (e && w));
+  const isDeadEnd = connections === 1;
 
   // Base sidewalk / verge
   ctx.fillStyle = pal.sidewalk;
@@ -203,6 +218,14 @@ function makeStyleTile(
       ctx.arc(size, 0, sp, Math.PI, Math.PI * 0.5, true);
       ctx.closePath();
       ctx.fill();
+    } else if (isDeadEnd) {
+      ctx.beginPath();
+      ctx.arc(size * 0.5, size * 0.5, size * 0.5 - sp, 0, Math.PI * 2);
+      ctx.fill();
+      if (n) ctx.fillRect(sp, 0, size - sp * 2, size * 0.5);
+      if (s) ctx.fillRect(sp, size * 0.5, size - sp * 2, size * 0.5);
+      if (w) ctx.fillRect(0, sp, size * 0.5, size - sp * 2);
+      if (e) ctx.fillRect(size * 0.5, sp, size * 0.5, size - sp * 2);
     } else {
       ctx.fillRect(sp, sp, size - sp * 2, size - sp * 2);
       if (n) ctx.fillRect(sp, 0, size - sp * 2, sp + 2);
@@ -263,11 +286,19 @@ function makeStyleTile(
       const off = (y / 14) % 2 === 0 ? 0 : 7;
       for (let x = -7; x < size; x += 14) {
         const tone = (x * 13 + y * 29) & 15;
-        ctx.fillStyle = tone < 4 ? '#aea598' : tone < 10 ? '#978e83' : '#857d72';
+        ctx.fillStyle = tone < 4 ? '#bcb2a4' : tone < 10 ? '#a99f91' : '#968d80';
         ctx.beginPath();
-        ctx.roundRect(x + off + 1, y + 1, 12, 12, 3);
+        ctx.roundRect(x + off + 1, y + 1, 12, 12, 3.5);
         ctx.fill();
       }
+    }
+    if (isDeadEnd) {
+      // Subtle circular courtyard stone medallion at dead-end forecourt
+      ctx.strokeStyle = 'rgba(238, 230, 214, 0.55)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(size * 0.5, size * 0.5, Math.max(16, (size * 0.5 - pad) * 0.48), 0, Math.PI * 2);
+      ctx.stroke();
     }
   } else if (pal.kind === 'park_path') {
     for (let i = 0; i < 420; i++) {
@@ -279,18 +310,33 @@ function makeStyleTile(
       ctx.fill();
     }
   } else if (pal.kind === 'driveway') {
-    // Grass center strip with twin stone wheel tracks!
+    // Grass center strip with twin stone wheel tracks capped neatly at the house apron!
     ctx.fillStyle = '#9db574';
     ctx.fillRect(0, 0, size, size);
     const track = 24;
-    ctx.fillStyle = '#cfc7b7';
-    if (n || s) {
-      ctx.fillRect(pad + 6, 0, track, size);
-      ctx.fillRect(size - pad - 6 - track, 0, track, size);
+    const half = size * 0.5;
+    ctx.fillStyle = '#d3cbbd';
+    if (n) {
+      ctx.fillRect(pad + 6, 0, track, half + 8);
+      ctx.fillRect(size - pad - 6 - track, 0, track, half + 8);
     }
-    if (e || w) {
-      ctx.fillRect(0, pad + 6, size, track);
-      ctx.fillRect(0, size - pad - 6 - track, size, track);
+    if (s) {
+      ctx.fillRect(pad + 6, half - 8, track, half + 8);
+      ctx.fillRect(size - pad - 6 - track, half - 8, track, half + 8);
+    }
+    if (w) {
+      ctx.fillRect(0, pad + 6, half + 8, track);
+      ctx.fillRect(0, size - pad - 6 - track, half + 8, track);
+    }
+    if (e) {
+      ctx.fillRect(half - 8, pad + 6, half + 8, track);
+      ctx.fillRect(half - 8, size - pad - 6 - track, half + 8, track);
+    }
+    if (isDeadEnd || connections === 0) {
+      ctx.fillStyle = '#dad1c2';
+      ctx.beginPath();
+      ctx.arc(half, half, Math.max(20, half - pad - 4), 0, Math.PI * 2);
+      ctx.fill();
     }
     if (isCorner) {
       ctx.fillStyle = pal.roadbed;
@@ -306,7 +352,7 @@ function makeStyleTile(
   }
   ctx.restore();
 
-  // Crisp curbs (rounded arcs on corners!)
+  // Crisp curbs (rounded arcs on corners & cul-de-sacs!)
   ctx.strokeStyle = pal.curb;
   ctx.lineWidth = pal.kind === 'boardwalk' ? 6 : 4;
   if (isCorner) {
@@ -316,6 +362,50 @@ function makeStyleTile(
     ctx.beginPath();
     ctx.arc(size, 0, size - pad, Math.PI * 0.5, Math.PI, false);
     ctx.stroke();
+  } else if (isDeadEnd) {
+    const half = size * 0.5;
+    const capR = half - pad;
+    if (s) {
+      ctx.beginPath();
+      ctx.arc(half, half, capR, Math.PI, 0, false);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pad, half);
+      ctx.lineTo(pad, size);
+      ctx.moveTo(size - pad, half);
+      ctx.lineTo(size - pad, size);
+      ctx.stroke();
+    } else if (n) {
+      ctx.beginPath();
+      ctx.arc(half, half, capR, 0, Math.PI, false);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pad, 0);
+      ctx.lineTo(pad, half);
+      ctx.moveTo(size - pad, 0);
+      ctx.lineTo(size - pad, half);
+      ctx.stroke();
+    } else if (e) {
+      ctx.beginPath();
+      ctx.arc(half, half, capR, Math.PI * 0.5, Math.PI * 1.5, false);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(half, pad);
+      ctx.lineTo(size, pad);
+      ctx.moveTo(half, size - pad);
+      ctx.lineTo(size, size - pad);
+      ctx.stroke();
+    } else if (w) {
+      ctx.beginPath();
+      ctx.arc(half, half, capR, -Math.PI * 0.5, Math.PI * 0.5, false);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, pad);
+      ctx.lineTo(half, pad);
+      ctx.moveTo(0, size - pad);
+      ctx.lineTo(half, size - pad);
+      ctx.stroke();
+    }
   } else {
     if (!n) { ctx.beginPath(); ctx.moveTo(pad, pad); ctx.lineTo(size - pad, pad); ctx.stroke(); }
     if (!s) { ctx.beginPath(); ctx.moveTo(pad, size - pad); ctx.lineTo(size - pad, size - pad); ctx.stroke(); }
@@ -352,6 +442,21 @@ function makeStyleTile(
         ctx.fillRect(size - 34, size * 0.5 - 3, 24, 6);
         if (connections <= 2) ctx.fillRect(size - 78, size * 0.5 - 3, 26, 6);
       }
+    }
+
+    if (isDeadEnd && (pal.kind === 'modern' || pal.kind === 'avenue')) {
+      // Subtle painted cul-de-sac turnaround ring so dead ends read as intentional street endings
+      ctx.save();
+      ctx.strokeStyle = 'rgba(246, 240, 224, 0.36)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(size * 0.5, size * 0.5, Math.max(18, (size * 0.5 - pad) * 0.34), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = pal.kind === 'avenue' ? '#95b26e' : '#ddd4c3';
+      ctx.beginPath();
+      ctx.arc(size * 0.5, size * 0.5, Math.max(10, (size * 0.5 - pad) * 0.2), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
 
     if (pal.kind === 'modern' && connections >= 3) {
