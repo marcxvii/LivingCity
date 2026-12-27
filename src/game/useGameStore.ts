@@ -45,6 +45,13 @@ export interface PerfStats {
   drawCalls: number;
   triangles: number;
   rendererLabel: string;
+  medianFrameMs?: number;
+  p99FrameMs?: number;
+  maxFrameMs?: number;
+  slowFrames50ms?: number;
+  sampleCount?: number;
+  lastFrameMs?: number;
+  usedJsHeapMb?: number;
 }
 
 export interface DialogueState {

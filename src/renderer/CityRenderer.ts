@@ -4,6 +4,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import { StreetResidents } from './StreetResidents';
+import { FrameTimingTracker } from './frameTiming';
 import type { BuildingInstance, GameMode } from '../simulation/types';
 import {
   getFootprintSize,
@@ -371,10 +372,10 @@ export class CityRenderer {
   // Perf & lifecycle
   private rafId: number | null = null;
   private disposed = false;
+  private hasLastFrame = false;
   private lastFrameMs = performance.now();
   private elapsedSec = 0;
-  private fpsAccum = 0;
-  private fpsFrames = 0;
+  private frameTiming = new FrameTimingTracker(360);
   private lastPerfReport = 0;
   private activeBackend: 'WebGPU' | 'WebGL2' = 'WebGL2';
   private rendererLabel = '初始化中';
@@ -448,6 +449,7 @@ export class CityRenderer {
     this.applyCameraImmediate();
     onProgress?.('晴岚湾准备就绪', 100);
 
+    this.hasLastFrame = false;
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
   }
@@ -2933,8 +2935,12 @@ export class CityRenderer {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawFrameMs = this.hasLastFrame ? Math.max(0, nowMs - this.lastFrameMs) : 0;
+    const hadPrevFrame = this.hasLastFrame;
     this.lastFrameMs = nowMs;
+    this.hasLastFrame = true;
+    // Keep animation step clamped to protect physics/lerps, while recording raw unclamped frame intervals for telemetry.
+    const dt = hadPrevFrame ? Math.min(0.05, Math.max(0.001, rawFrameMs / 1000)) : 1 / 60;
     this.elapsedSec += dt;
 
     if (this.viewMode === 'cathedral_interior' && this.cathedralScene) {
@@ -3062,25 +3068,48 @@ export class CityRenderer {
       this.renderer.render(this.scene, this.camera);
     }
 
-    // Perf telemetry (~2 Hz)
-    this.fpsAccum += dt;
-    this.fpsFrames++;
-    if (nowMs - this.lastPerfReport > 500 && this.fpsAccum > 0) {
-      const fps = Math.round(this.fpsFrames / this.fpsAccum);
-      const info = this.renderer.info;
-      this.callbacks.onPerfUpdate?.({
-        backend: this.activeBackend,
-        fps,
-        frameMs: Math.round((this.fpsAccum / this.fpsFrames) * 10000) / 10,
-        drawCalls: info.render?.calls ?? 0,
-        triangles: info.render?.triangles ?? 0,
-        rendererLabel: this.rendererLabel,
-      });
-      this.fpsAccum = 0;
-      this.fpsFrames = 0;
-      this.lastPerfReport = nowMs;
+    // Perf telemetry (~2 Hz) using RAW unclamped inter-frame intervals (`02-11`)
+    if (hadPrevFrame && rawFrameMs > 0) {
+      this.frameTiming.record(rawFrameMs);
+    }
+    if (nowMs - this.lastPerfReport > 500) {
+      const snap = this.frameTiming.getSnapshot();
+      if (snap.sampleCount > 0) {
+        this.callbacks.onPerfUpdate?.(this.buildPerfStats(snap));
+        this.lastPerfReport = nowMs;
+      }
     }
   };
+
+  private buildPerfStats(snap = this.frameTiming.getSnapshot()): PerfStats {
+    const info = this.renderer.info;
+    const mem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
+    const usedJsHeapMb = mem?.usedJSHeapSize ? Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 10) / 10 : undefined;
+    return {
+      backend: this.activeBackend,
+      fps: snap.fps,
+      frameMs: snap.avgFrameMs,
+      drawCalls: info.render?.calls ?? 0,
+      triangles: info.render?.triangles ?? 0,
+      rendererLabel: this.rendererLabel,
+      medianFrameMs: snap.medianFrameMs,
+      p99FrameMs: snap.p99FrameMs,
+      maxFrameMs: snap.maxFrameMs,
+      slowFrames50ms: snap.slowFrames50ms,
+      sampleCount: snap.sampleCount,
+      lastFrameMs: snap.lastFrameMs,
+      usedJsHeapMb,
+    };
+  }
+
+  public resetPerfWindow(): void {
+    this.frameTiming.reset();
+    this.lastPerfReport = performance.now();
+  }
+
+  public getPerfSnapshot(): PerfStats {
+    return this.buildPerfStats();
+  }
 
   public enterHouseEditor(
     buildingId: number,

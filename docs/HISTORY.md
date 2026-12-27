@@ -2,6 +2,27 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-27　第二阶段 02-11：真实帧耗时、家庭迁居隔离与日历换算（待真人验证）
+
+**可见变化与修复**
+- 新增 `src/renderer/frameTiming.ts` 并接入 `src/renderer/CityRenderer.ts` 与 `PerfStats`：保持动画步长 `dt` 的 50 ms 上限保护，同时改用**未截断的真实相邻帧间隔**统计 `medianFrameMs`、`p99FrameMs`、`maxFrameMs`、`slowFrames50ms`、`lastFrameMs` 及 `usedJsHeapMb`，并暴露 `resetPerfWindow()` 供分段采样。
+- 修复家庭迁居与租约清理隐患（`src/simulation/types.ts`、`src/simulation/realEstate.ts`、`src/simulation/cityEngine.ts`）：`classifyResidentHousehold()` 与新增 `getCoResidentHousehold()` 严格区分亲缘（`childrenIds`）与实际同住（`homeBuildingId`），不再将已独立另住的成年子女计入父母换房需求或随父母拽回；新增原子容量校验 `relocateHousehold()`（床位不足整家原地不动）与 `releaseVacatedLeaseIfNeeded()`（统一清理旧租约字段）；新增 `homeMovedInDay` / `tenantSinceDay` 追踪真实入住日，`recordFormerFamily()` 不再误用 `builtDay`。旧档缺失字段仅按回退读取，不重置已存年龄、累计成长进度或家庭关系。
+- 明确城市四季历与居民年龄换算：在 `src/ui/SeasonFestivalModal.tsx` 与 `src/ui/MemoryAlbumModal.tsx` 标注「城市历 `24 天/年` · 居民 `10 天/岁`（加速成长）」，在 `src/ui/InspectorDrawer.tsx` 居民卡片展示 `ageDaysAccum/10` 真实成长进度。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm run build`（`tsc --noEmit && vite build`）通过；`npm test` 通过（15 文件 / 75 项，新增 `tests/frameTiming.test.ts` 3 项验证 120 ms 长帧不被压成 50 ms，以及 `tests/realEstate.test.ts` 2 项验证父母与独立成年子女迁居隔离、旧租约结清、真实入住日与第 10/24/25 天跨年存读档）。
+- 后台 Chrome（NVIDIA WebGPU）实测：
+  - `tests/e2e_first_home_bench.mjs`（中途因 `loadSlot` 等待断言未收尾，前段基准完整采集）：冷启动 `2327 ms`；`street_idle_1440` 中位 `5.6 ms` / P99 `5.7 ms` / `>50ms: 0`；`interior_idle_1440` 中位 `5.6 ms` / P99 `5.7 ms` / `>50ms: 2`；连续 3 次进出室内 JS 堆 `118.3 → 93.4 MB`（无泄漏趋势）；2K 分辨率下 `1× 无庆典`、`镜头平移`、`20×`、`1× 有庆典` 均稳定中位 `5.6 ms` / P99 `5.7 ms` / `>50ms: 0`。
+  - `tests/e2e_walk_home.mjs` 通过：真实穿门、墙体阻挡、进出、移房旋转 25°、重载后室内 1 位真实住户与退出灯光归零。首次用未截断统计抓出重载进屋首段停顿：`median 5.6 ms`，但 `p99/max = 611.2 ms`、`slowFrames50ms = 6`（平均 `29.1 ms` / `34 FPS`）。
+  - `tests/e2e_game_modes.mjs` 通过：创造模式与生活经营双模式守恒误差 `$0.00`，零报错。
+  - `tests/e2e_family_memory.mjs` 通过：第 17 天 10 人，守恒误差 `$0.00`；`formerFamilies.fromDay` 已精确显示真实入住日 `2 / 6 / 2`（修复前为 `builtDay: 1`）。
+- 截图复核：`tests/screenshots/02_11_calendar_modal.png` 清晰呈现城市历与居民成长换算说明。
+
+**剩余限制与待办**
+- **待排查**：WebGPU 下 `renderer.info.render.calls` 疑似累加（`1575 → 8376`）且 `triangles` 为 `0`，需后续校准；重载进屋首段存在 `611.2 ms` 停顿尖峰，需针对室内网格/碰撞/光影预构建做优化评估。
+- **待优化脚本**：`tests/e2e_first_home_bench.mjs` 末尾 `loadSlot` 等待逻辑待收尾复跑。
+- **待真人验证**：尚缺连续 20～30 分钟真人手玩记录（从新游戏正常界面选自建住宅、不手铺路、布置窗边座位、保存蓝图、复建出租、回家并读档），因此 `02-11` 保留「待验证」标记；下一项可继续推进 `02-12`（拖拽 L 形住宅轮廓）。
+
 ## 2026-12-27　扩展第二阶段接手计划
 
 [路线图](ROADMAP.md)保留 02-01 至 02-10 交付记录，细化 02-11 至 02-18，增加 02-19 至 02-42 四批建议。未启动第三阶段，未改动游戏。下一项为 02-11，按[交付说明](DELIVERY.md)先留原版对照。可复用[回家流程](../tests/e2e_walk_home.mjs)，真人节奏与持续性能依旧待验证。

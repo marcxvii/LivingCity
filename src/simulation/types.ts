@@ -36,6 +36,8 @@ export interface PropertyState {
   leaseRentDaily?: number;
   tenantFamilyId?: number;
   tenantResidentId?: number;
+  /** Actual game day the current tenant household moved in (`02-11`). */
+  tenantSinceDay?: number;
   unpaidRentDays?: number;
   listedDay?: number;
   lastSoldDay?: number;
@@ -231,6 +233,8 @@ export interface Resident {
   childrenIds: number[];
   // Career & education
   homeBuildingId: number;
+  /** Actual game day this resident moved into their current home (`02-11`). */
+  homeMovedInDay?: number;
   workplaceId: number | null;
   jobLevel: 1 | 2 | 3;
   education: EducationLevel;

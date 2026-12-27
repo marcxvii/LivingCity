@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ECONOMY_CONFIG } from '../src/content/buildings';
+import { SEASON_DAYS, SEASONS_ORDER } from '../src/content/seasonsAndCivic';
 import { createDefaultCustomHouseDesign } from '../src/house/housePresets';
 import { createBlueprintFromDesign } from '../src/house/houseTransforms';
 import type { HouseDesign } from '../src/house/houseTypes';
 import { CitySimulation } from '../src/simulation/cityEngine';
-import { evaluateHouseForProfile, getRepresentativeArchetypes } from '../src/simulation/realEstate';
+import { classifyResidentHousehold, evaluateHouseForProfile, getRepresentativeArchetypes } from '../src/simulation/realEstate';
+import { getSeasonForDay } from '../src/simulation/seasonsAndCivic';
 
 function createTwoBedroomFamilyDesign(): HouseDesign {
   const base = createDefaultCustomHouseDesign();
@@ -225,5 +227,272 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     const migrated = CitySimulation.fromState(legacy);
     expect(migrated.getState().playerCash).toBe(ECONOMY_CONFIG.startingPlayerCash);
     expect(migrated.checkMoneyConservation().diff).toBeLessThan(0.05);
+  });
+
+  it('keeps independent adult children untouched during parent relocation and clears old lease (02-11)', () => {
+    const sim = CitySimulation.createNew('家庭迁居回归', 1101, 'creative');
+    sim.placeRoadLine(19, 31, 40, 31);
+    expect(sim.placeBuilding('park_small', 33, 29, 0, { autoRoad: true }).ok).toBe(true);
+    expect(sim.placeBuilding('civic_school', 35, 29, 0, { autoRoad: true }).ok).toBe(true);
+    expect(sim.placeBuilding('work_workshop', 22, 32, 0, { autoRoad: true }).ok).toBe(true);
+    sim.setGameMode('life_economy');
+
+    // Old parent rental home (2+ beds) + adult child's separate rental home + tiny 1-bed house + suitable 2BR house
+    const parentOldRes = sim.placeBuilding('house_townhouse', 20, 29, 0, { autoRoad: true });
+    expect(parentOldRes.ok).toBe(true);
+    const parentOldId = parentOldRes.placedIds![0]!;
+    const childHomeRes = sim.placeBuilding('house_detached', 24, 29, 0, { autoRoad: true });
+    expect(childHomeRes.ok).toBe(true);
+    const childHomeId = childHomeRes.placedIds![0]!;
+    const smallDesign = createDefaultCustomHouseDesign();
+    // Convert bed_double -> bed_single in place so it stays strictly clear of walls/furniture (1 bed total)
+    smallDesign.furniture = smallDesign.furniture.map((f) =>
+      f.defId === 'bed_double' ? { ...f, defId: 'bed_single' as const } : f,
+    );
+    const tinyHouseRes = sim.placeBuilding('house_custom', 27, 29, 0, {
+      autoRoad: true,
+      customDesign: smallDesign,
+    });
+    expect(tinyHouseRes.ok, tinyHouseRes.message).toBe(true);
+    const tinyHouseId = tinyHouseRes.placedIds![0]!;
+    const bigHouseRes = sim.placeBuilding('house_custom', 30, 29, 0, {
+      autoRoad: true,
+      customDesign: createTwoBedroomFamilyDesign(),
+    });
+    expect(bigHouseRes.ok, bigHouseRes.message).toBe(true);
+    const bigHouseId = bigHouseRes.placedIds![0]!;
+
+    // Seed an exact co-resident family (dad, mom, minor child) + independent adult child in another rental
+    sim.advanceHours(24);
+    const st = sim.getState();
+    st.day = 7;
+    const parentOld = st.buildings.find((b) => b.id === parentOldId)!;
+    const childHome = st.buildings.find((b) => b.id === childHomeId)!;
+    const tinyHouse = st.buildings.find((b) => b.id === tinyHouseId)!;
+    const bigHouse = st.buildings.find((b) => b.id === bigHouseId)!;
+
+    // Clear auto-spawned occupants in our 4 controlled homes to construct deterministic scenario
+    const clearHome = (b: typeof parentOld) => {
+      st.residents = st.residents.filter((r) => !b.residentIds.includes(r.id));
+      b.residentIds = [];
+    };
+    clearHome(parentOld);
+    clearHome(childHome);
+    clearHome(tinyHouse);
+    clearHome(bigHouse);
+
+    const dadId = st.nextResidentId++;
+    const momId = st.nextResidentId++;
+    const minorId = st.nextResidentId++;
+    const adultKidId = st.nextResidentId++;
+    const famId = st.nextFamilyId++;
+    const makeRes = (
+      id: number,
+      name: string,
+      age: number,
+      lifeStage: 'child' | 'youth' | 'adult',
+      homeId: number,
+      movedInDay: number,
+      wealth: number,
+      income: number,
+    ) => ({
+      id,
+      name,
+      gender: id % 2 === 0 ? ('female' as const) : ('male' as const),
+      age,
+      ageDaysAccum: 2,
+      lifeStage,
+      personality: 'diligent' as const,
+      outfitColor: 0x4f7fb8,
+      hairColor: 0x3b2f28,
+      familyId: famId,
+      spouseId: id === dadId ? momId : id === momId ? dadId : null,
+      parentIds: id === minorId || id === adultKidId ? [dadId, momId] : [],
+      childrenIds: id === dadId || id === momId ? [minorId, adultKidId] : [],
+      homeBuildingId: homeId,
+      homeMovedInDay: movedInDay,
+      workplaceId: null,
+      jobLevel: 1 as const,
+      education: 'basic' as const,
+      educationProgress: 0,
+      wealth,
+      income,
+      health: 90,
+      happiness: 75,
+      aspiration: '照顾家人并改善居住条件',
+      needs: { energy: 80, hunger: 80, social: 75, fun: 75 },
+      activity: 'home_rest' as const,
+      targetBuildingId: homeId,
+      x: 0,
+      z: 0,
+      path: [],
+      pathIndex: 0,
+      moveSpeed: 48,
+      activityTimerHours: 1,
+      unhappyHours: 0,
+      workHoursToday: 0,
+      lastWagePaid: 0,
+      relationships: {},
+      relationshipTypes: {},
+      events: [],
+    });
+
+    const dad = makeRes(dadId, '林建国', 46, 'adult', parentOldId, 3, 280, 42);
+    const mom = makeRes(momId, '陈芳', 44, 'adult', parentOldId, 3, 260, 38);
+    const minor = makeRes(minorId, '林小安', 10, 'child', parentOldId, 3, 0, 0);
+    const adultKid = makeRes(adultKidId, '林远航', 23, 'youth', childHomeId, 5, 190, 28);
+    st.residents.push(dad, mom, minor, adultKid);
+    parentOld.residentIds = [dadId, momId, minorId];
+    childHome.residentIds = [adultKidId];
+
+    // Configure real rental leases on old parent home (moved in day 3) and adult child's home (moved in day 5)
+    parentOld.property = {
+      ownerKind: 'city',
+      mode: 'rent',
+      askingRentDaily: 30,
+      askingSalePrice: 300,
+      totalRentCollected: 60,
+      leaseRentDaily: 30,
+      tenantResidentId: dadId,
+      tenantFamilyId: famId,
+      tenantSinceDay: 3,
+      unpaidRentDays: 0,
+    };
+    childHome.property = {
+      ownerKind: 'city',
+      mode: 'rent',
+      askingRentDaily: 5,
+      askingSalePrice: 180,
+      totalRentCollected: 10,
+      leaseRentDaily: 5,
+      tenantResidentId: adultKidId,
+      tenantFamilyId: famId,
+      tenantSinceDay: 5,
+      unpaidRentDays: 0,
+    };
+
+    // Pause immigration only during the deterministic household-relocation check
+    st.arrivalCooldownHours = 9999;
+    const reSim = CitySimulation.fromState(st);
+    const adultWealthBefore = reSim.getResidentById(adultKidId)!.wealth;
+    const totalPopBefore = reSim.getState().residents.length;
+
+    // 1. Household classification must distinguish kinship (4 kin) from co-residence (3 co-residents)
+    const dadProfile = classifyResidentHousehold(
+      reSim.getResidentById(dadId)!,
+      reSim.getState().residents,
+      reSim.getState().buildings,
+    );
+    expect(dadProfile.householdSize).toBe(3);
+    expect(dadProfile.requiredBeds).toBe(3);
+
+    // 2. Over-small rental (1 bed, $12/day) must NOT accept the 3-person household; adult child's $5 lease is better so everyone stays put
+    expect(reSim.acquirePropertyForPlayer(tinyHouseId).ok).toBe(true);
+    expect(reSim.setPropertyMode(tinyHouseId, 'rent', { askingRentDaily: 12 }).ok).toBe(true);
+    reSim.advanceHours(6);
+    expect(reSim.getBuildingById(tinyHouseId)!.residentIds).toEqual([]);
+    expect(reSim.getBuildingById(parentOldId)!.residentIds.sort()).toEqual([dadId, momId, minorId].sort());
+    expect(reSim.getBuildingById(parentOldId)!.property!.tenantResidentId).toBe(dadId);
+    expect(reSim.getBuildingById(childHomeId)!.residentIds).toEqual([adultKidId]);
+    expect(reSim.getState().residents.length).toBe(totalPopBefore);
+
+    // 3. Suitable 2BR rental ($16/day: affordable for dual-income parents ~$40/day budget,
+    // strictly above single adult child ~$14/day budget) attracts ONLY the 3 co-resident members!
+    expect(reSim.acquirePropertyForPlayer(bigHouseId).ok).toBe(true);
+    expect(reSim.setPropertyMode(bigHouseId, 'rent', { askingRentDaily: 16 }).ok).toBe(true);
+    const moveDay = reSim.getState().day;
+    reSim.advanceHours(8);
+
+    const oldAfter = reSim.getBuildingById(parentOldId)!;
+    const newAfter = reSim.getBuildingById(bigHouseId)!;
+    const childHomeAfter = reSim.getBuildingById(childHomeId)!;
+    const adultAfter = reSim.getResidentById(adultKidId)!;
+
+    // Bidirectional residency strictly matches
+    expect(newAfter.residentIds.sort(), newAfter.property?.lastDecisionNote ?? 'no note').toEqual([dadId, momId, minorId].sort());
+    for (const id of [dadId, momId, minorId]) {
+      expect(reSim.getResidentById(id)!.homeBuildingId).toBe(bigHouseId);
+      expect(reSim.getResidentById(id)!.homeMovedInDay).toBeGreaterThanOrEqual(moveDay);
+    }
+    expect(newAfter.property!.tenantResidentId).toBe(dadId);
+    expect(newAfter.property!.tenantSinceDay).toBeGreaterThanOrEqual(moveDay);
+
+    // Old parent lease is cleanly vacated and records actual move-in day (3), NOT building builtDay (1)!
+    expect(oldAfter.residentIds).toEqual([]);
+    expect(oldAfter.property!.tenantResidentId).toBeUndefined();
+    expect(oldAfter.property!.leaseRentDaily).toBeUndefined();
+    expect(oldAfter.property!.tenantSinceDay).toBeUndefined();
+    expect(oldAfter.formerFamilies?.some((f) => f.familyId === famId && f.fromDay === 3)).toBe(true);
+
+    // Independent adult child is NOT dragged back, keeps own lease & own funds untouched (modulo normal tick)
+    expect(childHomeAfter.residentIds).toEqual([adultKidId]);
+    expect(adultAfter.homeBuildingId).toBe(childHomeId);
+    expect(adultAfter.homeMovedInDay).toBe(5);
+    expect(childHomeAfter.property!.tenantResidentId).toBe(adultKidId);
+    expect(childHomeAfter.property!.tenantSinceDay).toBe(5);
+    expect(adultAfter.wealth).toBeLessThanOrEqual(adultWealthBefore + 50);
+    expect(reSim.getState().residents.length).toBe(totalPopBefore);
+  });
+
+  it('tracks city calendar (24 days/year) and resident aging (10 days/year) consistently across save/load at days 10, 24, 25 (02-11)', () => {
+    const cityYearDays = SEASON_DAYS * SEASONS_ORDER.length;
+    expect(cityYearDays).toBe(24);
+    expect(ECONOMY_CONFIG.daysPerResidentYear).toBe(10);
+
+    const sim = CitySimulation.createNew('日历与成长回归', 1102);
+    sim.placeRoadLine(19, 31, 30, 31);
+    sim.placeBuilding('house_detached', 20, 29, 0, { autoRoad: true });
+    sim.placeBuilding('work_workshop', 23, 32, 0, { autoRoad: true });
+    sim.placeBuilding('shop_convenience', 23, 29, 0, { autoRoad: true });
+    sim.placeBuilding('park_small', 26, 29, 0, { autoRoad: true });
+    sim.advanceHours(24 * 2);
+
+    const st = sim.getState();
+    const res = st.residents[0]!;
+    res.age = 28; // ensure resident isn't near mortality age during the 25-day calendar regression
+    res.health = 95;
+    res.wealth = 500;
+    const initialAge = res.age;
+    res.ageDaysAccum = 0;
+    res.happiness = 85;
+    res.unhappyHours = 0;
+    const resetDay = st.day;
+    const savedFamId = res.familyId;
+
+    // Advance to day 10 -> still city Year 1; exact elapsed days since resetDay
+    sim.advanceHours(24 * (10 - resetDay));
+    const snap10 = structuredClone(sim.getState());
+    const reloaded10 = CitySimulation.fromState(snap10);
+    expect(reloaded10.getState().day).toBe(10);
+    expect(getSeasonForDay(10).year).toBe(1);
+    const elapsed10 = 10 - resetDay;
+    expect(reloaded10.getResidentById(res.id)!.age).toBe(initialAge + Math.floor(elapsed10 / ECONOMY_CONFIG.daysPerResidentYear));
+    expect(reloaded10.getResidentById(res.id)!.ageDaysAccum).toBe(elapsed10 % ECONOMY_CONFIG.daysPerResidentYear);
+    expect(reloaded10.getResidentById(res.id)!.familyId).toBe(savedFamId);
+
+    // Advance through day 24 (last day of Year 1) and save/load
+    reloaded10.advanceHours(24 * 14);
+    const reloaded24 = CitySimulation.fromState(structuredClone(reloaded10.getState()));
+    expect(reloaded24.getState().day).toBe(24);
+    expect(getSeasonForDay(24).year).toBe(1);
+    expect(getSeasonForDay(24).season).toBe('winter');
+    const elapsed24 = 24 - resetDay;
+    const ageAt24 = reloaded24.getResidentById(res.id)!.age;
+    const accumAt24 = reloaded24.getResidentById(res.id)!.ageDaysAccum;
+    expect(ageAt24).toBe(initialAge + Math.floor(elapsed24 / ECONOMY_CONFIG.daysPerResidentYear));
+    expect(accumAt24).toBe(elapsed24 % ECONOMY_CONFIG.daysPerResidentYear);
+
+    // Advance 1 day into day 25 -> Year 2 Spring, age progress increments cleanly by 1 (no jump/reset!)
+    reloaded24.getResidentById(res.id)!.health = 95;
+    reloaded24.getResidentById(res.id)!.happiness = 85;
+    reloaded24.getResidentById(res.id)!.unhappyHours = 0;
+    reloaded24.advanceHours(24);
+    const reloaded25 = CitySimulation.fromState(structuredClone(reloaded24.getState()));
+    expect(reloaded25.getState().day).toBe(25);
+    expect(getSeasonForDay(25).year).toBe(2);
+    expect(getSeasonForDay(25).season).toBe('spring');
+    expect(reloaded25.getResidentById(res.id)!.age).toBe(ageAt24);
+    expect(reloaded25.getResidentById(res.id)!.ageDaysAccum).toBe(accumAt24 + 1);
+    expect(reloaded25.getResidentById(res.id)!.familyId).toBe(savedFamId);
   });
 });

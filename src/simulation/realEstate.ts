@@ -266,8 +266,15 @@ export function classifyResidentHousehold(
   allResidents: readonly Resident[],
   buildings: readonly BuildingInstance[],
 ): HouseholdProfile {
-  const spouse = r.spouseId !== null ? allResidents.find((x) => x.id === r.spouseId) : undefined;
-  const kids = r.childrenIds.filter((cid) => allResidents.some((x) => x.id === cid));
+  // Distinguish kinship from actual co-residence: adult children or spouses living elsewhere
+  // are NOT counted in the moving household's size or bed requirements (`02-11`).
+  const spouse =
+    r.spouseId !== null
+      ? allResidents.find((x) => x.id === r.spouseId && x.homeBuildingId === r.homeBuildingId)
+      : undefined;
+  const kids = r.childrenIds.filter((cid) =>
+    allResidents.some((x) => x.id === cid && x.homeBuildingId === r.homeBuildingId),
+  );
   const members = [r, ...(spouse ? [spouse] : [])];
   const combinedIncome = members.reduce(
     (s, m) => s + (m.income > 0 ? m.income * (1 - ECONOMY_CONFIG.incomeTaxRate) : 14),

@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { ECONOMY_CONFIG } from '../content/buildings';
+import { SEASON_DAYS, SEASONS_ORDER } from '../content/seasonsAndCivic';
 import {
   ArrowLeftRight,
   BookHeart,
@@ -352,7 +354,7 @@ export function MemoryAlbumModal() {
             <div>
               <h2 className="text-[20px] font-bold leading-tight text-[var(--lc-ink)]">家庭选择与城市记忆</h2>
               <p className="text-[13px] text-[var(--lc-ink-muted)]">
-                回访几代人的家谱、同图双宅留下的不同家具痕迹与老城编年史
+                回访几代人的家谱、同图双宅留下的不同家具痕迹与老城编年史（城市历 {SEASON_DAYS * SEASONS_ORDER.length} 天/年 · 居民 {ECONOMY_CONFIG.daysPerResidentYear} 天/岁）
               </p>
             </div>
           </div>

@@ -166,7 +166,8 @@ class GameController {
 
     (window as unknown as { __livingCity?: unknown }).__livingCity = {
       getHud: () => useGameStore.getState().hud,
-      getPerf: () => useGameStore.getState().perf,
+      getPerf: () => this.renderer?.getPerfSnapshot() ?? useGameStore.getState().perf,
+      resetPerfWindow: () => this.renderer?.resetPerfWindow(),
       getGeometry: () => this.renderer?.getGeometrySnapshot(),
       getViewMode: () => this.renderer?.getViewMode(),
       getCameraPose: () => this.renderer?.getCameraPose(),

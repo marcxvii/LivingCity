@@ -9,12 +9,13 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { BUILDING_DEFS } from '../content/buildings';
+import { BUILDING_DEFS, ECONOMY_CONFIG } from '../content/buildings';
 import {
   CITY_SPECIALTIES,
   FESTIVAL_DEFS,
   MAJOR_PROJECT_DEFS,
   MAX_ACTIVE_SPECIALTIES,
+  SEASON_DAYS,
   SEASON_DEFS,
   SEASONS_ORDER,
   type FestivalKind,
@@ -82,7 +83,10 @@ export function SeasonFestivalModal() {
                 )}
               </h2>
               <div className="text-[13px] text-[var(--lc-ink-muted)] tabular-nums">
-                本季第 {seasonInfo.dayOfSeason}/{seasonInfo.daysPerSeason} 天 · 游客系数 ×{seasonInfo.tourismMultiplier.toFixed(2)} · {currentSeasonDef.tagline}
+                本季第 {seasonInfo.dayOfSeason}/{seasonInfo.daysPerSeason} 天 · 城市历 {SEASON_DAYS * SEASONS_ORDER.length} 天/年 · 居民 {ECONOMY_CONFIG.daysPerResidentYear} 天/岁（加速成长）
+              </div>
+              <div className="text-[12px] text-[var(--lc-ink-muted)] tabular-nums">
+                游客系数 ×{seasonInfo.tourismMultiplier.toFixed(2)} · {currentSeasonDef.tagline}
               </div>
             </div>
           </div>

@@ -1779,8 +1779,7 @@ export class CitySimulation {
       if (!r) continue;
       const alt = this.findFreeHome(b.id);
       if (alt) {
-        r.homeBuildingId = alt.id;
-        alt.residentIds.push(r.id);
+        this.relocateResidentSingle(r, alt, '原住所拆除迁出');
         this.pushResidentEvent(r, `原住所拆除，迁入「${BUILDING_DEFS[alt.defId].name}」`, 'move');
       } else {
         this.removeResident(r.id, `住所「${def.name}」拆除且无替代房源，离开城市`, false);
@@ -2116,6 +2115,7 @@ export class CitySimulation {
       parentIds: birthParents ? [birthParents[0].id, birthParents[1].id] : [],
       childrenIds: [],
       homeBuildingId: home.id,
+      homeMovedInDay: this.state.day,
       workplaceId: null,
       jobLevel: 1,
       education: edu,
@@ -2201,8 +2201,16 @@ export class CitySimulation {
         actorName: r.name,
       });
       if (!famLeft) {
-        recordFormerFamily(home, r.familyId, `${r.name.slice(0, 1)}家`, home.builtDay, this.state.day, reason);
+        recordFormerFamily(
+          home,
+          r.familyId,
+          `${r.name.slice(0, 1)}家`,
+          this.getResidentMovedInDay(r, home),
+          this.state.day,
+          reason,
+        );
       }
+      this.releaseVacatedLeaseIfNeeded(home, r.id);
     }
     if (r.workplaceId !== null) {
       const work = this.getBuildingById(r.workplaceId);
@@ -2437,6 +2445,7 @@ export class CitySimulation {
       const rp = this.ensurePropertyState(rentHome.building);
       rp.tenantResidentId = newbie.id;
       rp.tenantFamilyId = newbie.familyId;
+      rp.tenantSinceDay = this.state.day;
       rp.leaseRentDaily = rp.askingRentDaily;
       rp.unpaidRentDays = 0;
       rp.lastDecisionNote = `新住户「${newbie.name}」认可租金 $${rp.askingRentDaily}/日（可承受 $${Math.round(rentHome.budget)}/日），已签约入住`;
@@ -2980,9 +2989,7 @@ export class CitySimulation {
       const hA = this.getBuildingById(r.homeBuildingId);
       const hB = this.getBuildingById(friend.homeBuildingId);
       if (hA && hB && hA.id !== hB.id && hA.residentIds.length < getEffectiveHousingCap(hA)) {
-        hB.residentIds = hB.residentIds.filter((id) => id !== friend.id);
-        hA.residentIds.push(friend.id);
-        friend.homeBuildingId = hA.id;
+        this.relocateResidentSingle(friend, hA, '成家迁出');
       }
       this.pushResidentEvent(r, `与「${friend.name}」喜结连理，组建家庭`, 'family');
       this.pushResidentEvent(friend, `与「${r.name}」喜结连理，组建家庭`, 'family');
@@ -3020,9 +3027,7 @@ export class CitySimulation {
     });
     if (!better) return;
 
-    curHome.residentIds = curHome.residentIds.filter((id) => id !== r.id);
-    better.residentIds.push(r.id);
-    r.homeBuildingId = better.id;
+    this.relocateResidentSingle(r, better, '改善住房迁出');
     this.pushResidentEvent(r, `生活改善，搬入「${BUILDING_DEFS[better.defId].name}」`, 'move');
     this.pushCityEvent(`居民「${r.name}」经济改善，迁入「${BUILDING_DEFS[better.defId].name}」`, 'good');
   }
@@ -3177,9 +3182,7 @@ export class CitySimulation {
       const altHome = this.findFreeHome(curHome.id, true);
       if (!altHome) continue;
       if (nextRandom(this.state.rng) < 0.32) {
-        curHome.residentIds = curHome.residentIds.filter((id) => id !== r.id);
-        altHome.residentIds.push(r.id);
-        r.homeBuildingId = altHome.id;
+        this.relocateResidentSingle(r, altHome, '子女独立迁出');
         appendBuildingHistory(this.state, curHome, {
           kind: 'move_out',
           summary: `子女「${r.name}」长大成人，搬往「${BUILDING_DEFS[altHome.defId].name} #${altHome.id}」独立生活`,
@@ -3938,8 +3941,13 @@ export class CitySimulation {
         ? `已在住，当前租金挂牌 $${prop.askingRentDaily}/日`
         : `挂牌待租中（$${prop.askingRentDaily}/日），空置期间无租金收入`;
       if (b.residentIds.length > 0 && prop.leaseRentDaily === undefined) {
+        const firstResident = this.getResidentById(b.residentIds[0]!);
         prop.leaseRentDaily = prop.askingRentDaily;
         prop.tenantResidentId = b.residentIds[0];
+        prop.tenantFamilyId = firstResident?.familyId;
+        prop.tenantSinceDay =
+          prop.tenantSinceDay ??
+          (firstResident ? this.getResidentMovedInDay(firstResident, b) : this.state.day);
       }
       this.geometryVersion++;
       return { ok: true, code: 'mode_rent', message: `已挂牌出租（$${prop.askingRentDaily}/日，空置无收益）` };
@@ -4011,6 +4019,134 @@ export class CitySimulation {
     return null;
   }
 
+  private getResidentMovedInDay(r: Resident, home: BuildingInstance): number {
+    return r.homeMovedInDay ?? home.property?.tenantSinceDay ?? home.builtDay;
+  }
+
+  private releaseVacatedLeaseIfNeeded(oldHome: BuildingInstance, departingId?: number): void {
+    const prop = oldHome.property;
+    if (!prop || prop.mode !== 'rent') return;
+    const tenantStillInside =
+      prop.tenantResidentId !== undefined &&
+      oldHome.residentIds.includes(prop.tenantResidentId);
+    const familyStillInside =
+      prop.tenantFamilyId !== undefined &&
+      oldHome.residentIds.some((id) => this.getResidentById(id)?.familyId === prop.tenantFamilyId);
+
+    if (oldHome.residentIds.length === 0 || (!tenantStillInside && !familyStillInside)) {
+      const wasTenant = departingId !== undefined && prop.tenantResidentId === departingId;
+      delete prop.tenantResidentId;
+      delete prop.tenantFamilyId;
+      delete prop.leaseRentDaily;
+      delete prop.tenantSinceDay;
+      prop.unpaidRentDays = 0;
+      prop.lastDecisionNote = wasTenant
+        ? '原租户已退租迁出，房源恢复空置待租'
+        : '房源当前空置待租，空置期间无租金收入';
+    } else if (!tenantStillInside) {
+      // Another member of the same co-resident household stayed behind; transfer lease anchor to them
+      const remaining = oldHome.residentIds
+        .map((id) => this.getResidentById(id))
+        .find((x): x is Resident => x !== null && x.familyId === prop.tenantFamilyId);
+      prop.tenantResidentId = remaining?.id ?? oldHome.residentIds[0];
+    }
+  }
+
+  /** Returns only residents who ACTUALLY live with `head` (never pulls out already-independent adult children). */
+  private getCoResidentHousehold(head: Resident): Resident[] {
+    const homeId = head.homeBuildingId;
+    const members: Resident[] = [head];
+    const seen = new Set<number>([head.id]);
+    if (head.spouseId !== null) {
+      const sp = this.getResidentById(head.spouseId);
+      if (sp && sp.homeBuildingId === homeId && !seen.has(sp.id)) {
+        seen.add(sp.id);
+        members.push(sp);
+      }
+    }
+    for (const cid of head.childrenIds) {
+      const ch = this.getResidentById(cid);
+      if (ch && ch.homeBuildingId === homeId && !seen.has(ch.id)) {
+        seen.add(ch.id);
+        members.push(ch);
+      }
+    }
+    return members;
+  }
+
+  private relocateResidentSingle(m: Resident, targetHome: BuildingInstance, reason: string): boolean {
+    return this.relocateHousehold([m], targetHome, reason, 'move_in');
+  }
+
+  /** Atomically relocates co-resident members; returns false with zero state mutation if capacity is insufficient. */
+  private relocateHousehold(
+    members: readonly Resident[],
+    targetHome: BuildingInstance,
+    reason: string,
+    historyKind: 'move_in' | 'sale' = 'move_in',
+  ): boolean {
+    if (members.length === 0) return false;
+    const uniqueMembers: Resident[] = [];
+    const seen = new Set<number>();
+    for (const m of members) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        uniqueMembers.push(m);
+      }
+    }
+
+    const cap = getEffectiveHousingCap(targetHome);
+    const neededSlots = uniqueMembers.filter((m) => !targetHome.residentIds.includes(m.id)).length;
+    if (targetHome.residentIds.length + neededSlots > cap) {
+      return false;
+    }
+
+    const affectedOldHomes = new Map<number, BuildingInstance>();
+    const recordedFormerKeys = new Set<string>();
+
+    for (const m of uniqueMembers) {
+      const oldH = this.getBuildingById(m.homeBuildingId);
+      if (oldH && oldH.id !== targetHome.id) {
+        const movedInDay = this.getResidentMovedInDay(m, oldH);
+        oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
+        affectedOldHomes.set(oldH.id, oldH);
+        const famKey = `${oldH.id}:${m.familyId}`;
+        const stillThere = oldH.residentIds.some((id) => this.getResidentById(id)?.familyId === m.familyId);
+        if (!stillThere && !recordedFormerKeys.has(famKey)) {
+          recordedFormerKeys.add(famKey);
+          recordFormerFamily(oldH, m.familyId, `${m.name.slice(0, 1)}家`, movedInDay, this.state.day, reason);
+        }
+        appendBuildingHistory(this.state, oldH, {
+          kind: 'move_out',
+          summary: `「${m.name}」因${reason}，搬往「${BUILDING_DEFS[targetHome.defId].name} #${targetHome.id}」`,
+          actorName: m.name,
+        });
+      }
+      if (!targetHome.residentIds.includes(m.id)) {
+        targetHome.residentIds.push(m.id);
+      }
+      m.homeBuildingId = targetHome.id;
+      m.homeMovedInDay = this.state.day;
+    }
+
+    for (const oldH of affectedOldHomes.values()) {
+      this.releaseVacatedLeaseIfNeeded(oldH, uniqueMembers[0]?.id);
+    }
+
+    if (historyKind === 'move_in') {
+      const lead = uniqueMembers[0]!;
+      appendBuildingHistory(this.state, targetHome, {
+        kind: 'move_in',
+        summary:
+          uniqueMembers.length > 1
+            ? `「${lead.name}」等 ${uniqueMembers.length} 名同住家人迁入此宅`
+            : `「${lead.name}」迁入此宅`,
+        actorName: lead.name,
+      });
+    }
+    return true;
+  }
+
   private tickPropertyMarket(): void {
     const ctx = this.getValuationContext();
     const saleHomes = this.state.buildings.filter(
@@ -4062,8 +4198,18 @@ export class CitySimulation {
         const price = prop.askingSalePrice;
         const buyer = bestBuyer.r;
         const spouse = bestBuyer.spouse;
+        const household = this.getCoResidentHousehold(buyer);
+        const cap = getEffectiveHousingCap(house);
+        const neededSlots = household.filter((m) => !house.residentIds.includes(m.id)).length;
+        if (house.residentIds.length + neededSlots > cap) {
+          prop.lastDecisionNote = `${buyer.name} 放弃：床位不足（实际同住 ${household.length} 人，当前容量 ${cap}）`;
+          continue;
+        }
         const totalAvailable = buyer.wealth + (spouse?.wealth ?? 0);
         if (totalAvailable < price) continue;
+
+        // Move household atomically FIRST (guaranteed to fit after capacity check above)
+        if (!this.relocateHousehold(household, house, '购置新宅迁出', 'sale')) continue;
 
         // Exact cash transfer from buyer (+ spouse if joint) to seller, with 5% transfer tax to city treasury
         const tax = round2(price * ECONOMY_CONFIG.propertyTransferTaxRate);
@@ -4085,38 +4231,16 @@ export class CitySimulation {
         }
         this.state.totals.transferTax = round2((this.state.totals.transferTax ?? 0) + tax);
 
-        // Move household into purchased home
-        const moveMember = (m: Resident) => {
-          const oldH = this.getBuildingById(m.homeBuildingId);
-          if (oldH && oldH.id !== house.id) {
-            oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
-            const stillThere = oldH.residentIds.some((id) => this.getResidentById(id)?.familyId === m.familyId);
-            if (!stillThere) {
-              recordFormerFamily(oldH, m.familyId, `${m.name.slice(0, 1)}家`, oldH.builtDay, this.state.day, '购置新宅迁出');
-            }
-            appendBuildingHistory(this.state, oldH, {
-              kind: 'move_out',
-              summary: `「${m.name}」迁往新购入的「${BUILDING_DEFS[house.defId].name} #${house.id}」`,
-              actorName: m.name,
-            });
-          }
-          if (!house.residentIds.includes(m.id) && house.residentIds.length < getEffectiveHousingCap(house)) {
-            house.residentIds.push(m.id);
-          }
-          m.homeBuildingId = house.id;
-        };
-        moveMember(buyer);
-        if (spouse) moveMember(spouse);
-        for (const cid of buyer.childrenIds) {
-          const ch = this.getResidentById(cid);
-          if (ch) moveMember(ch);
-        }
-
         prop.ownerKind = 'resident';
         prop.ownerResidentId = buyer.id;
         prop.lastSalePrice = price;
         prop.lastSoldDay = this.state.day;
         prop.mode = 'public'; // now owner-occupied private home
+        delete prop.tenantResidentId;
+        delete prop.tenantFamilyId;
+        delete prop.leaseRentDaily;
+        delete prop.tenantSinceDay;
+        prop.unpaidRentDays = 0;
         prop.lastDecisionNote = `${buyer.name} 以 $${price} 购入（估值 $${val.estimatedValue}，${bestBuyer.reasons[0] ?? '条件契合'}）`;
 
         this.pushPropertyTx({
@@ -4183,23 +4307,14 @@ export class CitySimulation {
 
       if (bestTenant) {
         const tenant = bestTenant.r;
-        const spouse = bestTenant.spouse;
-        const moveMember = (m: Resident) => {
-          const oldH = this.getBuildingById(m.homeBuildingId);
-          if (oldH) oldH.residentIds = oldH.residentIds.filter((id) => id !== m.id);
-          if (!house.residentIds.includes(m.id) && house.residentIds.length < getEffectiveHousingCap(house)) {
-            house.residentIds.push(m.id);
-          }
-          m.homeBuildingId = house.id;
-        };
-        moveMember(tenant);
-        if (spouse) moveMember(spouse);
-        for (const cid of tenant.childrenIds) {
-          const ch = this.getResidentById(cid);
-          if (ch) moveMember(ch);
+        const household = this.getCoResidentHousehold(tenant);
+        if (!this.relocateHousehold(household, house, '换租迁出', 'move_in')) {
+          prop.lastDecisionNote = `${tenant.name} 放弃：床位不足以容纳全部同住成员（需 ${household.length} 床）`;
+          continue;
         }
         prop.tenantResidentId = tenant.id;
         prop.tenantFamilyId = tenant.familyId;
+        prop.tenantSinceDay = this.state.day;
         prop.leaseRentDaily = prop.askingRentDaily;
         prop.unpaidRentDays = 0;
         prop.lastDecisionNote = `${tenant.name} 已签约入住（$${prop.askingRentDaily}/日，${bestTenant.reasons[0] ?? '匹配度更高'}）`;
@@ -4217,8 +4332,10 @@ export class CitySimulation {
       if (!prop || prop.mode !== 'rent') continue;
       // Vacant rental properties strictly earn $0!
       if (b.residentIds.length === 0) {
-        prop.tenantResidentId = undefined;
-        prop.leaseRentDaily = undefined;
+        delete prop.tenantResidentId;
+        delete prop.tenantFamilyId;
+        delete prop.leaseRentDaily;
+        delete prop.tenantSinceDay;
         continue;
       }
       const rent = prop.leaseRentDaily ?? prop.askingRentDaily;
@@ -4266,11 +4383,7 @@ export class CitySimulation {
         if (prop.unpaidRentDays >= 2) {
           const alt = this.findFreeHome(b.id, true);
           if (alt) {
-            b.residentIds = b.residentIds.filter((id) => id !== payer.id);
-            alt.residentIds.push(payer.id);
-            payer.homeBuildingId = alt.id;
-            prop.tenantResidentId = b.residentIds[0];
-            prop.unpaidRentDays = 0;
+            this.relocateResidentSingle(payer, alt, '欠租迁出');
             this.pushResidentEvent(payer, `因无法负担租金搬出「${BUILDING_DEFS[b.defId].name}」`, 'warn');
           }
         }
