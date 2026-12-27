@@ -31,6 +31,9 @@ export type BuildingDefId =
   | 'civic_library'
   | 'civic_hospital'
   | 'civic_sports'
+  | 'project_university'
+  | 'project_museum'
+  | 'project_concert_hall'
   | 'landmark_cathedral'
   | 'decor_tree'
   | 'plaza_paver'
@@ -274,6 +277,30 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
     category: 'civic', width: 3, depth: 2, cost: 1580, dailyUpkeep: 14, requiresRoad: true, unlockMilestone: 4,
     funRestore: 48, happinessRadiusCells: 14, happinessBonus: 20, socialBonus: 36, healthBonus: 26,
     modelKey: 'civic_sports', swatchColor: '#c96b4b', accentColor: '#7eb063',
+  },
+  project_university: {
+    ...baseDef,
+    id: 'project_university', name: '晴岚大学堂', shortDesc: '大型项目：钟楼学苑与庭院喷泉，显著加速学历进修、提升周边房价并带来学者访客',
+    category: 'civic', width: 3, depth: 2, cost: 1650, dailyUpkeep: 18, requiresRoad: true, unlockMilestone: 2,
+    jobCapacity: 8, wagePerDay: 38, seedBusinessFund: 580, exportRevenuePerWorkerHour: 5.4,
+    funRestore: 24, happinessRadiusCells: 16, happinessBonus: 18, socialBonus: 28, educationBonus: 46, touristRevenuePerDay: 28,
+    modelKey: 'project_university', swatchColor: '#e9dcc5', accentColor: '#b85b3f',
+  },
+  project_museum: {
+    ...baseDef,
+    id: 'project_museum', name: '湖畔美术馆', shortDesc: '大型项目：古典列柱与采光穹顶展厅，大幅提升艺术氛围、秋展客流与旅游收入',
+    category: 'civic', width: 3, depth: 2, cost: 1480, dailyUpkeep: 16, requiresRoad: true, unlockMilestone: 2,
+    jobCapacity: 5, wagePerDay: 34, seedBusinessFund: 480, exportRevenuePerWorkerHour: 4.8,
+    funRestore: 42, happinessRadiusCells: 15, happinessBonus: 22, socialBonus: 24, educationBonus: 24, touristRevenuePerDay: 48,
+    modelKey: 'project_museum', swatchColor: '#f1ebe0', accentColor: '#4c8e82',
+  },
+  project_concert_hall: {
+    ...baseDef,
+    id: 'project_concert_hall', name: '星河音乐厅', shortDesc: '大型项目：铜绿肋拱穹顶与金光门厅，成为夏日音乐会与全城社交地标',
+    category: 'civic', width: 3, depth: 2, cost: 1780, dailyUpkeep: 20, requiresRoad: true, unlockMilestone: 3,
+    jobCapacity: 6, wagePerDay: 36, seedBusinessFund: 540, exportRevenuePerWorkerHour: 5.0,
+    funRestore: 56, happinessRadiusCells: 18, happinessBonus: 28, socialBonus: 40, touristRevenuePerDay: 56,
+    modelKey: 'project_concert_hall', swatchColor: '#ede4d2', accentColor: '#459084',
   },
   landmark_cathedral: {
     ...baseDef,

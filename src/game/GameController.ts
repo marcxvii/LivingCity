@@ -1,5 +1,6 @@
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import type { PolicyId } from '../content/policies';
+import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
 import { GameAudio } from '../audio/GameAudio';
 import {
   deleteBlueprint,
@@ -218,6 +219,13 @@ class GameController {
       setBuildingPreserved: (buildingId: number, preserved: boolean) => this.setBuildingPreserved(buildingId, preserved),
       openMemoryAlbum: (tab?: 'families' | 'twins' | 'chronicle', familyId?: number | null) =>
         useGameStore.getState().setShowMemoryAlbum(true, tab, familyId),
+      toggleSpecialty: (specialtyId: CitySpecialtyId, enabled: boolean) =>
+        this.toggleSpecialty(specialtyId, enabled),
+      launchFestival: (kind?: FestivalKind) => this.launchFestival(kind),
+      setSeasonLock: (season: SeasonId | null) => this.setSeasonLock(season),
+      openSeasonModal: (tab?: 'seasons' | 'specialties' | 'projects') =>
+        useGameStore.getState().setShowSeasonModal(true, tab),
+      enterFestivalFirstPerson: () => this.enterFestivalFirstPerson(),
       getSeatedCustomerCount: () => this.renderer?.getSeatedCustomerCount() ?? 0,
       saveBlueprintFromBuilding: (buildingId: number, name: string) => this.saveBlueprintFromBuilding(buildingId, name),
       duplicateBlueprint: (id: string, newName?: string) => this.duplicateBlueprint(id, newName),
@@ -397,6 +405,11 @@ class GameController {
       this.audio.playClick();
       return;
     }
+    if (e.code === 'KeyV') {
+      store.setShowSeasonModal(!store.showSeasonModal);
+      this.audio.playClick();
+      return;
+    }
     if (e.code === 'KeyL') {
       store.setActiveCategory('road');
       store.setTool(store.tool.kind === 'lock_road' ? { kind: 'select' } : { kind: 'lock_road' });
@@ -441,7 +454,7 @@ class GameController {
         this.renderer?.applyWorldGeometry(msg.geometry);
         break;
       case 'RENDER_SYNC':
-        this.renderer?.syncResidents(msg.residents, msg.hour, msg.reset);
+        this.renderer?.syncResidents(msg.residents, msg.hour, msg.reset, msg.visualSeason);
         break;
       case 'HUD_SNAPSHOT': {
         const unlockedLen = msg.hud.milestone.unlockedIds.length;
@@ -457,6 +470,8 @@ class GameController {
           msg.hud.population,
           msg.hud.gameMode,
         );
+        this.renderer?.setVisualSeason(msg.hud.seasonInfo.visualSeason);
+        this.renderer?.setActiveFestival(msg.hud.activeFestival);
         store.setHud(msg.hud);
         break;
       }
@@ -807,6 +822,31 @@ class GameController {
     const reqId = this.reqSeq++;
     this.pendingCommands.set(reqId, { kind: 'property' });
     this.post({ type: 'SET_BUILDING_PRESERVED', requestId: reqId, buildingId, preserved });
+  }
+
+  toggleSpecialty(specialtyId: CitySpecialtyId, enabled: boolean): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'policy' });
+    this.post({ type: 'TOGGLE_SPECIALTY', requestId: reqId, specialtyId, enabled });
+  }
+
+  launchFestival(kind?: FestivalKind): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'place' });
+    this.post({ type: 'LAUNCH_FESTIVAL', requestId: reqId, kind });
+  }
+
+  setSeasonLock(season: SeasonId | null): void {
+    const reqId = this.reqSeq++;
+    this.pendingCommands.set(reqId, { kind: 'policy' });
+    this.post({ type: 'SET_SEASON_LOCK', requestId: reqId, season });
+  }
+
+  async enterFestivalFirstPerson(): Promise<void> {
+    const fest = useGameStore.getState().hud?.activeFestival;
+    if (!fest) return;
+    useGameStore.getState().setShowSeasonModal(false);
+    await this.enterFirstPersonCity({ focusBuildingId: fest.venueBuildingId, spawnMode: 'street' });
   }
 
   async saveBlueprintFromDesign(params: {

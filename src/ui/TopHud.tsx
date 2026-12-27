@@ -14,6 +14,7 @@ import {
   ScrollText,
   Settings,
   Smile,
+  Sun,
   Users,
   Wallet,
   X,
@@ -41,6 +42,7 @@ export function TopHud() {
   const showDirectory = useGameStore((s) => s.showDirectory);
   const showBlueprints = useGameStore((s) => s.showBlueprints);
   const showMemoryAlbum = useGameStore((s) => s.showMemoryAlbum);
+  const showSeasonModal = useGameStore((s) => s.showSeasonModal);
   const blueprintCount = useGameStore((s) => s.blueprints.length);
   const setShowGuide = useGameStore((s) => s.setShowGuide);
   const setShowMilestones = useGameStore((s) => s.setShowMilestones);
@@ -49,6 +51,7 @@ export function TopHud() {
   const setShowDirectory = useGameStore((s) => s.setShowDirectory);
   const setShowBlueprints = useGameStore((s) => s.setShowBlueprints);
   const setShowMemoryAlbum = useGameStore((s) => s.setShowMemoryAlbum);
+  const setShowSeasonModal = useGameStore((s) => s.setShowSeasonModal);
   const setShowSettings = useGameStore((s) => s.setShowSettings);
   const setShowSaves = useGameStore((s) => s.setShowSaves);
   const setShowPropertyModal = useGameStore((s) => s.setShowPropertyModal);
@@ -91,8 +94,22 @@ export function TopHud() {
                 {isCreative ? '自由创造' : '生活经营'}
               </span>
             </div>
-            <div className="tabular-nums text-[13px] text-[var(--lc-ink-muted)]">
-              第 {hud.day} 天 · {formatClock(hud.hour)}
+            <div className="tabular-nums text-[13px] text-[var(--lc-ink-muted)] flex items-center gap-1.5">
+              <span>第 {hud.day} 天 · {formatClock(hud.hour)}</span>
+              <button
+                type="button"
+                onClick={() => setShowSeasonModal(!showSeasonModal)}
+                className={`lc-btn inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  hud.activeFestival
+                    ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                    : 'bg-[var(--lc-surface-soft)] text-[var(--lc-ink)] hover:bg-[var(--lc-accent-soft)]'
+                }`}
+                title="四季、公共活动与城市特色 (V)"
+              >
+                <Sun size={11} />
+                {hud.seasonInfo.shortName}
+                {hud.activeFestival ? ' · 庆典' : ` ${hud.seasonInfo.dayOfSeason}/${hud.seasonInfo.daysPerSeason}`}
+              </button>
             </div>
           </div>
 
@@ -297,6 +314,21 @@ export function TopHud() {
               }`}
             >
               <BookHeart size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSeasonModal(!showSeasonModal)}
+              title="四季、公共活动与城市特色 (V)"
+              className={`lc-btn relative flex h-8 w-8 items-center justify-center rounded-xl ${
+                showSeasonModal || hud.activeFestival
+                  ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                  : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+              }`}
+            >
+              <Sun size={15} />
+              {hud.activeFestival && (
+                <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[#e07a32]" />
+              )}
             </button>
             <button type="button" onClick={() => setShowSaves(true)} title="存档与读档" className="lc-btn flex h-8 w-8 items-center justify-center rounded-xl text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]">
               <FolderOpen size={15} />

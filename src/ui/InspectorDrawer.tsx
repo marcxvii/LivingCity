@@ -105,6 +105,23 @@ export function InspectorDrawer() {
                 历史保留老建筑（防误拆保护中）
               </div>
             )}
+            {hud.activeFestival && hud.activeFestival.venueBuildingId === b.id && (
+              <div className="mt-2 rounded-xl border border-[var(--lc-amber)] bg-[var(--lc-amber-soft)]/75 p-2.5 text-[12px]">
+                <div className="font-bold text-[#7d4e12]">
+                  正在承办：{hud.activeFestival.name}
+                </div>
+                <div className="mt-0.5 tabular-nums text-[var(--lc-ink-muted)]">
+                  真实到场 {hud.activeFestival.attendeeIds.length} 人 · 消费 ${Math.round(hud.activeFestival.residentSpendCollected)} · 游客 ${Math.round(hud.activeFestival.tourismCollected)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => gameController.enterFestivalFirstPerson()}
+                  className="lc-btn mt-1.5 rounded-lg bg-[var(--lc-accent)] px-2.5 py-1 text-[12px] font-bold text-white"
+                >
+                  亲身走近参加活动
+                </button>
+              </div>
+            )}
             {b.sourceBlueprintName && (
               <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]">
                 <BookMarked size={12} />

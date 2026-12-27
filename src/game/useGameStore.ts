@@ -106,6 +106,8 @@ interface GameUiState {
   memoryAlbumTab: 'families' | 'twins' | 'chronicle';
   memoryFocusFamilyId: number | null;
   memoryTwinIds: [number | null, number | null];
+  showSeasonModal: boolean;
+  seasonModalTab: 'seasons' | 'specialties' | 'projects';
   showSettings: boolean;
   showSaves: boolean;
   showPerfHud: boolean;
@@ -150,6 +152,8 @@ interface GameUiState {
   addCompareBuilding: (id: number) => void;
   setShowMemoryAlbum: (v: boolean, tab?: 'families' | 'twins' | 'chronicle', focusFamilyId?: number | null) => void;
   setMemoryAlbumTab: (tab: 'families' | 'twins' | 'chronicle') => void;
+  setShowSeasonModal: (v: boolean, tab?: 'seasons' | 'specialties' | 'projects') => void;
+  setSeasonModalTab: (tab: 'seasons' | 'specialties' | 'projects') => void;
   setMemoryTwinIds: (ids: [number | null, number | null]) => void;
   openTwinComparisonFor: (buildingId: number) => void;
   setShowSettings: (v: boolean) => void;
@@ -201,6 +205,8 @@ export const useGameStore = create<GameUiState>((set) => ({
   memoryAlbumTab: 'families',
   memoryFocusFamilyId: null,
   memoryTwinIds: [null, null],
+  showSeasonModal: false,
+  seasonModalTab: 'seasons',
   showSettings: false,
   showSaves: false,
   showPerfHud: true,
@@ -300,6 +306,12 @@ export const useGameStore = create<GameUiState>((set) => ({
       memoryFocusFamilyId: focusFamilyId !== undefined ? focusFamilyId : s.memoryFocusFamilyId,
     })),
   setMemoryAlbumTab: (memoryAlbumTab) => set({ memoryAlbumTab }),
+  setShowSeasonModal: (showSeasonModal, tab) =>
+    set((s) => ({
+      showSeasonModal,
+      seasonModalTab: tab ?? s.seasonModalTab,
+    })),
+  setSeasonModalTab: (seasonModalTab) => set({ seasonModalTab }),
   setMemoryTwinIds: (memoryTwinIds) => set({ memoryTwinIds }),
   openTwinComparisonFor: (buildingId) =>
     set((s) => {

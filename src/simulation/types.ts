@@ -12,6 +12,7 @@ import type { RoadStyleId } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
 import type { CommercialDesign } from '../content/commercial';
 import type { FurnitureDefId } from '../content/furniture';
+import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
 import type { RngState } from './rng';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
@@ -294,7 +295,8 @@ export type BuildingHistoryKind =
   | 'moved'
   | 'preserve'
   | 'shop_open'
-  | 'shop_inherit';
+  | 'shop_inherit'
+  | 'festival';
 
 export interface BuildingHistoryEntry {
   id: number;
@@ -504,6 +506,11 @@ export interface CitySimState {
   /** Persistent city-wide chronicle of multi-generation milestones (`02-09`). */
   cityChronicle?: CityChronicleEntry[];
   nextMemoryId?: number;
+  /** Four Seasons, active public festival & city specialty identity (`02-10`). */
+  activeSpecialties?: CitySpecialtyId[];
+  activeFestival?: ActiveFestivalState | null;
+  festivalHistory?: FestivalHistoryRecord[];
+  seasonLock?: SeasonId | null;
   buildings: BuildingInstance[];
   residents: Resident[];
   activePolicies: PolicyId[];
@@ -657,6 +664,11 @@ export interface HudSnapshot {
   pinnedFamilyIds: number[];
   pinnedResidentIds: number[];
   selectedBuildingWish: HouseholdWish | null;
+  /** Four Seasons, Public Festivals & City Specialties (`02-10`). */
+  seasonInfo: SeasonCalendarInfo;
+  activeSpecialties: CitySpecialtyId[];
+  activeFestival: ActiveFestivalState | null;
+  festivalHistory: FestivalHistoryRecord[];
   comparePair?: { a: PropertyCompareEntry | null; b: PropertyCompareEntry | null };
   selectedResident: Resident | null;
   selectedResidentHomeName: string | null;
@@ -694,6 +706,48 @@ export interface PlacementValidation {
   cost: number;
   roadConnected: boolean;
   autoRoad?: AutoRoadPlan;
+}
+
+export interface ActiveFestivalState {
+  id: number;
+  kind: FestivalKind;
+  name: string;
+  season: SeasonId;
+  venueBuildingId: number;
+  venueLabel: string;
+  startedDay: number;
+  endsAfterDay: number;
+  attendeeIds: number[];
+  residentSpendCollected: number;
+  tourismCollected: number;
+  launchedByPlayer: boolean;
+}
+
+export interface FestivalHistoryRecord {
+  id: number;
+  kind: FestivalKind;
+  name: string;
+  season: SeasonId;
+  day: number;
+  venueLabel: string;
+  attendeeCount: number;
+  residentSpendCollected: number;
+  tourismCollected: number;
+}
+
+export interface SeasonCalendarInfo {
+  year: number;
+  season: SeasonId;
+  visualSeason: SeasonId;
+  seasonName: string;
+  shortName: string;
+  tagline: string;
+  dayOfSeason: number;
+  daysPerSeason: number;
+  tourismMultiplier: number;
+  seasonLock: SeasonId | null;
+  upcomingFestivalKind: FestivalKind;
+  upcomingFestivalName: string;
 }
 
 export type UndoAction =

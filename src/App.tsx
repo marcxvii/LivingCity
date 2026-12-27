@@ -10,6 +10,7 @@ import { InspectorDrawer } from './ui/InspectorDrawer';
 import { MemoryAlbumModal } from './ui/MemoryAlbumModal';
 import { SavesModal, SettingsModal } from './ui/Modals';
 import { PropertyLedgerModal } from './ui/PropertyLedgerModal';
+import { SeasonFestivalModal } from './ui/SeasonFestivalModal';
 import { TopHud } from './ui/TopHud';
 
 export default function App() {
@@ -115,6 +116,7 @@ export default function App() {
           <CommercialEditorModal />
           <PropertyLedgerModal />
           <MemoryAlbumModal />
+          <SeasonFestivalModal />
         </>
       )}
 

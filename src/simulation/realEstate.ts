@@ -4,6 +4,8 @@
  * Zero DOM/Three.js dependencies — deterministic and shared by simulation & UI.
  */
 import { BUILDING_DEFS, ECONOMY_CONFIG } from '../content/buildings';
+import type { CitySpecialtyId } from '../content/seasonsAndCivic';
+import { computeSpecialtyModifiers } from './seasonsAndCivic';
 import { computeBlueprintPlacementCost } from '../house/houseTransforms';
 import { validateHouseDesign } from '../house/houseValidation';
 import {
@@ -102,6 +104,7 @@ export interface ValuationContext {
   day: number;
   totalPopulation: number;
   totalHousingCapacity: number;
+  activeSpecialties?: readonly CitySpecialtyId[];
 }
 
 /**
@@ -161,17 +164,18 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
     const [ox, oz] = getBuildingCenterWorld(other);
     const distCells = Math.hypot(bx - ox, bz - oz) / MAP_CONFIG.cellSize;
 
-    if (other.defId === 'civic_school' && distCells <= 14) {
-      schoolBonus += Math.round((1 - distCells / 16) * 68);
-    } else if (other.defId === 'civic_library' && distCells <= 14) {
-      schoolBonus += Math.round((1 - distCells / 16) * 42);
+    if ((other.defId === 'civic_school' || other.defId === 'project_university') && distCells <= Math.max(14, od.happinessRadiusCells)) {
+      schoolBonus += Math.round((1 - distCells / (Math.max(16, od.happinessRadiusCells + 2))) * (other.defId === 'project_university' ? 84 : 68));
+    } else if ((other.defId === 'civic_library' || other.defId === 'project_museum') && distCells <= Math.max(14, od.happinessRadiusCells)) {
+      schoolBonus += Math.round((1 - distCells / (Math.max(16, od.happinessRadiusCells + 2))) * (other.defId === 'project_museum' ? 54 : 42));
     } else if (other.defId === 'civic_hospital' && distCells <= 16) {
       healthBonus += Math.round((1 - distCells / 18) * 56);
     } else if (
-      (other.defId === 'park_small' || other.defId === 'plaza_fountain' || other.defId === 'landmark_cathedral') &&
+      (other.defId === 'park_small' || other.defId === 'plaza_fountain' || other.defId === 'landmark_cathedral' || other.defId === 'project_concert_hall' || other.defId === 'project_museum') &&
       distCells <= Math.max(8, od.happinessRadiusCells)
     ) {
-      quietBonus += Math.round((1 - distCells / (Math.max(8, od.happinessRadiusCells) + 2)) * (other.defId === 'landmark_cathedral' ? 75 : 42));
+      const peak = other.defId === 'landmark_cathedral' ? 75 : other.defId === 'project_concert_hall' ? 66 : other.defId === 'project_museum' ? 58 : 42;
+      quietBonus += Math.round((1 - distCells / (Math.max(8, od.happinessRadiusCells) + 2)) * peak);
     } else if (other.defId === 'decor_tree' && distCells <= 5) {
       quietBonus += 8;
     } else if (od.category === 'commercial' && distCells <= 10) {
@@ -188,7 +192,9 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
   commerceBonus = Math.min(60, commerceBonus);
   const locationBonus = schoolBonus + healthBonus + quietBonus + commerceBonus;
 
-  // 5. Building age adjustment (slight depreciation, offset by high comfort/renovation or heritage preservation)
+  // 5. Building age adjustment + heritage preservation + city specialty identity bonus (`02-10`)
+  const specMods = computeSpecialtyModifiers(ctx.activeSpecialties);
+  const specialtyBonus = specMods.propertyValueBonus + (b.isPreserved ? specMods.heritageValueBonus : 0);
   const ageDays = Math.max(0, ctx.day - b.builtDay);
   const rawDep = Math.min(48, Math.floor(ageDays / 6) * 6);
   const maintenanceShield = comfortScore >= 82 ? 0.5 : 1.0;
@@ -196,7 +202,7 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
 
   // 6. Supply / demand adjustment based on citywide occupancy ratio
   const occRatio = ctx.totalHousingCapacity > 0 ? ctx.totalPopulation / ctx.totalHousingCapacity : 0.6;
-  const baseSubtotal = Math.max(120, landValue + riverViewBonus + structureValue + decorValue + locationBonus + ageAdjustment);
+  const baseSubtotal = Math.max(120, landValue + riverViewBonus + structureValue + decorValue + locationBonus + ageAdjustment + specialtyBonus);
   const sdFactor = occRatio >= 0.88 ? 0.14 : occRatio >= 0.72 ? 0.06 : occRatio <= 0.35 ? -0.1 : 0;
   const supplyDemandAdjustment = Math.round(baseSubtotal * sdFactor);
 
@@ -215,6 +221,7 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
     { key: 'quiet', label: '安静与景观环境', value: quietBonus },
     { key: 'commerce', label: '商业便利度', value: commerceBonus },
     { key: 'age', label: b.isPreserved ? `历史保留老建筑 (${ageDays}天)` : `房龄折旧 (${ageDays}天)`, value: ageAdjustment },
+    ...(specialtyBonus !== 0 ? [{ key: 'specialty', label: '城市特色加成', value: specialtyBonus }] : []),
     { key: 'demand', label: `供需修正 (入住率${Math.round(occRatio * 100)}%)`, value: supplyDemandAdjustment },
   ];
 

@@ -104,14 +104,22 @@ export function createRiverWaterMaterial() {
   return mat;
 }
 
+export interface TerrainUniforms {
+  seasonTint: { value: THREE.Color };
+  snowCoverage: { value: number };
+}
+
 /**
- * Painterly meadow & hillside terrain material driven by world-space elevation & soft multi-octave noise.
+ * Painterly meadow & hillside terrain material driven by world-space elevation, noise & dynamic season uniforms.
  */
-export function createTerrainMaterial() {
+export function createTerrainMaterial(): { mat: THREE.MeshStandardNodeMaterial; uniforms: TerrainUniforms } {
   const mat = new THREE.MeshStandardNodeMaterial({
     roughness: 0.94,
     metalness: 0.0,
   });
+
+  const seasonTint = uniform(new THREE.Color(1, 1, 1));
+  const snowCoverage = uniform(0.0);
 
   const wp = positionWorld.xz;
   const wy = positionWorld.y;
@@ -126,7 +134,11 @@ export function createTerrainMaterial() {
   const meadowBase = vec3(0.26, 0.45, 0.16);
   const meadowSun = vec3(0.39, 0.56, 0.20);
   let grass = mix(meadowCool, meadowBase, smoothstep(0.18, 0.58, meadowMix));
-  grass = mix(grass, meadowSun, smoothstep(0.60, 0.90, meadowMix));
+  grass = mix(grass, meadowSun, smoothstep(0.60, 0.90, meadowMix)).mul(seasonTint);
+
+  const snowCol = vec3(0.88, 0.91, 0.95);
+  const frostMask = clamp(snowCoverage.mul(smoothstep(0.22, 0.78, meadowMix.mul(0.7).add(0.38))), 0.0, 0.85);
+  grass = mix(grass, snowCol, frostMask);
 
   const sand = vec3(0.76, 0.65, 0.45);
   const riverBed = vec3(0.26, 0.42, 0.40);
@@ -135,9 +147,9 @@ export function createTerrainMaterial() {
 
   const stone = vec3(0.50, 0.48, 0.43);
   col = mix(col, stone, smoothstep(0.14, 0.42, slope).mul(smoothstep(1.2, 6.0, wy)));
-  const ridge = vec3(0.28, 0.42, 0.29);
+  const ridge = mix(vec3(0.28, 0.42, 0.29).mul(seasonTint), vec3(0.84, 0.89, 0.95), snowCoverage.mul(0.75));
   col = mix(col, ridge, smoothstep(14.0, 44.0, wy).mul(0.58));
 
   mat.colorNode = col;
-  return mat;
+  return { mat, uniforms: { seasonTint, snowCoverage } };
 }

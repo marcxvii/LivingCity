@@ -6,6 +6,16 @@ import {
 import { MILESTONES, type MilestoneStats } from '../content/milestones';
 import { POLICIES, type PolicyId } from '../content/policies';
 import {
+  CITY_SPECIALTY_MAP,
+  FESTIVAL_AUTO_TRIGGER_DAY,
+  FESTIVAL_DEFS,
+  MAX_ACTIVE_SPECIALTIES,
+  SEASON_DEFS,
+  type CitySpecialtyId,
+  type FestivalKind,
+  type SeasonId,
+} from '../content/seasonsAndCivic';
+import {
   FAMILY_NAMES,
   GIVEN_NAMES,
   HAIR_COLORS,
@@ -89,6 +99,15 @@ import {
   getDefaultPropertyState,
   getRepresentativeArchetypes,
 } from './realEstate';
+import {
+  archiveActiveFestival,
+  buildSeasonCalendarInfo,
+  computeSpecialtyModifiers,
+  createActiveFestival,
+  getSeasonForDay,
+  pickFestivalVenue,
+  recordResidentFestivalVisit,
+} from './seasonsAndCivic';
 import type {
   BuildingInstance,
   BusinessSummary,
@@ -316,6 +335,13 @@ export class CitySimulation {
     cloned.pinnedResidentIds = Array.isArray(cloned.pinnedResidentIds) ? cloned.pinnedResidentIds : [];
     cloned.cityChronicle = Array.isArray(cloned.cityChronicle) ? cloned.cityChronicle : [];
     cloned.nextMemoryId = cloned.nextMemoryId ?? 1;
+    cloned.activeSpecialties = Array.isArray(cloned.activeSpecialties)
+      ? cloned.activeSpecialties.filter((id) => id in CITY_SPECIALTY_MAP).slice(0, MAX_ACTIVE_SPECIALTIES)
+      : [];
+    cloned.activeFestival = cloned.activeFestival ?? null;
+    cloned.festivalHistory = Array.isArray(cloned.festivalHistory) ? cloned.festivalHistory : [];
+    cloned.seasonLock =
+      cloned.seasonLock && cloned.seasonLock in SEASON_DEFS ? cloned.seasonLock : null;
     cloned.creativeFreeRoads = Array.isArray(cloned.creativeFreeRoads)
       ? cloned.creativeFreeRoads.filter((rk) => cloned.roads.includes(rk))
       : [];
@@ -2381,6 +2407,7 @@ export class CitySimulation {
       this.runEndOfDaySettlement();
       this.runDailyLifeAndEvolution();
       this.state.day++;
+      this.runSeasonalFestivalTick();
     }
 
     this.evaluateMilestones();
@@ -2516,8 +2543,10 @@ export class CitySimulation {
   private tickResidents(dtHours: number): void {
     const h = this.state.hour;
     const isWorkWindow = h >= ECONOMY_CONFIG.workStartHour && h < ECONOMY_CONFIG.workEndHour;
-    const eduPolicyMult = this.hasPolicy('edu_grant') ? 1.6 : 1.0;
-    const greenHealthMult = this.hasPolicy('green_incentive') ? 1.4 : 1.0;
+    const specMods = computeSpecialtyModifiers(this.state.activeSpecialties);
+    const seasonHealthBonus = SEASON_DEFS[getSeasonForDay(this.state.day).season].healthRegenBonus;
+    const eduPolicyMult = (this.hasPolicy('edu_grant') ? 1.6 : 1.0) * specMods.educationMultiplier;
+    const greenHealthMult = (this.hasPolicy('green_incentive') ? 1.4 : 1.0) * specMods.healthRegenMultiplier * (1 + seasonHealthBonus);
 
     for (const r of [...this.state.residents]) {
       const isResting = r.activity === 'home_rest';
@@ -2589,6 +2618,14 @@ export class CitySimulation {
           const venue = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
           if (venue?.defId === 'landmark_cathedral') {
             this.pushResidentEvent(r, '步入「圣光大教堂」静坐祈福，心境安宁', 'civic');
+          }
+          // Real attendance at active seasonal public festival (`02-10`)
+          if (this.state.activeFestival && venue && venue.id === this.state.activeFestival.venueBuildingId) {
+            const visit = recordResidentFestivalVisit(this.state, r, this.state.activeFestival);
+            if (visit.firstTime) {
+              const spendNote = visit.spend > 0 ? `，消费 $${Math.round(visit.spend)}` : '';
+              this.pushResidentEvent(r, `参加「${this.state.activeFestival.name}」${spendNote}，满载欢笑`, 'civic');
+            }
           }
         }
         this.updateResidentHappiness(r, dtHours);
@@ -2707,6 +2744,23 @@ export class CitySimulation {
         ? (100 - r.needs.hunger) * 1.15 + (100 - r.needs.fun) * (BUILDING_DEFS[shopChoice.defId].funRestore * 0.025) * pers.funWeight
         : -999;
 
+    // Prefer live seasonal public festival as the resident's leisure choice without starving urgent shopping!
+    if (this.state.activeFestival) {
+      const festVenue = this.getBuildingById(this.state.activeFestival.venueBuildingId);
+      const alreadyVisited = this.state.activeFestival.attendeeIds.includes(r.id);
+      if (
+        festVenue &&
+        !alreadyVisited &&
+        r.needs.hunger > 35 &&
+        shopUrgency < 70 &&
+        (!isWorkWindow || r.lifeStage === 'senior' || nextRandom(this.state.rng) < 0.25)
+      ) {
+        r.activity = 'commuting_leisure';
+        this.assignPathToBuilding(r, festVenue);
+        return;
+      }
+    }
+
     const civicChoice = this.chooseBestCivicVenue(r);
     const civicUrgency = civicChoice
       ? ((100 - r.needs.social) * pers.socialWeight + (100 - r.needs.fun) * pers.funWeight + (r.personality === 'scholar' ? 24 : 0)) * 0.65
@@ -2744,7 +2798,7 @@ export class CitySimulation {
         b.roadConnected &&
         b.workerIds.length > 0 &&
         b.businessStatus !== 'suspended' &&
-        b.todayCustomers < getEffectiveCustomerCap(b) &&
+        b.todayCustomers < getEffectiveCustomerCap(b) + computeSpecialtyModifiers(this.state.activeSpecialties).shopSeatBonus &&
         r.wealth >= d.itemPrice
       );
     });
@@ -3314,13 +3368,16 @@ export class CitySimulation {
       }
     }
 
-    // 2. Landmark tourism external inflow
+    // 2. Landmark & major project tourism external inflow (scaled by Season & City Specialty!)
+    const specMods = computeSpecialtyModifiers(this.state.activeSpecialties);
+    const seasonMult = SEASON_DEFS[getSeasonForDay(this.state.day).season].tourismMultiplier;
     for (const b of this.state.buildings) {
       const def = BUILDING_DEFS[b.defId];
       if (def.touristRevenuePerDay > 0 && b.roadConnected) {
-        this.state.treasury = round2(this.state.treasury + def.touristRevenuePerDay);
-        this.state.totals.tourism = round2(this.state.totals.tourism + def.touristRevenuePerDay);
-        this.state.today.tourism = round2(this.state.today.tourism + def.touristRevenuePerDay);
+        const rev = round2(def.touristRevenuePerDay * seasonMult * specMods.tourismMultiplier);
+        this.state.treasury = round2(this.state.treasury + rev);
+        this.state.totals.tourism = round2(this.state.totals.tourism + rev);
+        this.state.today.tourism = round2(this.state.today.tourism + rev);
       }
     }
 
@@ -3361,6 +3418,7 @@ export class CitySimulation {
     for (const pid of this.state.activePolicies) {
       upkeep += POLICIES.find((p) => p.id === pid)?.dailyCost ?? 0;
     }
+    upkeep += specMods.dailyUpkeep;
     upkeep = round2(upkeep);
     this.state.treasury = round2(this.state.treasury - upkeep);
     this.state.totals.upkeep = round2(this.state.totals.upkeep + upkeep);
@@ -3579,6 +3637,145 @@ export class CitySimulation {
     }
   }
 
+  /** Settle active festival end or auto-start seasonal public event on day 5 of each 6-day season. */
+  private runSeasonalFestivalTick(): void {
+    const active = this.state.activeFestival;
+    if (active && this.state.day > active.endsAfterDay) {
+      const rec = archiveActiveFestival(this.state, active);
+      this.state.activeFestival = null;
+      this.pushCityEvent(
+        `「${rec.name}」圆满落幕：${rec.attendeeCount} 位居民到场，集市消费 $${Math.round(rec.residentSpendCollected)}，带动游客 $${Math.round(rec.tourismCollected)}`,
+        'good',
+      );
+      appendCityChronicle(this.state, {
+        category: 'city',
+        title: `${rec.name}圆满结束`,
+        detail: `举办于「${rec.venueLabel}」，共 ${rec.attendeeCount} 位真实居民到场，消费 $${Math.round(rec.residentSpendCollected)} / 游客 $${Math.round(rec.tourismCollected)}`,
+      });
+      this.geometryVersion++;
+    }
+
+    if (!this.state.activeFestival && this.state.residents.length >= 2) {
+      const cal = getSeasonForDay(this.state.day);
+      if (cal.dayOfSeason === FESTIVAL_AUTO_TRIGGER_DAY) {
+        const kind = SEASON_DEFS[cal.season].festivalKind;
+        const venue = pickFestivalVenue(this.state.buildings, kind);
+        if (venue) {
+          const fest = createActiveFestival(this.state, kind, venue, false);
+          this.state.nextMemoryId = (this.state.nextMemoryId ?? 1) + 1;
+          this.state.activeFestival = fest;
+          this.pushCityEvent(`四季庆典：「${fest.name}」已在「${fest.venueLabel}」启幕，居民正陆续前往！`, 'good');
+          appendBuildingHistory(this.state, venue, {
+            kind: 'festival',
+            summary: `承办「${fest.name}」，迎接全城居民与访客`,
+          });
+          appendCityChronicle(this.state, {
+            category: 'city',
+            title: `庆典启幕：${fest.name}`,
+            detail: `在「${fest.venueLabel}」举办第 ${cal.year} 年${SEASON_DEFS[cal.season].name}庆典，为期 2 天`,
+            buildingId: venue.id,
+          });
+          this.geometryVersion++;
+        }
+      }
+    }
+  }
+
+  toggleSpecialty(id: CitySpecialtyId, enabled: boolean): CommandResult {
+    if (!(id in CITY_SPECIALTY_MAP)) return { ok: false, code: 'INVALID_SPECIALTY', message: '未知的城市特色方向' };
+    if (!this.state.activeSpecialties) this.state.activeSpecialties = [];
+    const def = CITY_SPECIALTY_MAP[id];
+    const has = this.state.activeSpecialties.includes(id);
+    if (enabled && !has) {
+      if (this.state.activeSpecialties.length >= MAX_ACTIVE_SPECIALTIES) {
+        return {
+          ok: false,
+          code: 'SPECIALTY_LIMIT',
+          message: `最多同时推行 ${MAX_ACTIVE_SPECIALTIES} 项城市特色，请先关闭其中一项再切换`,
+        };
+      }
+      this.state.activeSpecialties.push(id);
+      this.pushCityEvent(`确立城市特色：「${def.name}」（每日养护 $${def.dailyUpkeep}）`, 'good');
+      appendCityChronicle(this.state, {
+        category: 'city',
+        title: `确立城市特色：${def.name}`,
+        detail: `${def.tagline}（${def.tradeoff}）`,
+      });
+      return { ok: true, code: 'OK', message: `已开启城市特色「${def.name}」` };
+    }
+    if (!enabled && has) {
+      this.state.activeSpecialties = this.state.activeSpecialties.filter((x) => x !== id);
+      this.pushCityEvent(`取消城市特色：「${def.name}」`, 'info');
+      return { ok: true, code: 'OK', message: `已取消城市特色「${def.name}」` };
+    }
+    return { ok: true, code: 'OK', message: `城市特色状态未变化` };
+  }
+
+  launchFestival(kind?: FestivalKind): CommandResult {
+    if (this.state.activeFestival) {
+      return {
+        ok: false,
+        code: 'FESTIVAL_ACTIVE',
+        message: `「${this.state.activeFestival.name}」正在举办中，结束后可举办下一场`,
+      };
+    }
+    const targetKind = kind ?? SEASON_DEFS[getSeasonForDay(this.state.day).season].festivalKind;
+    const def = FESTIVAL_DEFS[targetKind];
+    const venue = pickFestivalVenue(this.state.buildings, targetKind);
+    if (!venue) {
+      return {
+        ok: false,
+        code: 'NO_VENUE',
+        message: '当前城市还没有可举办活动的广场、公园、商业或景观场地',
+      };
+    }
+    const isCreative = this.getGameMode() === 'creative';
+    if (!isCreative && this.state.treasury < def.launchFee) {
+      return {
+        ok: false,
+        code: 'NO_FUNDS',
+        message: `筹办「${def.name}」需要 $${def.launchFee} 公共经费，当前财政不足`,
+      };
+    }
+    if (isCreative) {
+      this.state.totals.creativeWaivedConstruction = round2(
+        (this.state.totals.creativeWaivedConstruction ?? 0) + def.launchFee,
+      );
+    } else {
+      this.state.treasury = round2(this.state.treasury - def.launchFee);
+      this.state.totals.upkeep = round2(this.state.totals.upkeep + def.launchFee);
+      this.state.today.upkeep = round2(this.state.today.upkeep + def.launchFee);
+    }
+    const fest = createActiveFestival(this.state, targetKind, venue, true);
+    this.state.nextMemoryId = (this.state.nextMemoryId ?? 1) + 1;
+    this.state.activeFestival = fest;
+    this.geometryVersion++;
+    this.pushCityEvent(`筹办公共活动：「${fest.name}」在「${fest.venueLabel}」正式开幕！`, 'good');
+    appendBuildingHistory(this.state, venue, {
+      kind: 'festival',
+      summary: `举办「${fest.name}」`,
+      cost: isCreative ? 0 : def.launchFee,
+    });
+    appendCityChronicle(this.state, {
+      category: 'city',
+      title: `筹办庆典：${fest.name}`,
+      detail: `在「${fest.venueLabel}」启幕，为期 2 天${isCreative ? '（创造模式免场地费）' : `（场地费 $${def.launchFee}）`}`,
+      buildingId: venue.id,
+    });
+    return {
+      ok: true,
+      code: 'OK',
+      message: `「${fest.name}」已在「${fest.venueLabel}」盛大开幕`,
+      cost: isCreative ? 0 : def.launchFee,
+    };
+  }
+
+  setSeasonLock(season: SeasonId | null): CommandResult {
+    this.state.seasonLock = season && season in SEASON_DEFS ? season : null;
+    const label = this.state.seasonLock ? SEASON_DEFS[this.state.seasonLock].name : '跟随游戏时间';
+    return { ok: true, code: 'OK', message: `季节外观已切换为：${label}` };
+  }
+
   getValuationContext() {
     const housingCapacity = this.state.buildings.reduce(
       (s, b) => s + (b.roadConnected ? getEffectiveHousingCap(b) : 0),
@@ -3589,6 +3786,7 @@ export class CitySimulation {
       day: this.state.day,
       totalPopulation: this.state.residents.length,
       totalHousingCapacity: housingCapacity,
+      activeSpecialties: this.state.activeSpecialties ?? [],
     };
   }
 
@@ -4411,6 +4609,10 @@ export class CitySimulation {
       pinnedFamilyIds: [...(this.state.pinnedFamilyIds ?? [])],
       pinnedResidentIds: [...(this.state.pinnedResidentIds ?? [])],
       selectedBuildingWish,
+      seasonInfo: buildSeasonCalendarInfo(this.state),
+      activeSpecialties: [...(this.state.activeSpecialties ?? [])],
+      activeFestival: this.state.activeFestival ? structuredClone(this.state.activeFestival) : null,
+      festivalHistory: [...(this.state.festivalHistory ?? [])],
       comparePair,
       selectedResident: selR ? structuredClone(selR) : null,
       selectedResidentHomeName: selR

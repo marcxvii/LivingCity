@@ -4,6 +4,7 @@ import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import type { SaveSlotRecord } from '../persistence/saveStore';
 import type { LightingMode } from '../renderer/CityRenderer';
+import { SEASON_DEFS, SEASONS_ORDER } from '../content/seasonsAndCivic';
 
 export function SettingsModal() {
   const show = useGameStore((s) => s.showSettings);
@@ -107,6 +108,38 @@ export function SettingsModal() {
                   {lm.label}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1 text-[var(--lc-ink-muted)]">季节外观（拍照锁定）</div>
+            <div className="grid grid-cols-5 gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
+              <button
+                type="button"
+                onClick={() => gameController.setSeasonLock(null)}
+                className={`lc-btn rounded-lg py-1 text-[12px] font-semibold ${
+                  (hud?.seasonInfo.seasonLock ?? null) === null ? 'bg-[var(--lc-accent)] text-white' : 'text-[var(--lc-ink-muted)]'
+                }`}
+              >
+                跟随时间
+              </button>
+              {SEASONS_ORDER.map((sid) => {
+                const sd = SEASON_DEFS[sid];
+                const active = hud?.seasonInfo.seasonLock === sid;
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() => gameController.setSeasonLock(sid)}
+                    className={`lc-btn rounded-lg py-1 text-[12px] font-semibold ${
+                      active ? 'text-white' : 'text-[var(--lc-ink-muted)]'
+                    }`}
+                    style={active ? { backgroundColor: sd.accentColor } : undefined}
+                  >
+                    {sd.shortName}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

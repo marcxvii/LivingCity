@@ -1,5 +1,6 @@
 import { ECONOMY_CONFIG } from '../content/buildings';
 import { CitySimulation } from '../simulation/cityEngine';
+import { getEffectiveVisualSeason } from '../simulation/seasonsAndCivic';
 import type { WorkerInboundMessage, WorkerOutboundMessage } from './protocol';
 
 let sim = CitySimulation.createNew();
@@ -55,6 +56,7 @@ function sendRenderSync(reset = false) {
       hour: sim.currentHour,
       reset,
       day: st.day,
+      visualSeason: getEffectiveVisualSeason(st),
     },
     [buf.buffer],
   );
@@ -209,6 +211,27 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       const result = sim.setBuildingPreserved(msg.buildingId, msg.preserved);
       sendGeometryIfChanged();
       sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'TOGGLE_SPECIALTY': {
+      const result = sim.toggleSpecialty(msg.specialtyId, msg.enabled);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'LAUNCH_FESTIVAL': {
+      const result = sim.launchFestival(msg.kind);
+      sendGeometryIfChanged();
+      sendHud();
+      sendRenderSync();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
+    case 'SET_SEASON_LOCK': {
+      const result = sim.setSeasonLock(msg.season);
+      sendHud();
+      sendRenderSync();
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }

@@ -44,7 +44,19 @@ import {
   createRiverWaterMaterial,
   createTerrainMaterial,
   type SkyUniforms,
+  type TerrainUniforms,
 } from './shaders';
+import {
+  SEASON_DEFS,
+  type SeasonId,
+} from '../content/seasonsAndCivic';
+import type { ActiveFestivalState } from '../simulation/types';
+import { buildMajorProjectMesh, isMajorProjectDef } from './LandmarkMeshBuilder';
+import {
+  buildFestivalVenueDecor,
+  SeasonalAtmosphere,
+  type FestivalVenueDecorHandle,
+} from './SeasonVisuals';
 import { createAllRoadTextures, createContactShadowTexture, type AllRoadTextures, type RoadShapeKey } from './textures';
 import { buildLandscapeMesh, isProceduralLandscapeDef } from './LandscapeMeshBuilder';
 import {
@@ -223,6 +235,15 @@ export class CityRenderer {
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
   private skyUniforms!: SkyUniforms;
+  private terrainUniforms!: TerrainUniforms;
+  private seasonalAtmosphere = new SeasonalAtmosphere();
+  private activeSeason: SeasonId = 'spring';
+  private hillsideWoodsMesh: THREE.InstancedMesh | null = null;
+  private hillsideBaseColors: THREE.Color[] = [];
+  private groveTintMats: Array<{ key: string; mat: THREE.MeshStandardNodeMaterial; baseColor: THREE.Color }> = [];
+  private activeFestivalState: ActiveFestivalState | null = null;
+  private festivalDecorHandle: FestivalVenueDecorHandle | null = null;
+  private festivalDecorKey = '';
   private windowMats: Array<{ mat: { emissiveIntensity: number }; day: number; dusk: number; night: number }> = [];
   private lampBulbMat = new THREE.MeshBasicNodeMaterial({ color: 0xfff0c8 });
 
@@ -414,7 +435,7 @@ export class CityRenderer {
     this.buildSelectionRing();
     this.buildStarterBeacon();
 
-    this.scene.add(this.roadGroup, this.buildingGroup, this.residentGroup, this.carGroup, this.previewGroup);
+    this.scene.add(this.roadGroup, this.buildingGroup, this.residentGroup, this.carGroup, this.previewGroup, this.seasonalAtmosphere.group);
 
     onProgress?.('正在加载全部 24 种建筑与圣光大教堂模型…', 58);
     await this.loadModels();
@@ -473,12 +494,13 @@ export class CityRenderer {
     const dusk = Math.min(1, duskFactor);
     const night = Math.max(0, Math.min(1, 1 - daylight * 1.4));
 
-    const zDay = new THREE.Color(0.28, 0.56, 0.86);
+    const sp = SEASON_DEFS[this.activeSeason].palette;
+    const zDay = new THREE.Color(sp.zenith[0], sp.zenith[1], sp.zenith[2]);
     const zNight = new THREE.Color(0.03, 0.06, 0.16);
     const zDusk = new THREE.Color(0.18, 0.24, 0.46);
-    const mDay = new THREE.Color(0.61, 0.80, 0.94);
+    const mDay = new THREE.Color(sp.midSky[0], sp.midSky[1], sp.midSky[2]);
     const mNight = new THREE.Color(0.07, 0.13, 0.28);
-    const hDay = new THREE.Color(0.95, 0.91, 0.82);
+    const hDay = new THREE.Color(sp.horizon[0], sp.horizon[1], sp.horizon[2]);
     const hDusk = new THREE.Color(0.96, 0.64, 0.46);
     const hNight = new THREE.Color(0.14, 0.20, 0.34);
 
@@ -495,11 +517,16 @@ export class CityRenderer {
     (this.scene.fog as THREE.FogExp2).color.copy(this.skyUniforms.horizon.value);
     (this.scene.background as THREE.Color).copy(this.skyUniforms.midSky.value);
 
-    this.sunLight.intensity = 0.36 + daylight * 1.88 + dusk * 0.42;
-    this.sunLight.color.setHex(0x6f91d8).lerp(new THREE.Color(0xffdca0), Math.max(daylight, dusk * 0.8)).lerp(new THREE.Color(0xff9b54), dusk * 0.72);
-    this.hemiLight.intensity = 0.24 + daylight * 0.36;
+    this.sunLight.intensity = 0.36 + daylight * (this.activeSeason === 'winter' ? 1.72 : 1.88) + dusk * 0.42;
+    this.sunLight.color.setHex(0x6f91d8).lerp(new THREE.Color(sp.sunColor), Math.max(daylight, dusk * 0.8)).lerp(new THREE.Color(0xff9b54), dusk * 0.72);
+    this.hemiLight.intensity = 0.24 + daylight * (this.activeSeason === 'winter' ? 0.44 : 0.36);
     this.rimLight.intensity = 0.26 + night * 0.22;
     this.renderer.toneMappingExposure = this.viewMode === 'cathedral_interior' ? 1.0 : 0.88 + daylight * 0.08 + night * 0.10;
+
+    if (this.terrainUniforms) {
+      this.terrainUniforms.seasonTint.value.setRGB(sp.terrainTint[0], sp.terrainTint[1], sp.terrainTint[2]);
+      this.terrainUniforms.snowCoverage.value = sp.snowCoverage;
+    }
 
     // Warm subtle window glow & streetlamp tint at dusk/night (no blinding blown-out white slabs!)
     for (const w of this.windowMats) {
@@ -508,10 +535,78 @@ export class CityRenderer {
     this.lampBulbMat.color.setHex(night > 0.35 || dusk > 0.35 ? 0xffe092 : 0xfff4d8);
   }
 
+  public setVisualSeason(season: SeasonId): void {
+    if (this.activeSeason === season) return;
+    this.activeSeason = season;
+    this.seasonalAtmosphere.setSeason(season);
+    this.applySeasonFoliage(season);
+    this.applyDayNightLighting();
+  }
+
+  private applySeasonFoliage(season: SeasonId): void {
+    const sp = SEASON_DEFS[season].palette;
+    if (this.hillsideWoodsMesh && this.hillsideBaseColors.length > 0) {
+      const tint = new THREE.Color(sp.hillTint[0], sp.hillTint[1], sp.hillTint[2]);
+      const c = new THREE.Color();
+      for (let i = 0; i < this.hillsideBaseColors.length; i++) {
+        c.copy(this.hillsideBaseColors[i]!).multiply(tint);
+        if (sp.snowCoverage > 0) c.lerp(new THREE.Color(0xeef4fa), sp.snowCoverage * 0.42);
+        this.hillsideWoodsMesh.setColorAt(i, c);
+      }
+      if (this.hillsideWoodsMesh.instanceColor) this.hillsideWoodsMesh.instanceColor.needsUpdate = true;
+    }
+    for (const entry of this.groveTintMats) {
+      const targetHex =
+        entry.key === 'tree_blossom'
+          ? sp.foliageBlossom
+          : entry.key === 'tree_gold'
+            ? sp.foliageGold
+            : sp.foliageOlive;
+      entry.mat.color.copy(new THREE.Color(targetHex));
+      if (sp.snowCoverage > 0) {
+        entry.mat.color.lerp(new THREE.Color(0xf0f5fa), sp.snowCoverage * 0.28);
+      }
+    }
+  }
+
+  public setActiveFestival(festival: ActiveFestivalState | null): void {
+    this.activeFestivalState = festival;
+    this.syncFestivalDecor();
+  }
+
+  private syncFestivalDecor(): void {
+    const fest = this.activeFestivalState;
+    const key = fest ? `${fest.id}_${fest.kind}_${fest.venueBuildingId}` : '';
+    if (key === this.festivalDecorKey) return;
+    this.festivalDecorKey = key;
+    if (this.festivalDecorHandle) {
+      this.festivalDecorHandle.group.parent?.remove(this.festivalDecorHandle.group);
+      this.festivalDecorHandle.dispose();
+      this.festivalDecorHandle = null;
+    }
+    if (!fest) return;
+    const venue = this.geometry.buildings.find((b) => b.id === fest.venueBuildingId);
+    if (!venue) return;
+    const def = BUILDING_DEFS[venue.defId];
+    const { w, d } = getFootprintSize(def.width, def.depth, venue.rotation);
+    const [x0, z0] = gridToWorldCenter(venue.gx, venue.gz);
+    const cx = x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5;
+    const cz = z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5;
+    const frontZ = Math.max(4, def.depth * MAP_CONFIG.cellSize * 0.5 - 0.5);
+    const handle = buildFestivalVenueDecor(fest.kind, frontZ);
+    const yawRad = venue.yawDeg !== undefined ? (venue.yawDeg * Math.PI) / 180 : venue.rotation * (Math.PI * 0.5);
+    handle.group.position.set(cx, 0, cz);
+    handle.group.rotation.y = yawRad;
+    this.scene.add(handle.group);
+    this.festivalDecorHandle = handle;
+  }
+
   private buildTerrainAndRiver(): void {
     const size = 1480;
     const geo = valleyGeometry(size);
-    const terrain = new THREE.Mesh(geo, createTerrainMaterial());
+    const terrainMat = createTerrainMaterial();
+    this.terrainUniforms = terrainMat.uniforms;
+    const terrain = new THREE.Mesh(geo, terrainMat.mat);
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
@@ -789,6 +884,8 @@ export class CityRenderer {
       woods.setMatrixAt(i, matrix);
       woods.setColorAt(i, colors[i]!);
     });
+    this.hillsideWoodsMesh = woods;
+    this.hillsideBaseColors = colors.map((c) => c.clone());
     this.scene.add(woods);
   }
 
@@ -829,7 +926,12 @@ export class CityRenderer {
         if (!m.isMesh) return;
         const geo = m.geometry.clone();
         geo.applyMatrix4(m.matrixWorld);
-        const im = new THREE.InstancedMesh(geo, m.material, list.length);
+        const clonedMat = (m.material as THREE.MeshStandardNodeMaterial).clone();
+        const isCanopy = clonedMat.color && clonedMat.color.g > clonedMat.color.r * 0.88;
+        if (isCanopy) {
+          this.groveTintMats.push({ key, mat: clonedMat, baseColor: clonedMat.color.clone() });
+        }
+        const im = new THREE.InstancedMesh(geo, clonedMat, list.length);
         im.castShadow = true;
         im.receiveShadow = true;
         list.forEach((p, idx) => {
@@ -1738,6 +1840,8 @@ export class CityRenderer {
           root.add(buildMixedShophouseMesh(b, isNightNow));
         } else if (isProceduralLandscapeDef(b.defId)) {
           root.add(buildLandscapeMesh(b.defId));
+        } else if (isMajorProjectDef(b.defId)) {
+          root.add(buildMajorProjectMesh(b.defId, isNightNow));
         } else {
           const modelKey = b.defId === 'landmark_cathedral' ? 'cathedral_exterior' : def.modelKey;
           const tmpl = this.templates.get(modelKey);
@@ -1876,8 +1980,11 @@ export class CityRenderer {
     return this.residentGroup.getActiveSeatedCount();
   }
 
-  public syncResidents(buf: Float32Array, hour: number, reset: boolean): void {
+  public syncResidents(buf: Float32Array, hour: number, reset: boolean, visualSeason?: SeasonId): void {
     this.simHour = hour;
+    if (visualSeason && visualSeason !== this.activeSeason) {
+      this.setVisualSeason(visualSeason);
+    }
     this.residentGroup.sync(buf, reset);
 
     // Seat real `shopping` (activityCode === 4) customers onto the nearest shop's outdoor patio chairs
@@ -2939,6 +3046,18 @@ export class CityRenderer {
         car.mesh.rotation.y = Math.atan2(dx, dz);
       }
 
+      const nightWeight =
+        this.lightingMode === 'night'
+          ? 1
+          : this.lightingMode === 'dusk'
+            ? 0.65
+            : this.lightingMode === 'day'
+              ? 0
+              : Math.max(0, Math.min(1, 1 - Math.sin(((this.simHour - 5.5) / 13.5) * Math.PI) * 1.4));
+      const anchor = this.viewMode === 'first_person_city' ? this.camera.position : this.camTarget;
+      this.seasonalAtmosphere.update(dt, anchor.x, anchor.z, nightWeight);
+      this.syncFestivalDecor();
+
       this.residentGroup.update(dt, this.camera.position, this.followResidentId);
       this.renderer.render(this.scene, this.camera);
     }
@@ -3143,6 +3262,11 @@ export class CityRenderer {
     for (const vis of this.buildingVisuals.values()) {
       vis.houseHandle?.dispose();
     }
+    if (this.festivalDecorHandle) {
+      this.festivalDecorHandle.dispose();
+      this.festivalDecorHandle = null;
+    }
+    this.seasonalAtmosphere.dispose();
     this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.residentGroup?.dispose();

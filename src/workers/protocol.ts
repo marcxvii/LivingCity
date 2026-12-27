@@ -13,6 +13,7 @@ import type { RoadSource } from '../world/autoRoad';
 import type { GridCell, RoadStyleId, RoadStyleSelection } from '../world/roadStyles';
 import type { HouseDesign } from '../house/houseTypes';
 import type { CommercialDesign } from '../content/commercial';
+import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
 
 export interface WorldGeometrySnapshot {
   version: number;
@@ -45,6 +46,9 @@ export type WorkerInboundMessage =
   | { type: 'TOGGLE_PIN_RESIDENT'; requestId: number; residentId: number }
   | { type: 'SET_BUILDING_DECOR_LOCK'; requestId: number; buildingId: number; locked: boolean }
   | { type: 'SET_BUILDING_PRESERVED'; requestId: number; buildingId: number; preserved: boolean }
+  | { type: 'TOGGLE_SPECIALTY'; requestId: number; specialtyId: CitySpecialtyId; enabled: boolean }
+  | { type: 'LAUNCH_FESTIVAL'; requestId: number; kind?: FestivalKind }
+  | { type: 'SET_SEASON_LOCK'; requestId: number; season: SeasonId | null }
   | { type: 'ACQUIRE_PROPERTY'; requestId: number; buildingId: number }
   | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }
@@ -60,6 +64,6 @@ export type WorkerInboundMessage =
 export type WorkerOutboundMessage =
   | { type: 'HUD_SNAPSHOT'; hud: HudSnapshot }
   | { type: 'WORLD_GEOMETRY'; geometry: WorldGeometrySnapshot }
-  | { type: 'RENDER_SYNC'; reset: boolean; residents: Float32Array; hour: number; day: number }
+  | { type: 'RENDER_SYNC'; reset: boolean; residents: Float32Array; hour: number; day: number; visualSeason: SeasonId }
   | { type: 'COMMAND_RESULT'; requestId: number; result: CommandResult }
   | { type: 'SAVE_READY'; slotId: string; state: CitySimState };
