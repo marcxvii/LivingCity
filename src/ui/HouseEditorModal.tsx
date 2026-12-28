@@ -59,6 +59,34 @@ import {
   resetDesignToRectangle,
 } from '../house/housePresets';
 import { mirrorHouseDesign } from '../house/houseTransforms';
+import { HouseToolsBar, HouseToolsSelectionBar } from './HouseToolsBar';
+import {
+  DEFAULT_SNAP_CONFIG,
+  applyGroupMove,
+  applyGroupRotate,
+  buildWallFromSample,
+  cloneHouseDesignSnapshot,
+  deleteSelectedFurniture,
+  getFloorFurniture,
+  getItemsInMarquee,
+  previewContinuousFurniture,
+  previewContinuousWindow,
+  sampleFromFurniture,
+  sampleFromWall,
+  sampleFromWindow,
+  snapWallEndpoint,
+  summarizeSelectionCost,
+  toggleSelectionId,
+  type BuildToolMode,
+  type ContinuousFurniturePreview,
+  type ContinuousWindowPreview,
+  type EyedropperSample,
+  type GroupMoveResult,
+  type SelectionBox,
+  type SnapConfig,
+  type SnapGuide,
+  type SnapStepM,
+} from '../house/houseTools';
 import {
   HOUSE_LIMITS,
   type FootprintPoint,
@@ -100,7 +128,15 @@ type DragPreviewState = {
 
 type DragState =
   | null
-  | { kind: 'furniture'; itemId: string; offsetX: number; offsetZ: number; snapshot: HouseDesign }
+  | {
+      kind: 'furniture';
+      anchorId: string;
+      dragIds: string[];
+      offsetX: number;
+      offsetZ: number;
+      snapshot: HouseDesign;
+      floor: 1 | 2;
+    }
   | {
       kind: 'wall_move';
       edge: FootprintEdge;
@@ -147,11 +183,42 @@ export function HouseEditorModal() {
   const [pendingConfirm, setPendingConfirm] = useState<
     null | { kind: 'delete_upper' } | { kind: 'remove_last_stair'; stairId: string }
   >(null);
+  // `02-19` build tools state
+  const [toolMode, setToolMode] = useState<BuildToolMode>('select');
+  const [snapConfig, setSnapConfig] = useState<SnapConfig>(DEFAULT_SNAP_CONFIG);
+  const [sample, setSample] = useState<EyedropperSample | null>(null);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [marqueeBox, setMarqueeBox] = useState<SelectionBox | null>(null);
+  const [hoverLocal, setHoverLocal] = useState<{ x: number; z: number } | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [groupConflictMsg, setGroupConflictMsg] = useState<string | null>(null);
+  const [furnPreview, setFurnPreview] = useState<ContinuousFurniturePreview | null>(null);
+  const [winPreview, setWinPreview] = useState<ContinuousWindowPreview | null>(null);
+  const [groupPreview, setGroupPreview] = useState<GroupMoveResult | null>(null);
+  const [wallCursor, setWallCursor] = useState<{ x: number; z: number } | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStateRef = useRef<DragState>(null);
   const dragPreviewRef = useRef<DragPreviewState | null>(null);
   dragPreviewRef.current = dragPreview;
+  const toolModeRef = useRef(toolMode);
+  toolModeRef.current = toolMode;
+  const sampleRef = useRef<EyedropperSample | null>(sample);
+  sampleRef.current = sample;
+  const snapConfigRef = useRef<SnapConfig>(snapConfig);
+  snapConfigRef.current = snapConfig;
+  const selectedItemIdsRef = useRef<string[]>(selectedItemIds);
+  selectedItemIdsRef.current = selectedItemIds;
+  const designRef = useRef(design);
+  designRef.current = design;
+  const drawWallStartRef = useRef<{ x: number; z: number } | null>(drawWallStart);
+  drawWallStartRef.current = drawWallStart;
+  const groupPreviewRef = useRef<GroupMoveResult | null>(null);
+  groupPreviewRef.current = groupPreview;
+  const marqueeActiveRef = useRef<{ pointerId: number; startX: number; startZ: number } | null>(null);
+  const marqueeBoxRef = useRef<SelectionBox | null>(null);
+  marqueeBoxRef.current = marqueeBox;
+  const hasUpperFloorRef = useRef(false);
 
   const buildingDefId = useMemo(() => {
     const b = hud?.selectedBuilding;
@@ -176,28 +243,11 @@ export function HouseEditorModal() {
   const maxHalfW = maxBounds.maxW * 0.5;
   const maxHalfD = maxBounds.maxD * 0.5;
 
-  // Cancel active wall drag immediately on Escape key (capture phase stops GameController closing the editor!)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && dragStateRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        const ds = dragStateRef.current;
-        if (ds.kind === 'furniture' || ds.kind === 'window_slide') {
-          setDesign(ds.snapshot);
-        }
-        dragStateRef.current = null;
-        setDragPreview(null);
-        setDragNotice('已取消本次拖拽，原有布局与家具均未改变');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
-
   const hasUpperFloor = Boolean(design.upperFloor);
   const effectiveFloor: 1 | 2 = hasUpperFloor ? activeFloor : 1;
+  hasUpperFloorRef.current = hasUpperFloor;
+  const effectiveFloorRef = useRef<1 | 2>(1);
+  effectiveFloorRef.current = effectiveFloor;
   const upperRoomsSummary = useMemo(() => {
     const u = design.upperFloor;
     if (!u) return { furnCount: 0, beds: 0, stairCount: 0, balconyCount: 0, costDelta: 0 };
@@ -240,6 +290,8 @@ export function HouseEditorModal() {
     setHistory((h) => h.slice(0, -1));
     setFuture((f) => [design, ...f]);
     setDesign(prev);
+    setGroupConflictMsg(null);
+    setDragNotice('已撤销上一步操作');
   };
 
   const handleRedo = () => {
@@ -248,6 +300,8 @@ export function HouseEditorModal() {
     setFuture((f) => f.slice(1));
     setHistory((h) => [...h, design]);
     setDesign(next);
+    setGroupConflictMsg(null);
+    setDragNotice('已重做上一步操作');
   };
 
   const switchCamera = (mode: HouseEditorCameraMode) => {
@@ -257,6 +311,19 @@ export function HouseEditorModal() {
 
   const addFurniture = (defId: FurnitureDefId) => {
     const def = FURNITURE_DEFS[defId];
+    if (toolModeRef.current === 'continuous_furniture') {
+      // In continuous placement mode, catalog click only updates the brush sample (do not pile at center!)
+      setSample({
+        kind: 'furniture',
+        defId,
+        rotDeg: 0,
+        floor: effectiveFloorRef.current,
+        label: `${def.name} · 0°`,
+      });
+      setGroupConflictMsg(null);
+      setDragNotice(`已切换连放样本为「${def.name}」，点击平面图连续放置（右键或 Esc 退出）`);
+      return;
+    }
     // Pick a sensible free spot near center or slightly offset from existing items
     let px = 0;
     let pz = 0;
@@ -295,26 +362,165 @@ export function HouseEditorModal() {
       const ub = computeFootprintBounds(design.upperFloor.footprint);
       const ucx = Math.round(((ub.minX + ub.maxX) * 0.5) * 10) / 10;
       const ucz = Math.round(((ub.minZ + ub.maxZ) * 0.5) * 10) / 10;
+      const item = { id, defId, x: ucx, z: ucz, rotDeg: 0 };
       applyChange({
         ...design,
         upperFloor: {
           ...design.upperFloor,
-          furniture: [...design.upperFloor.furniture, { id, defId, x: ucx, z: ucz, rotDeg: 0 }],
+          furniture: [...design.upperFloor.furniture, item],
         },
       });
+      setSample(sampleFromFurniture(item, effectiveFloor));
     } else {
+      const item = { id, defId, x: Math.round(px * 10) / 10, z: Math.round(pz * 10) / 10, rotDeg: 0 };
       applyChange({
         ...design,
-        furniture: [...design.furniture, { id, defId, x: Math.round(px * 10) / 10, z: Math.round(pz * 10) / 10, rotDeg: 0 }],
+        furniture: [...design.furniture, item],
       });
+      setSample(sampleFromFurniture(item, effectiveFloor));
     }
     setSelectedItemId(id);
+    setSelectedItemIds([id]);
+    setGroupConflictMsg(null);
   };
 
   const activeFurnitureList = useMemo(
     () => (effectiveFloor === 2 && design.upperFloor ? design.upperFloor.furniture : design.furniture),
     [design.furniture, design.upperFloor, effectiveFloor],
   );
+  const selectedIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
+  const selectionSummary = useMemo(
+    () => summarizeSelectionCost(design, effectiveFloor, selectedIdSet),
+    [design, effectiveFloor, selectedIdSet],
+  );
+
+  // Keep single selection and multi-selection in sync (wall IDs clear furniture group selection)
+  useEffect(() => {
+    if (!selectedItemId) {
+      setSelectedItemIds((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    setSelectedItemIds((prev) => {
+      if (prev.includes(selectedItemId) && prev.length > 0) return prev;
+      return activeFurnitureList.some((f) => f.id === selectedItemId) ? [selectedItemId] : [];
+    });
+  }, [selectedItemId, activeFurnitureList]);
+
+  const switchFloor = (floor: 1 | 2) => {
+    setActiveFloor(floor);
+    setSelectedItemId(null);
+    setSelectedItemIds([]);
+    setGroupConflictMsg(null);
+    setFurnPreview(null);
+    setWinPreview(null);
+    setSnapGuides([]);
+    setMarqueeBox(null);
+    setWallCursor(null);
+    setDrawWallStart(null);
+  };
+
+  const clearBuildPreview = () => {
+    setFurnPreview(null);
+    setWinPreview(null);
+    setSnapGuides([]);
+    setWallCursor(null);
+    setMarqueeBox(null);
+    marqueeActiveRef.current = null;
+  };
+
+  const handleChangeToolMode = (mode: BuildToolMode) => {
+    setToolMode(mode);
+    setDrawWallStart(null);
+    setWallCursor(null);
+    setFurnPreview(null);
+    setWinPreview(null);
+    setSnapGuides([]);
+    setMarqueeBox(null);
+    setGroupConflictMsg(null);
+    marqueeActiveRef.current = null;
+    if (mode !== 'select') {
+      setDrawWallMode(false);
+      setSelectedEdgeIndex(null);
+    }
+  };
+
+  const handleRotateSample = () => {
+    const s = sampleRef.current;
+    if (!s || s.kind !== 'furniture') return;
+    const nextRot = (s.rotDeg + 45) % 360;
+    const next: EyedropperSample = {
+      ...s,
+      rotDeg: nextRot,
+      label: `${FURNITURE_DEFS[s.defId].name} · ${nextRot}°`,
+    };
+    setSample(next);
+  };
+
+  const handleRotateGroup = (deltaDeg: number) => {
+    const ids = selectedItemIdsRef.current;
+    if (ids.length === 0) return;
+    const res = applyGroupRotate(designRef.current, effectiveFloorRef.current, new Set(ids), deltaDeg);
+    if (res.ok) {
+      applyChange(res.nextDesign);
+      setGroupConflictMsg(null);
+    } else {
+      const msg = res.reason ?? '旋转后与墙体或其他家具冲突，已整组取消';
+      setGroupConflictMsg(msg);
+      setDragNotice(msg);
+    }
+  };
+
+  const handleDeleteGroup = () => {
+    const ids = selectedItemIdsRef.current;
+    if (ids.length === 0) return;
+    const res = deleteSelectedFurniture(designRef.current, effectiveFloorRef.current, new Set(ids));
+    if (res.deletedCount > 0) {
+      applyChange(res.nextDesign);
+      setSelectedItemId(null);
+      setSelectedItemIds([]);
+      setGroupConflictMsg(null);
+      setDragNotice(`已删除 ${res.deletedCount} 件家具（可点撤销恢复数量与费用）`);
+    }
+  };
+
+  const handleClearSelection = () => {
+    setSelectedItemId(null);
+    setSelectedItemIds([]);
+    setGroupConflictMsg(null);
+    setMarqueeBox(null);
+  };
+
+  const handleSampleSelected = () => {
+    const ids = selectedItemIdsRef.current;
+    if (ids.length !== 1) return;
+    const item = getFloorFurniture(designRef.current, effectiveFloorRef.current).find((f) => f.id === ids[0]);
+    if (!item) return;
+    setSample(sampleFromFurniture(item, effectiveFloorRef.current));
+    setFurnCat(FURNITURE_DEFS[item.defId].category);
+    setToolMode('continuous_furniture');
+    setGroupConflictMsg(null);
+    setDragNotice(`已取样「${FURNITURE_DEFS[item.defId].name}」，点击平面图连续放置（右键或 Esc 退出）`);
+  };
+
+  const findNearestFootprintEdge = (x: number, z: number, maxDistM = 0.55): FootprintEdge | null => {
+    let best: FootprintEdge | null = null;
+    let bestD = maxDistM;
+    for (const edge of footprintEdges) {
+      const dx = edge.x2 - edge.x1;
+      const dz = edge.z2 - edge.z1;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-8) continue;
+      const t = Math.max(0, Math.min(1, ((x - edge.x1) * dx + (z - edge.z1) * dz) / len2));
+      const px = edge.x1 + t * dx;
+      const pz = edge.z1 + t * dz;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < bestD) {
+        bestD = d;
+        best = edge;
+      }
+    }
+    return best;
+  };
   const selectedFurn = useMemo(
     () => activeFurnitureList.find((f) => f.id === selectedItemId) ?? null,
     [activeFurnitureList, selectedItemId],
@@ -339,7 +545,7 @@ export function HouseEditorModal() {
       stairs: bundle.stairs,
       balconies: bundle.balconies,
     });
-    setActiveFloor(2);
+    switchFloor(2);
     setDragNotice('已添加局部二层、室内楼梯与观景阳台（可随时撤销或切换楼层）');
   };
 
@@ -350,7 +556,7 @@ export function HouseEditorModal() {
       stairs: undefined,
       balconies: undefined,
     });
-    setActiveFloor(1);
+    switchFloor(1);
     setPendingConfirm(null);
     setDragNotice('已删除二层，点击「撤销」可完整恢复二层、楼梯、阳台与家具');
   };
@@ -462,74 +668,252 @@ export function HouseEditorModal() {
       setDesign(ds.snapshot);
     }
     dragStateRef.current = null;
+    groupPreviewRef.current = null;
     setDragPreview(null);
+    setGroupPreview(null);
+    setSnapGuides([]);
     setDragNotice('已取消本次拖拽，原有布局与家具均未改变');
   };
 
   const onSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button === 2) {
       e.preventDefault();
+      if (toolModeRef.current !== 'select') {
+        setToolMode('select');
+        setDrawWallStart(null);
+        clearBuildPreview();
+        return;
+      }
+      if (drawWallMode) {
+        setDrawWallMode(false);
+        setDrawWallStart(null);
+        setSnapGuides([]);
+        return;
+      }
       cancelActiveDrag();
       return;
     }
-    if (!drawWallMode) {
-      setSelectedEdgeIndex(null);
+    if (e.button !== 0) return;
+    const p = clientToLocal(e.clientX, e.clientY);
+    const mode = toolModeRef.current;
+
+    if (mode === 'eyedropper') return;
+
+    if (mode === 'continuous_furniture') {
+      const s = sampleRef.current;
+      if (!s || s.kind !== 'furniture') {
+        setDragNotice('请先用取样工具点击一件家具，或在家具目录选择样本');
+        return;
+      }
+      const preview = previewContinuousFurniture(
+        design,
+        effectiveFloor,
+        s,
+        p.x,
+        p.z,
+        makeHouseItemId('furn'),
+        snapConfigRef.current,
+      );
+      if (preview.ok) {
+        applyChange(preview.nextDesign);
+        setGroupConflictMsg(null);
+        setDragNotice(null);
+          const nextPreview = previewContinuousFurniture(
+          preview.nextDesign,
+          effectiveFloor,
+          s,
+          p.x,
+          p.z,
+          '__continuous_preview__',
+          snapConfigRef.current,
+        );
+        setFurnPreview(nextPreview);
+        setSnapGuides(nextPreview.snapGuides);
+      } else {
+        setFurnPreview(preview);
+        setSnapGuides(preview.snapGuides);
+        setDragNotice(preview.reason ?? '此处无法放置该家具（与墙体或其他家具冲突）');
+      }
       return;
     }
-    const p = clientToLocal(e.clientX, e.clientY);
-    const snapX = Math.max(-maxHalfW, Math.min(maxHalfW, Math.round(p.x * 2) / 2));
-    const snapZ = Math.max(-maxHalfD, Math.min(maxHalfD, Math.round(p.z * 2) / 2));
-    if (!drawWallStart) {
-      setDrawWallStart({ x: snapX, z: snapZ });
-    } else {
-      const dx = Math.abs(snapX - drawWallStart.x);
-      const dz = Math.abs(snapZ - drawWallStart.z);
-      const ex = dx >= dz ? snapX : drawWallStart.x;
-      const ez = dx >= dz ? drawWallStart.z : snapZ;
-      if (Math.hypot(ex - drawWallStart.x, ez - drawWallStart.z) >= 1.2) {
-        const wall: InteriorWall = {
-          id: makeHouseItemId('wall'),
-          x1: drawWallStart.x,
-          z1: drawWallStart.z,
-          x2: ex,
-          z2: ez,
-          hasDoor: true,
-          doorOffsetRatio: 0.5,
-          doorWidthM: 0.94,
-        };
+
+    if (mode === 'continuous_wall') {
+      const start = drawWallStartRef.current;
+      const snapped = snapWallEndpoint(design, p.x, p.z, snapConfigRef.current, maxHalfW, maxHalfD);
+      if (!start) {
+        setDrawWallStart({ x: snapped.x, z: snapped.z });
+        setSnapGuides(snapped.guides);
+        setWallCursor(null);
+        setDragNotice('已定起点，再点终点完成这段隔墙（右键或 Esc 退出）');
+      } else {
+        const ws = sampleRef.current?.kind === 'wall' ? sampleRef.current : null;
+        const wall = buildWallFromSample(start, { x: snapped.x, z: snapped.z }, ws, makeHouseItemId('wall'));
+        if (!wall) {
+          setDragNotice('内隔墙至少需要 1.2 米，请点更远的位置（右键或 Esc 退出）');
+          setSnapGuides(snapped.guides);
+          return;
+        }
         applyChange({ ...design, interiorWalls: [...design.interiorWalls, wall] });
-        setSelectedItemId(wall.id);
+        setDrawWallStart(null);
+        setWallCursor(null);
+        setSnapGuides(snapped.guides);
+        setDragNotice('已建好隔墙，可继续点两处画下一段（右键或 Esc 退出）');
       }
-      setDrawWallStart(null);
-      setDrawWallMode(false);
+      return;
     }
+
+    if (mode === 'continuous_window') {
+      const ws = sampleRef.current?.kind === 'window' ? sampleRef.current : null;
+      if (!ws) {
+        setDragNotice('请先用取样工具点击一扇窗户');
+        return;
+      }
+      const edge = findNearestFootprintEdge(p.x, p.z, 0.6);
+      if (!edge) {
+        setDragNotice('请点击外墙线段来连续加窗');
+        return;
+      }
+      const preview = previewContinuousWindow(
+        design,
+        edge,
+        ws,
+        p.x,
+        p.z,
+        makeHouseItemId('win'),
+        snapConfigRef.current,
+      );
+      if (preview.ok) {
+        applyChange(preview.nextDesign);
+        setDragNotice(null);
+        setWinPreview(null);
+      } else {
+        setWinPreview(preview);
+        setDragNotice(preview.reason ?? '此处无法加窗（与现有门窗重叠或墙段过短）');
+      }
+      return;
+    }
+
+    if (drawWallMode) {
+      const snapX = Math.max(-maxHalfW, Math.min(maxHalfW, Math.round(p.x * 2) / 2));
+      const snapZ = Math.max(-maxHalfD, Math.min(maxHalfD, Math.round(p.z * 2) / 2));
+      if (!drawWallStart) {
+        setDrawWallStart({ x: snapX, z: snapZ });
+      } else {
+        const dx = Math.abs(snapX - drawWallStart.x);
+        const dz = Math.abs(snapZ - drawWallStart.z);
+        const ex = dx >= dz ? snapX : drawWallStart.x;
+        const ez = dx >= dz ? drawWallStart.z : snapZ;
+        if (Math.hypot(ex - drawWallStart.x, ez - drawWallStart.z) >= 1.2) {
+          const wall: InteriorWall = {
+            id: makeHouseItemId('wall'),
+            x1: drawWallStart.x,
+            z1: drawWallStart.z,
+            x2: ex,
+            z2: ez,
+            hasDoor: true,
+            doorOffsetRatio: 0.5,
+            doorWidthM: 0.94,
+          };
+          applyChange({ ...design, interiorWalls: [...design.interiorWalls, wall] });
+          setSelectedItemId(wall.id);
+        }
+        setDrawWallStart(null);
+        setDrawWallMode(false);
+      }
+      return;
+    }
+
+    // Select mode: blank-area drag starts marquee multi-selection
+    setSelectedEdgeIndex(null);
+    setGroupConflictMsg(null);
+    svgRef.current?.setPointerCapture(e.pointerId);
+    marqueeActiveRef.current = { pointerId: e.pointerId, startX: p.x, startZ: p.z };
+    setMarqueeBox({ x0: p.x, z0: p.z, x1: p.x, z1: p.z });
   };
 
   const onSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const drag = dragStateRef.current;
-    if (!drag) return;
-    const p = clientToLocal(e.clientX, e.clientY);
-    if (drag.kind === 'furniture') {
-      const nx = Math.round((p.x - drag.offsetX) * 10) / 10;
-      const nz = Math.round((p.z - drag.offsetZ) * 10) / 10;
-      if (effectiveFloor === 2 && design.upperFloor) {
-        setDesign((prev) =>
-          prev.upperFloor
-            ? {
-                ...prev,
-                upperFloor: {
-                  ...prev.upperFloor,
-                  furniture: prev.upperFloor.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
-                },
-              }
-            : prev,
-        );
-      } else {
-        setDesign((prev) => ({
-          ...prev,
-          furniture: prev.furniture.map((it) => (it.id === drag.itemId ? { ...it, x: nx, z: nz } : it)),
-        }));
+    if (!drag) {
+      const p = clientToLocal(e.clientX, e.clientY);
+      setHoverLocal({ x: p.x, z: p.z });
+      const mq = marqueeActiveRef.current;
+      if (mq) {
+        setMarqueeBox({ x0: mq.startX, z0: mq.startZ, x1: p.x, z1: p.z });
+        return;
       }
+      const mode = toolModeRef.current;
+      if (mode === 'continuous_furniture') {
+        const s = sampleRef.current;
+        if (s && s.kind === 'furniture') {
+          const preview = previewContinuousFurniture(
+            design,
+            effectiveFloor,
+            s,
+            p.x,
+            p.z,
+            '__continuous_preview__',
+            snapConfigRef.current,
+          );
+          setFurnPreview(preview);
+          setSnapGuides(preview.snapGuides);
+        }
+        return;
+      }
+      if (mode === 'continuous_window') {
+        const ws = sampleRef.current;
+        if (ws && ws.kind === 'window') {
+          const edge = findNearestFootprintEdge(p.x, p.z, 0.6);
+          if (edge) {
+            setWinPreview(
+              previewContinuousWindow(
+                design,
+                edge,
+                ws,
+                p.x,
+                p.z,
+                '__window_preview__',
+                snapConfigRef.current,
+              ),
+            );
+          } else {
+            setWinPreview(null);
+          }
+        }
+        return;
+      }
+      if (mode === 'continuous_wall') {
+        const snapped = snapWallEndpoint(design, p.x, p.z, snapConfigRef.current, maxHalfW, maxHalfD);
+        setSnapGuides(snapped.guides);
+        if (drawWallStartRef.current) {
+          setWallCursor({ x: snapped.x, z: snapped.z });
+        }
+        return;
+      }
+      if (mode === 'eyedropper') {
+        setSnapGuides([]);
+      }
+      return;
+    }
+    const p = clientToLocal(e.clientX, e.clientY);
+    setHoverLocal({ x: p.x, z: p.z });
+    if (drag.kind === 'furniture') {
+      const anchor = getFloorFurniture(drag.snapshot, drag.floor).find((it) => it.id === drag.anchorId);
+      if (!anchor) return;
+      const rawX = p.x - drag.offsetX;
+      const rawZ = p.z - drag.offsetZ;
+      const res = applyGroupMove(
+        drag.snapshot,
+        drag.floor,
+        new Set(drag.dragIds),
+        rawX - anchor.x,
+        rawZ - anchor.z,
+        snapConfigRef.current,
+        drag.anchorId,
+      );
+      groupPreviewRef.current = res;
+      setGroupPreview(res);
+      setSnapGuides(res.snapGuides);
+      setGroupConflictMsg(res.ok ? null : res.reason ?? '组内有家具与内隔墙或其他家具冲突');
     } else if (drag.kind === 'wall_move') {
       const rawDelta = (p.x - drag.edge.midX) * drag.edge.outNx + (p.z - drag.edge.midZ) * drag.edge.outNz;
       const deltaM = Math.round(rawDelta * 4) / 4;
@@ -573,12 +957,33 @@ export function HouseEditorModal() {
   };
 
   const onSvgPointerUp = () => {
+    if (marqueeActiveRef.current && !dragStateRef.current) {
+      marqueeActiveRef.current = null;
+      const box = marqueeBoxRef.current;
+      if (
+        box &&
+        Math.abs(box.x1 - box.x0) > 0.2 &&
+        Math.abs(box.z1 - box.z0) > 0.2
+      ) {
+        const ids = getItemsInMarquee(design, effectiveFloor, box);
+        setSelectedItemIds(ids);
+        setSelectedItemId(ids[0] ?? null);
+        setGroupConflictMsg(null);
+        if (ids.length > 0) setDragNotice(`框选 ${ids.length} 件家具，可整组拖动、旋转或删除`);
+      } else {
+        setSelectedItemId(null);
+        setSelectedItemIds([]);
+      }
+      setMarqueeBox(null);
+      return;
+    }
     const drag = dragStateRef.current;
     if (!drag) return;
     dragStateRef.current = null;
     if (drag.kind === 'wall_move' || drag.kind === 'wall_wing') {
       const pv = dragPreviewRef.current;
       setDragPreview(null);
+      setSnapGuides([]);
       if (pv) {
         if (pv.ok) {
           setHistory((h) => [...h.slice(-24), drag.snapshot]);
@@ -591,14 +996,145 @@ export function HouseEditorModal() {
       }
       return;
     }
+    if (drag.kind === 'furniture') {
+      const res = groupPreviewRef.current;
+      groupPreviewRef.current = null;
+      setGroupPreview(null);
+      setSnapGuides([]);
+      if (!res) {
+        setDesign(drag.snapshot);
+        return;
+      }
+      if (!res.ok) {
+        setDesign(drag.snapshot);
+        const baseMsg = res.reason ?? `组内有 ${res.conflictCount} 件家具与内隔墙冲突`;
+        const msg = baseMsg.includes('取消') ? baseMsg : `${baseMsg}，已整组取消`;
+        setGroupConflictMsg(msg);
+        setDragNotice(msg);
+        return;
+      }
+      if (res.appliedDeltaX !== 0 || res.appliedDeltaZ !== 0) {
+        setHistory((h) => [...h.slice(-24), drag.snapshot]);
+        setFuture([]);
+        setDesign(clampDesignToBounds(res.nextDesign, maxBounds));
+        setGroupConflictMsg(null);
+        setDragNotice(null);
+      } else {
+        setDesign(drag.snapshot);
+        setGroupConflictMsg(null);
+      }
+      return;
+    }
     setHistory((h) => [...h.slice(-24), drag.snapshot]);
     setFuture([]);
+    setGroupConflictMsg(null);
   };
+
+  const handleRotateGroupRef = useRef(handleRotateGroup);
+  handleRotateGroupRef.current = handleRotateGroup;
+
+  useEffect(() => {
+    const setAlt = (active: boolean) => {
+      setSnapConfig((c) => (c.freeMoveBypass === active ? c : { ...c, freeMoveBypass: active }));
+    };
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setAlt(true);
+        return;
+      }
+      if (isTypingTarget(e.target)) return;
+      if (e.key === 'Escape') {
+        const ds = dragStateRef.current;
+        if (ds) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          if (ds.kind === 'furniture' || ds.kind === 'window_slide') {
+            setDesign(ds.snapshot);
+          }
+          dragStateRef.current = null;
+          groupPreviewRef.current = null;
+          setDragPreview(null);
+          setGroupPreview(null);
+          setSnapGuides([]);
+          setGroupConflictMsg(null);
+          setDragNotice('已取消本次拖拽，原有布局与家具均未改变');
+          return;
+        }
+        if (marqueeActiveRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          marqueeActiveRef.current = null;
+          setMarqueeBox(null);
+          return;
+        }
+        const mode = toolModeRef.current;
+        if (mode === 'eyedropper' || mode.startsWith('continuous_') || drawWallStartRef.current || drawWallMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setToolMode('select');
+          setDrawWallMode(false);
+          setDrawWallStart(null);
+          clearBuildPreview();
+          setGroupConflictMsg(null);
+          setDragNotice(null);
+        }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'i') {
+        e.preventDefault();
+        setToolMode((prev) => (prev === 'eyedropper' ? 'select' : 'eyedropper'));
+        setDrawWallStart(null);
+        clearBuildPreview();
+        return;
+      }
+      if (key === 'r') {
+        e.preventDefault();
+        const s = sampleRef.current;
+        if (s && s.kind === 'furniture') {
+          const nextRot = (s.rotDeg + 45) % 360;
+          setSample({ ...s, rotDeg: nextRot, label: `${FURNITURE_DEFS[s.defId].name} · ${nextRot}°` });
+        } else {
+          handleRotateGroupRef.current(45);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAlt(false);
+    };
+    const onBlur = () => setAlt(false);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [drawWallMode]);
 
   const doorPos = getOpeningWorldPos(design, design.frontDoor);
   const entryZoneCx = doorPos.x + doorPos.nx * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
   const entryZoneCz = doorPos.z + doorPos.nz * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
   const selectedEdge = selectedEdgeIndex !== null ? footprintEdges[selectedEdgeIndex] ?? null : null;
+  const displayFurnitureList = groupPreview
+    ? getFloorFurniture(groupPreview.previewDesign, effectiveFloor)
+    : activeFurnitureList;
+  const furnPreviewItem = furnPreview
+    ? getFloorFurniture(furnPreview.previewDesign, effectiveFloor).slice(-1)[0] ?? null
+    : null;
+  const winPreviewResolved = winPreview
+    ? resolveOpeningOnFootprint(winPreview.previewDesign, winPreview.window)
+    : null;
 
   if (!editingHouse) return null;
 
@@ -655,6 +1191,7 @@ export function HouseEditorModal() {
         <div className="lc-panel flex items-center gap-1.5 rounded-2xl px-2.5 py-1.5">
           <button
             type="button"
+            data-testid="undo-btn"
             disabled={history.length === 0}
             onClick={handleUndo}
             title="撤销上一步装修"
@@ -876,7 +1413,7 @@ export function HouseEditorModal() {
                         <button
                           type="button"
                           data-testid="floor-btn-1"
-                          onClick={() => { setActiveFloor(1); setSelectedItemId(null); }}
+                          onClick={() => switchFloor(1)}
                           className={`lc-btn rounded-lg py-1 text-[12px] font-bold ${effectiveFloor === 1 ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)]'}`}
                         >
                           1 层
@@ -884,7 +1421,7 @@ export function HouseEditorModal() {
                         <button
                           type="button"
                           data-testid="floor-btn-2"
-                          onClick={() => { setActiveFloor(2); setSelectedItemId(null); }}
+                          onClick={() => switchFloor(2)}
                           className={`lc-btn rounded-lg py-1 text-[12px] font-bold ${effectiveFloor === 2 ? 'bg-[var(--lc-accent)] text-white' : 'bg-[var(--lc-surface-soft)]'}`}
                         >
                           2 层
@@ -1180,7 +1717,7 @@ export function HouseEditorModal() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setDrawWallMode((v) => !v); setDrawWallStart(null); }}
+                    onClick={() => { setDrawWallMode((v) => !v); setDrawWallStart(null); setToolMode('select'); setFurnPreview(null); setWinPreview(null); setSnapGuides([]); }}
                     className={`lc-btn flex items-center justify-center gap-1.5 rounded-xl border py-1.5 font-semibold ${
                       drawWallMode
                         ? 'border-[#c98b24] bg-[var(--lc-amber-soft)] text-[#8a5210]'
@@ -1520,7 +2057,7 @@ export function HouseEditorModal() {
                 <div className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1">面积 <span className="font-bold">{evaluation.floorAreaM2}㎡</span></div>
                 <div className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1">户型 <span className="font-bold">{evaluation.bedroomCount}室/{evaluation.bedCapacity}床</span></div>
                 <div className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1">舒适度 <span className="font-bold">{evaluation.comfortScore}</span></div>
-                <div className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1">估值 <span className="font-bold">${evaluation.estimatedValue}</span></div>
+                <div className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1">估值 <span data-testid="evaluation-estimated-value" className="font-bold">${evaluation.estimatedValue}</span></div>
               </div>
             </div>
           </div>
@@ -1532,7 +2069,7 @@ export function HouseEditorModal() {
 
         {/* Right Interactive 2D Floorplan SVG (matches 3D & eye-level identically!) */}
         {cameraMode !== 'eye' && (
-          <div className="lc-panel pointer-events-auto flex flex-col rounded-2xl p-3">
+          <div className="lc-panel lc-scroll pointer-events-auto flex max-h-full w-[340px] max-w-[340px] shrink-0 flex-col overflow-y-auto overflow-x-hidden rounded-2xl p-3">
             <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
               <div className="flex items-center gap-1.5">
                 <span className="font-bold">平面图 · {effectiveFloor === 2 ? '2 层' : shapeLabel}</span>
@@ -1540,14 +2077,14 @@ export function HouseEditorModal() {
                   <div className="flex rounded-lg bg-[var(--lc-surface-soft)] p-0.5 text-[11px] font-bold">
                     <button
                       type="button"
-                      onClick={() => { setActiveFloor(1); setSelectedItemId(null); }}
+                      onClick={() => switchFloor(1)}
                       className={`rounded-md px-1.5 py-0.5 ${effectiveFloor === 1 ? 'bg-white text-[var(--lc-accent)] shadow-sm' : 'text-[var(--lc-ink-muted)]'}`}
                     >
                       1F
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setActiveFloor(2); setSelectedItemId(null); }}
+                      onClick={() => switchFloor(2)}
                       className={`rounded-md px-1.5 py-0.5 ${effectiveFloor === 2 ? 'bg-white text-[var(--lc-accent)] shadow-sm' : 'text-[var(--lc-ink-muted)]'}`}
                     >
                       2F
@@ -1560,9 +2097,51 @@ export function HouseEditorModal() {
               </span>
             </div>
 
+            <div className="mb-1.5 w-full min-w-0">
+              <HouseToolsBar
+                toolMode={toolMode}
+                onChangeToolMode={handleChangeToolMode}
+                snapConfig={snapConfig}
+                onToggleSnap={() => setSnapConfig((c) => ({ ...c, enabled: !c.enabled }))}
+                onChangeSnapStep={(stepM: SnapStepM) => setSnapConfig((c) => ({ ...c, stepM }))}
+                sample={sample}
+                onRotateSample={sample?.kind === 'furniture' ? handleRotateSample : undefined}
+                onClearSample={() => setSample(null)}
+                hasFurnitureSample={sample?.kind === 'furniture'}
+                altBypassActive={snapConfig.freeMoveBypass}
+              />
+            </div>
+
+            {toolMode !== 'select' && (
+              <div className="mb-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-accent-soft)] px-2 py-1 text-[11px] leading-snug text-[var(--lc-accent)]">
+                {toolMode === 'eyedropper' && '取样：点击家具、内隔墙或窗户提取参数；右键/Esc 返回选择'}
+                {toolMode === 'continuous_furniture' && '连放家具：点击平面图放置，保持笔刷；右键/Esc 退出'}
+                {toolMode === 'continuous_wall' && '连墙：依次点击起点与终点；右键/Esc 退出'}
+                {toolMode === 'continuous_window' && '连窗：点击外墙线段加窗；右键/Esc 退出'}
+              </div>
+            )}
+
+            {groupPreview && !groupPreview.ok && (
+              <div
+                data-testid="group-conflict-banner"
+                role="alert"
+                className="mb-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
+              >
+                {groupConflictMsg ?? groupPreview.reason ?? '组内家具有冲突，松手将整组取消'} · 红色幽灵仅预览，松手整组取消
+              </div>
+            )}
+            {furnPreview && !furnPreview.ok && toolMode === 'continuous_furniture' && (
+              <div
+                data-testid="furn-preview-warn"
+                className="mb-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
+              >
+                {furnPreview.reason ?? '此处无法放置该家具'}
+              </div>
+            )}
+
             {dragPreview && (
               <div
-                className={`mb-1.5 flex items-center justify-between rounded-lg px-2 py-1 text-[11px] font-bold ${
+                className={`mb-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
                   dragPreview.ok
                     ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
                     : 'bg-[var(--lc-danger-soft)] text-[var(--lc-danger)]'
@@ -1576,25 +2155,60 @@ export function HouseEditorModal() {
                 <span className="opacity-80">Esc取消</span>
               </div>
             )}
-            {!dragPreview && dragNotice && (
-              <div className="mb-1.5 flex items-center justify-between rounded-lg bg-[#fdf3de] px-2 py-1 text-[11px] font-semibold text-[#8a5210]">
-                <span className="truncate">{dragNotice}</span>
+            {!dragPreview && dragNotice && !(groupConflictMsg && selectionSummary.count > 0 && dragNotice === groupConflictMsg) && (
+              <div className="mb-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg bg-[#fdf3de] px-2 py-1 text-[11px] font-semibold text-[#8a5210]">
+                <span className="min-w-0 flex-1 break-words">{dragNotice}</span>
                 <button type="button" onClick={() => setDragNotice(null)} className="ml-1 opacity-70 hover:opacity-100">×</button>
               </div>
             )}
 
             <svg
               ref={svgRef}
+              data-testid="house-plan-svg"
               width={svgSize}
               height={svgSize}
               viewBox={`0 0 ${svgSize} ${svgSize}`}
               onPointerDown={onSvgPointerDown}
               onPointerMove={onSvgPointerMove}
               onPointerUp={onSvgPointerUp}
-              onPointerLeave={() => { if (dragStateRef.current?.kind !== 'wall_move' && dragStateRef.current?.kind !== 'wall_wing') onSvgPointerUp(); }}
-              onContextMenu={(e) => { if (dragStateRef.current) { e.preventDefault(); cancelActiveDrag(); } }}
-              className="select-none rounded-xl border border-[var(--lc-border)] bg-[#f7f2e7]"
-              style={{ touchAction: 'none', cursor: drawWallMode ? 'crosshair' : 'default' }}
+              onPointerLeave={() => {
+                if (marqueeActiveRef.current) return;
+                if (
+                  dragStateRef.current &&
+                  dragStateRef.current.kind !== 'wall_move' &&
+                  dragStateRef.current.kind !== 'wall_wing'
+                ) {
+                  onSvgPointerUp();
+                }
+                if (!dragStateRef.current) {
+                  setFurnPreview(null);
+                  setWinPreview(null);
+                  setSnapGuides([]);
+                  setWallCursor(null);
+                  setHoverLocal(null);
+                }
+              }}
+              onContextMenu={(e) => {
+                if (dragStateRef.current) {
+                  e.preventDefault();
+                  cancelActiveDrag();
+                } else if (toolMode !== 'select') {
+                  e.preventDefault();
+                  handleChangeToolMode('select');
+                }
+              }}
+              className="mx-auto block shrink-0 select-none rounded-xl border border-[var(--lc-border)] bg-[#f7f2e7]"
+              style={{
+                touchAction: 'none',
+                cursor:
+                  drawWallMode || toolMode === 'continuous_wall' || toolMode === 'continuous_window'
+                    ? 'crosshair'
+                    : toolMode === 'continuous_furniture'
+                      ? 'copy'
+                      : toolMode === 'eyedropper'
+                        ? 'cell'
+                        : 'default',
+              }}
             >
               {/* Lot boundary guide so players clearly see max pull range */}
               <rect
@@ -1700,9 +2314,12 @@ export function HouseEditorModal() {
                     stroke={isSelEdge ? '#2c9e82' : 'transparent'}
                     strokeOpacity={isSelEdge ? 0.55 : 0}
                     strokeWidth={10}
-                    style={{ cursor: drawWallMode ? 'crosshair' : 'pointer' }}
+                    style={{ cursor: drawWallMode || toolMode === 'continuous_window' ? 'crosshair' : 'pointer' }}
+                    onPointerDown={(e) => {
+                      if (toolMode === 'select') e.stopPropagation();
+                    }}
                     onClick={(e) => {
-                      if (drawWallMode) return;
+                      if (drawWallMode || toolMode !== 'select') return;
                       e.stopPropagation();
                       setSelectedEdgeIndex(edge.index);
                       setTab('rooms');
@@ -1750,7 +2367,33 @@ export function HouseEditorModal() {
                 const isConf = conflictSet.has(w.id);
                 const door = getWallDoorSegment(w);
                 return (
-                  <g key={w.id} onClick={(e) => { e.stopPropagation(); setSelectedItemId(w.id); setTab('rooms'); }} style={{ cursor: 'pointer' }}>
+                  <g
+                    key={w.id}
+                    onPointerDown={(e) => {
+                      if (toolMode === 'eyedropper') {
+                        e.stopPropagation();
+                        if (e.button !== 0) return;
+                        setSample(sampleFromWall(w));
+                        setToolMode('continuous_wall');
+                        setDrawWallStart(null);
+                        setWallCursor(null);
+                        setFurnPreview(null);
+                        setWinPreview(null);
+                        setSnapGuides([]);
+                        setGroupConflictMsg(null);
+                        setDragNotice('已取样内隔墙，依次点击两点连续画墙（右键或 Esc 退出）');
+                        return;
+                      }
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (toolMode !== 'select') return;
+                      setSelectedItemId(w.id);
+                      setTab('rooms');
+                    }}
+                    style={{ cursor: toolMode === 'eyedropper' ? 'copy' : 'pointer' }}
+                  >
                     <line
                       x1={toSvgX(w.x1)} y1={toSvgY(w.z1)} x2={toSvgX(w.x2)} y2={toSvgY(w.z2)}
                       stroke={isConf ? '#d94b45' : isSel ? '#2c9e82' : '#5e5343'}
@@ -1782,9 +2425,32 @@ export function HouseEditorModal() {
                     fill={isWinConf ? '#d94b45' : '#7cc2d8'}
                     stroke="#fff"
                     strokeWidth={0.9}
-                    style={{ cursor: horiz ? 'ew-resize' : 'ns-resize' }}
+                    style={{
+                      cursor:
+                        toolMode === 'eyedropper'
+                          ? 'copy'
+                          : toolMode !== 'select'
+                            ? 'crosshair'
+                            : horiz
+                              ? 'ew-resize'
+                              : 'ns-resize',
+                    }}
                     onPointerDown={(e) => {
+                      if (toolMode === 'eyedropper') {
+                        e.stopPropagation();
+                        if (e.button !== 0) return;
+                        setSample(sampleFromWindow(win));
+                        setToolMode('continuous_window');
+                        setFurnPreview(null);
+                        setWinPreview(null);
+                        setSnapGuides([]);
+                        setGroupConflictMsg(null);
+                        setDragNotice('已取样窗户，点击任意外墙线段连续加窗（右键或 Esc 退出）');
+                        return;
+                      }
+                      if (toolMode !== 'select') return;
                       if (drawWallMode) return;
+                      if (e.button !== 0) return;
                       e.stopPropagation();
                       svgRef.current?.setPointerCapture(e.pointerId);
                       setSelectedEdgeIndex(wRes.edge.index);
@@ -1800,31 +2466,78 @@ export function HouseEditorModal() {
                 );
               })}
 
-              {/* Furniture items (draggable!) */}
-              {activeFurnitureList.map((item) => {
+              {/* Furniture items (draggable / group-draggable / eyedropper / continuous!) */}
+              {displayFurnitureList.map((item) => {
                 const def = FURNITURE_DEFS[item.defId];
-                const isSel = selectedItemId === item.id;
-                const isConf = conflictSet.has(item.id) || (dragPreview?.conflictItemIds.includes(item.id) ?? false);
+                const isSel = selectedItemId === item.id || selectedIdSet.has(item.id);
+                const isPreviewConflict = Boolean(
+                  groupPreview && !groupPreview.ok && groupPreview.conflictItemIds.includes(item.id),
+                );
+                const isConf =
+                  conflictSet.has(item.id) ||
+                  (dragPreview?.conflictItemIds.includes(item.id) ?? false) ||
+                  isPreviewConflict;
                 const fw = def.widthM * scale;
                 const fd = def.depthM * scale;
                 return (
                   <g
                     key={item.id}
+                    data-testid={`furniture-item-${item.id}`}
+                    data-item-id={item.id}
+                    data-def-id={item.defId}
+                    data-local-x={item.x}
+                    data-local-z={item.z}
                     transform={`translate(${toSvgX(item.x)} ${toSvgY(item.z)}) rotate(${-item.rotDeg})`}
-                    style={{ cursor: drawWallMode ? 'crosshair' : 'grab' }}
+                    style={{
+                      cursor:
+                        drawWallMode || toolMode === 'continuous_furniture' || toolMode === 'continuous_wall' || toolMode === 'continuous_window'
+                          ? 'crosshair'
+                          : toolMode === 'eyedropper'
+                            ? 'copy'
+                            : 'grab',
+                    }}
                     onPointerDown={(e) => {
+                      if (toolMode === 'eyedropper') {
+                        e.stopPropagation();
+                        if (e.button !== 0) return;
+                        const s = sampleFromFurniture(item, effectiveFloor);
+                        setSample(s);
+                        setFurnCat(def.category);
+                        setToolMode('continuous_furniture');
+                        setGroupConflictMsg(null);
+                        setDragNotice(`已取样「${def.name}」，点击平面图连续放置（右键或 Esc 退出）`);
+                        return;
+                      }
+                      if (toolMode !== 'select') return;
                       if (drawWallMode) return;
+                      if (e.button !== 0) return;
                       e.stopPropagation();
-                      svgRef.current?.setPointerCapture(e.pointerId);
                       const p = clientToLocal(e.clientX, e.clientY);
+                      if (e.shiftKey) {
+                        const nextSel = toggleSelectionId(selectedItemIdsRef.current, item.id, true);
+                        setSelectedItemIds(nextSel);
+                        setSelectedItemId(nextSel.includes(item.id) ? item.id : (nextSel[0] ?? null));
+                        setGroupConflictMsg(null);
+                        return;
+                      }
+                      svgRef.current?.setPointerCapture(e.pointerId);
+                      const currentSel = selectedItemIdsRef.current;
+                      const dragIds =
+                        currentSel.includes(item.id) && currentSel.length > 0 ? [...currentSel] : [item.id];
+                      setSelectedItemIds(dragIds);
                       setSelectedItemId(item.id);
                       setTab('furniture');
+                      setGroupConflictMsg(null);
+                      setDragNotice(null);
+                      groupPreviewRef.current = null;
                       dragStateRef.current = {
                         kind: 'furniture',
-                        itemId: item.id,
+                        anchorId: item.id,
+                        dragIds,
                         offsetX: p.x - item.x,
                         offsetZ: p.z - item.z,
-                        snapshot: structuredClone(design),
+                        snapshot: cloneHouseDesignSnapshot(design),
+                        floor: effectiveFloor,
                       };
                     }}
                   >
@@ -1873,8 +2586,145 @@ export function HouseEditorModal() {
                 </g>
               )}
 
+              {/* Snap alignment guides (`02-19`): wall=teal, furniture=amber */}
+              {snapGuides.map((g, idx) => {
+                const stroke = g.kind === 'item' ? '#c98b24' : '#2c9e82';
+                const x1 = g.axis === 'x' ? toSvgX(g.pos) : toSvgX(g.from);
+                const y1 = g.axis === 'x' ? toSvgY(g.from) : toSvgY(g.pos);
+                const x2 = g.axis === 'x' ? toSvgX(g.pos) : toSvgX(g.to);
+                const y2 = g.axis === 'x' ? toSvgY(g.to) : toSvgY(g.pos);
+                return (
+                  <line
+                    key={`snap_${idx}`}
+                    data-testid="snap-guide"
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke={stroke}
+                    strokeWidth={1.4}
+                    strokeDasharray="4 3"
+                    pointerEvents="none"
+                  />
+                );
+              })}
+
+              {/* Group move conflict ghosts: red rings around conflicting items + error marker */}
+              {groupPreview && !groupPreview.ok && (
+                <g pointerEvents="none" data-testid="group-conflict-ghost">
+                  {groupPreview.conflictItemIds.map((cid) => {
+                    const it = getFloorFurniture(groupPreview.previewDesign, effectiveFloor).find((f) => f.id === cid);
+                    if (!it) return null;
+                    const def = FURNITURE_DEFS[it.defId];
+                    const r = Math.max(def.widthM, def.depthM) * scale * 0.5 + 4;
+                    return (
+                      <circle
+                        key={`gconf_${cid}`}
+                        cx={toSvgX(it.x)}
+                        cy={toSvgY(it.z)}
+                        r={r}
+                        fill="rgba(217,75,69,0.12)"
+                        stroke="#d94b45"
+                        strokeWidth={2.4}
+                        strokeDasharray="4 2"
+                      />
+                    );
+                  })}
+                  {groupPreview.errorX !== undefined && groupPreview.errorZ !== undefined && (
+                    <g>
+                      <circle
+                        cx={toSvgX(groupPreview.errorX)}
+                        cy={toSvgY(groupPreview.errorZ)}
+                        r={11}
+                        fill="rgba(217,75,69,0.22)"
+                        stroke="#d94b45"
+                        strokeWidth={2}
+                      />
+                      <circle cx={toSvgX(groupPreview.errorX)} cy={toSvgY(groupPreview.errorZ)} r={3.5} fill="#d94b45" />
+                    </g>
+                  )}
+                </g>
+              )}
+
+              {/* Continuous furniture ghost preview */}
+              {toolMode === 'continuous_furniture' && furnPreview && furnPreviewItem && (
+                <g
+                  data-testid="furniture-ghost-preview"
+                  pointerEvents="none"
+                  transform={`translate(${toSvgX(furnPreviewItem.x)} ${toSvgY(furnPreviewItem.z)}) rotate(${-furnPreviewItem.rotDeg})`}
+                >
+                  <rect
+                    x={-(FURNITURE_DEFS[furnPreviewItem.defId].widthM * scale) * 0.5}
+                    y={-(FURNITURE_DEFS[furnPreviewItem.defId].depthM * scale) * 0.5}
+                    width={FURNITURE_DEFS[furnPreviewItem.defId].widthM * scale}
+                    height={FURNITURE_DEFS[furnPreviewItem.defId].depthM * scale}
+                    rx={2}
+                    fill={furnPreview.ok ? 'rgba(44,158,130,0.22)' : 'rgba(217,75,69,0.24)'}
+                    stroke={furnPreview.ok ? '#2c9e82' : '#d94b45'}
+                    strokeWidth={1.8}
+                    strokeDasharray="4 2"
+                  />
+                </g>
+              )}
+
+              {/* Continuous window ghost preview */}
+              {toolMode === 'continuous_window' && winPreview && winPreviewResolved && (
+                <g data-testid="window-ghost-preview" pointerEvents="none">
+                  {(() => {
+                    const horiz = winPreviewResolved.edge.axis === 'x';
+                    const len = winPreview.window.widthM * scale;
+                    return (
+                      <rect
+                        x={toSvgX(winPreviewResolved.x) - (horiz ? len * 0.5 : 4)}
+                        y={toSvgY(winPreviewResolved.z) - (horiz ? 4 : len * 0.5)}
+                        width={horiz ? len : 8}
+                        height={horiz ? 8 : len}
+                        rx={2}
+                        fill={winPreview.ok ? 'rgba(44,158,130,0.4)' : 'rgba(217,75,69,0.45)'}
+                        stroke={winPreview.ok ? '#2c9e82' : '#d94b45'}
+                        strokeWidth={1.8}
+                        strokeDasharray="3 2"
+                      />
+                    );
+                  })()}
+                </g>
+              )}
+
+              {/* Continuous wall in-progress line preview */}
+              {toolMode === 'continuous_wall' && drawWallStart && wallCursor && (
+                <g pointerEvents="none">
+                  <line
+                    x1={toSvgX(drawWallStart.x)}
+                    y1={toSvgY(drawWallStart.z)}
+                    x2={toSvgX(wallCursor.x)}
+                    y2={toSvgY(wallCursor.z)}
+                    stroke="#c98b24"
+                    strokeWidth={Math.max(4, HOUSE_LIMITS.interiorWallThicknessM * scale)}
+                    strokeOpacity={0.6}
+                    strokeDasharray="5 3"
+                  />
+                  <circle cx={toSvgX(wallCursor.x)} cy={toSvgY(wallCursor.z)} r={4} fill="#f7e3b6" stroke="#9b6216" strokeWidth={1.5} />
+                </g>
+              )}
+
+              {/* Marquee selection rectangle */}
+              {marqueeBox && (
+                <rect
+                  data-testid="marquee-rect"
+                  x={toSvgX(Math.min(marqueeBox.x0, marqueeBox.x1))}
+                  y={toSvgY(Math.min(marqueeBox.z0, marqueeBox.z1))}
+                  width={Math.abs(marqueeBox.x1 - marqueeBox.x0) * scale}
+                  height={Math.abs(marqueeBox.z1 - marqueeBox.z0) * scale}
+                  fill="rgba(44,158,130,0.14)"
+                  stroke="#2c9e82"
+                  strokeWidth={1.6}
+                  strokeDasharray="5 3"
+                  pointerEvents="none"
+                />
+              )}
+
               {/* Per-edge Move (●) and Wing/Courtyard Split-Pull (◆) Handles */}
-              {!drawWallMode && footprintEdges.map((edge) => {
+              {!drawWallMode && toolMode === 'select' && footprintEdges.map((edge) => {
                 const cursor = edge.axis === 'x' ? 'ns-resize' : 'ew-resize';
                 const ux = (edge.x2 - edge.x1) / edge.length;
                 const uz = (edge.z2 - edge.z1) / edge.length;
@@ -1979,8 +2829,25 @@ export function HouseEditorModal() {
                 <circle cx={toSvgX(drawWallStart.x)} cy={toSvgY(drawWallStart.z)} r={5} fill="#e39b2e" stroke="#fff" strokeWidth={1.5} />
               )}
             </svg>
-            <div className="mt-1.5 text-[11px] leading-snug text-[var(--lc-ink-muted)]">
-              <span className="font-bold text-[var(--lc-accent)]">●</span> 推整墙 · <span className="font-bold text-[#8a5210]">◆</span> 拉出侧翼或内推凹院（松手前 Esc 取消）· 拖拽蓝窗与家具微调。
+            {selectionSummary.count > 0 && (
+              <div className="mt-1.5 w-full min-w-0">
+                <HouseToolsSelectionBar
+                  selectedCount={selectionSummary.count}
+                  selectedCost={selectionSummary.totalCost}
+                  selectedBeds={selectionSummary.totalBeds}
+                  conflictMessage={groupConflictMsg}
+                  onRotateGroup={handleRotateGroup}
+                  onDeleteGroup={handleDeleteGroup}
+                  onClearSelection={handleClearSelection}
+                  onSampleSelected={selectionSummary.count === 1 ? handleSampleSelected : undefined}
+                />
+              </div>
+            )}
+            <div className="mt-1.5 min-w-0 break-words text-[11px] leading-snug text-[var(--lc-ink-muted)]">
+              <span className="font-bold text-[var(--lc-accent)]">●</span> 推整墙 · <span className="font-bold text-[#8a5210]">◆</span> 拉出侧翼或内推凹院（松手前 Esc 取消）· 拖拽蓝窗与家具微调 · <span className="font-bold">I</span> 取样 / <span className="font-bold">R</span> 旋转 / 按住 <span className="font-bold">Alt</span> 临时脱离吸附 · 空白拖拽框选，Shift 加选。
+              {hoverLocal && (
+                <span className="tabular-nums"> · 光标 ({hoverLocal.x.toFixed(2)}, {hoverLocal.z.toFixed(2)})</span>
+              )}
             </div>
           </div>
         )}
