@@ -138,20 +138,20 @@ export function createActiveFestival(
 /**
  * Records a real resident arriving at the festival venue.
  * Spend is strictly conserved: `resident.wealth -> treasury` (zero money invented).
- * Returns { firstTime, spend, tourism }.
+ * Returns { firstTime, spend }.
  */
 export function recordResidentFestivalVisit(
   state: CitySimState,
   resident: Resident,
   festival: ActiveFestivalState,
-): { firstTime: boolean; spend: number; tourism: number } {
+): { firstTime: boolean; spend: number } {
   const def = FESTIVAL_DEFS[festival.kind];
   const alreadyAttended = festival.attendeeIds.includes(resident.id);
   if (alreadyAttended) {
     // Still refresh fun/social gently on repeat visit without double-counting headcount
     resident.needs.fun = Math.min(100, resident.needs.fun + def.happinessBonus * 0.25);
     resident.needs.social = Math.min(100, resident.needs.social + def.socialBonus * 0.2);
-    return { firstTime: false, spend: 0, tourism: 0 };
+    return { firstTime: false, spend: 0 };
   }
 
   festival.attendeeIds.push(resident.id);
@@ -166,15 +166,6 @@ export function recordResidentFestivalVisit(
     state.totals.salesTax = round2(state.totals.salesTax + spend);
   }
 
-  // Real outside visitor inflow drawn by each actual resident gathering
-  const specMods = computeSpecialtyModifiers(state.activeSpecialties);
-  const seasonMult = SEASON_DEFS[getSeasonForDay(state.day).season].tourismMultiplier;
-  const tourism = round2(def.tourismPerAttendee * seasonMult * specMods.tourismMultiplier);
-  state.treasury = round2(state.treasury + tourism);
-  state.today.tourism = round2(state.today.tourism + tourism);
-  state.totals.tourism = round2(state.totals.tourism + tourism);
-  festival.tourismCollected = round2(festival.tourismCollected + tourism);
-
   // Authentic resident fulfillment & learning
   resident.needs.fun = Math.min(100, resident.needs.fun + def.happinessBonus);
   resident.needs.social = Math.min(100, resident.needs.social + def.socialBonus);
@@ -183,7 +174,7 @@ export function recordResidentFestivalVisit(
   }
   resident.happiness = Math.min(100, resident.happiness + Math.round(def.happinessBonus * 0.45));
 
-  return { firstTime: true, spend, tourism };
+  return { firstTime: true, spend };
 }
 
 export function archiveActiveFestival(

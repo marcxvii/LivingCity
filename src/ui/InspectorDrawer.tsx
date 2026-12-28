@@ -114,7 +114,7 @@ export function InspectorDrawer() {
                   正在承办：{hud.activeFestival.name}
                 </div>
                 <div className="mt-0.5 tabular-nums text-[var(--lc-ink-muted)]">
-                  真实到场 {hud.activeFestival.attendeeIds.length} 人 · 消费 ${Math.round(hud.activeFestival.residentSpendCollected)} · 游客 ${Math.round(hud.activeFestival.tourismCollected)}
+                  居民 {hud.activeFestival.attendeeIds.length} 人消费 ${Math.round(hud.activeFestival.residentSpendCollected)}，旅人消费 ${Math.round(hud.activeFestival.tourismCollected)}
                 </div>
                 <button
                   type="button"
@@ -280,6 +280,19 @@ export function InspectorDrawer() {
                       <p className="text-[var(--lc-accent)]">{t.expectations.map(id =>
                         (t.visited.includes(id) ? '已去过' : '想去') + BUILDING_DEFS[id].name).join('，')}</p>
                       <p>剩余预算 ${t.budget}　满意度 {t.satisfaction}</p>
+                      {t.application && (
+                        <div className="mt-1 space-y-1">
+                          <p className="font-bold">{t.application.persistent ? '特别想留下来' : '申请长居'}
+                            {t.application.renewals > 0 && '，已续住' + t.application.renewals + '晚，仍在等答复'}</p>
+                          <p>{t.housing ? '可入住' + t.housing : '暂无合适的空房，可以稍后再答复。'}</p>
+                          <div className="flex gap-2">
+                            <button className="lc-btn rounded-lg border px-3 py-1 disabled:opacity-50" disabled={!t.housing}
+                              onClick={() => gameController.decideStay(t.id, true)}>同意</button>
+                            <button className="lc-btn rounded-lg border px-3 py-1"
+                              onClick={() => gameController.decideStay(t.id, false)}>婉拒</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </section>
@@ -745,6 +758,8 @@ export function InspectorDrawer() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-[18px] font-bold">{r.name}</h2>
+                {r.settlement && <p className="text-[13px]">旅行时是{r.settlement.vocation}。
+                  {r.settlement.hours >= 24 && r.settlement.concern + '，正考虑搬回家乡。'}</p>}
                 <div className="mt-0.5 text-[13px] text-[var(--lc-ink-muted)]">
                   {r.gender === 'female' ? '女' : '男'} · {r.age}岁（{LIFE_STAGE_LABELS[r.lifeStage]}）· {NATIONALITY_LABELS[r.nationality ?? inferNationalityFromName(r.name)]} · {pers.label}
                 </div>

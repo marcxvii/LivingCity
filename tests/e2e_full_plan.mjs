@@ -157,8 +157,8 @@ try {
     { kind: 'building', defId: 'shop_convenience', gx: 21, gz: 32 },
     { kind: 'building', defId: 'park_small', gx: 25, gz: 29 },
   ], 4);
-  for (let i = 0; i < 12; i++) {
-    await page.evaluate(() => window.__livingCity.advanceHours(24 * 2));
+  for (let i = 0; i < 24; i++) {
+    await page.evaluate(() => window.__livingCity.advanceHours(24));
     await wait(250);
     if (await page.evaluate(() => window.__livingCity.getHud()?.milestone.unlockedIds.includes(1))) break;
   }
@@ -180,8 +180,8 @@ try {
     { kind: 'policy', id: 'free_transit', enabled: true },
     { kind: 'policy', id: 'edu_grant', enabled: true },
   ], 18);
-  for (let i = 0; i < 16; i++) {
-    await page.evaluate(() => window.__livingCity.advanceHours(24 * 3));
+  for (let i = 0; i < 48; i++) {
+    await page.evaluate(() => window.__livingCity.advanceHours(24));
     await wait(250);
     if (await page.evaluate(() => window.__livingCity.getHud()?.milestone.unlockedIds.includes(2))) break;
   }
@@ -203,8 +203,8 @@ try {
     { kind: 'building', defId: 'work_office', gx: 32, gz: 22 },
     { kind: 'building', defId: 'apartment_small', gx: 32, gz: 27 },
   ], 24);
-  for (let i = 0; i < 20; i++) {
-    await page.evaluate(() => window.__livingCity.advanceHours(24 * 3));
+  for (let i = 0; i < 60; i++) {
+    await page.evaluate(() => window.__livingCity.advanceHours(24));
     await wait(250);
     if (await page.evaluate(() => window.__livingCity.getHud()?.milestone.unlockedIds.includes(3))) break;
   }
@@ -221,8 +221,8 @@ try {
     { kind: 'building', defId: 'house_luxury', gx: 32, gz: 37 },
     { kind: 'policy', id: 'green_incentive', enabled: true },
   ], 28);
-  for (let i = 0; i < 20; i++) {
-    await page.evaluate(() => window.__livingCity.advanceHours(24 * 3));
+  for (let i = 0; i < 60; i++) {
+    await page.evaluate(() => window.__livingCity.advanceHours(24));
     await wait(250);
     if (await page.evaluate(() => window.__livingCity.getHud()?.milestone.unlockedIds.includes(4))) break;
   }
@@ -245,8 +245,8 @@ try {
     { kind: 'building', defId: 'shop_supermarket', gx: 37, gz: 32 },
     { kind: 'building', defId: 'civic_sports', gx: 37, gz: 37 },
   ], 30);
-  for (let i = 0; i < 24; i++) {
-    await page.evaluate(() => window.__livingCity.advanceHours(24 * 3));
+  for (let i = 0; i < 72; i++) {
+    await page.evaluate(() => window.__livingCity.advanceHours(24));
     await wait(240);
     if (await page.evaluate(() => window.__livingCity.getHud()?.milestone.unlockedIds.includes(6))) break;
   }

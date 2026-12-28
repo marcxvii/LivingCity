@@ -266,6 +266,7 @@ export interface Resident {
   // Trackers
   activityTimerHours: number;
   unhappyHours: number;
+  settlement?: { expectations: BuildingDefId[]; vocation: string; concern?: string; hours: number };
   workHoursToday: number;
   lastWagePaid: number;
   relationships: Record<number, number>;
@@ -500,6 +501,8 @@ export type Traveler = Pick<Resident, 'id' | 'name' | 'personality' | 'x' | 'z' 
   initialBudget: number;
   stayDaysLeft: number;
   satisfaction: number;
+  application?: { renewals: number; persistent: boolean };
+  festivalTripId?: number;
   checkoutAt: number;
   nextActionAt: number;
 };
@@ -637,7 +640,7 @@ export interface BusinessSummary {
 }
 
 export interface HudSnapshot {
-  travelers: Omit<Traveler, 'path'>[];
+  travelers: (Omit<Traveler, 'path'> & { housing?: string })[];
   cityName: string;
   gameMode: GameMode;
   entrepreneurshipEnabled: boolean;
@@ -756,6 +759,7 @@ export interface ActiveFestivalState {
   venueLabel: string;
   startedDay: number;
   endsAfterDay: number;
+  travelerIds?: number[];
   attendeeIds: number[];
   residentSpendCollected: number;
   tourismCollected: number;

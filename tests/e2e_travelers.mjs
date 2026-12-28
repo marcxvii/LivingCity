@@ -91,6 +91,28 @@ try {
   const after = await hud();
   assert.deepEqual(after.travelers,before.travelers);
   assert.equal(after.conservationDiff,0);
+  await page.evaluate(() => {
+    window.__livingCity.setSpeed(0);
+    window.__livingCity.placeBuilding('house_detached',33,32,0,true);
+  });
+  await page.waitForFunction(() => window.__livingCity.getHud().buildingCount === 6);
+  await select(1);
+  const panel = page.getByRole('region',{name:'短住旅人'});
+  const approve = panel.getByRole('button',{name:'同意',exact:true}).first();
+  await approve.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await page.screenshot({path:'tests/screenshots/settlement.png'});
+  const applicant = (await hud()).travelers.find(t => t.lodgingId === 1 && t.application);
+  await approve.click();
+  await page.waitForFunction(n => window.__livingCity.getHud().population === n,after.population + 1);
+  const settled = await hud();
+  assert.ok(!settled.travelers.some(t => t.id === applicant.id));
+  assert.equal(settled.conservationDiff,0);
+  await panel.getByRole('button',{name:'婉拒',exact:true}).first().click();
+  await page.waitForFunction(n => window.__livingCity.getHud().travelers.filter(t => t.application).length === n,
+    settled.travelers.filter(t => t.application).length - 1);
+  assert.equal((await hud()).population,settled.population);
+  console.log('Manual approval and refusal OK', applicant.name, applicant.housing, settled.population);
   assert.deepEqual([...consoleErrors,...pageErrors,...failedRequests],[]);
   console.log('Traveler stays, receipt, save/load and conservation OK');
 } finally {

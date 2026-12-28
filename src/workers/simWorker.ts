@@ -272,8 +272,11 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }
+    case 'DECIDE_STAY':
     case 'SET_BOOKINGS_PAUSED': {
-      const result = sim.setBookingsPaused(msg.buildingId, msg.paused);
+      const result = msg.type === 'DECIDE_STAY'
+        ? sim.decideStay(msg.travelerId, msg.accept)
+        : sim.setBookingsPaused(msg.buildingId, msg.paused);
       sendHud();
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;

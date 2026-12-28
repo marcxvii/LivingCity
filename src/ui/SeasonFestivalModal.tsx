@@ -153,13 +153,13 @@ export function SeasonFestivalModal() {
                       </div>
                     </div>
                     <div className="rounded-xl bg-white/80 p-2.5">
-                      <div className="text-[12px] text-[var(--lc-ink-muted)]">现场消费收入</div>
+                      <div className="text-[12px] text-[var(--lc-ink-muted)]">居民消费</div>
                       <div className="text-[18px] font-bold text-[var(--lc-ink)] tabular-nums">
                         ${Math.round(activeFestival.residentSpendCollected)}
                       </div>
                     </div>
                     <div className="rounded-xl bg-white/80 p-2.5">
-                      <div className="text-[12px] text-[var(--lc-ink-muted)]">带动外部游客</div>
+                      <div className="text-[12px] text-[var(--lc-ink-muted)]">旅人消费</div>
                       <div className="text-[18px] font-bold text-[#8a5210] tabular-nums">
                         ${Math.round(activeFestival.tourismCollected)}
                       </div>

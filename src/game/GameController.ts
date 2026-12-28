@@ -1087,6 +1087,12 @@ class GameController {
     this.post({ type: 'ACQUIRE_PROPERTY', requestId: reqId, buildingId });
   }
 
+  decideStay(travelerId: number, accept: boolean): void {
+    const requestId = this.reqSeq++;
+    this.pendingCommands.set(requestId, { kind: 'property' });
+    this.post({ type: 'DECIDE_STAY', requestId, travelerId, accept });
+  }
+
   setBookingsPaused(buildingId: number, paused: boolean): void {
     const requestId = this.reqSeq++;
     this.pendingCommands.set(requestId, { kind: 'property' });

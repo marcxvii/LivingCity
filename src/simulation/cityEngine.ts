@@ -2137,21 +2137,21 @@ export class CitySimulation {
     return mult;
   }
 
-  private spawnResident(home: BuildingInstance, birthParents?: [Resident, Resident]): Resident {
-    const gender: 'male' | 'female' = nextRandom(this.state.rng) > 0.5 ? 'female' : 'male';
-    const identity = pickMultinationalIdentity(
+  private spawnResident(home: BuildingInstance, birthParents?: [Resident, Resident], guest?: Traveler): Resident {
+    const gender: 'male' | 'female' = (guest ? guest.id % 2 : nextRandom(this.state.rng) > 0.5) ? 'female' : 'male';
+    const identity = guest ?? pickMultinationalIdentity(
       this.state.rng,
       gender,
       birthParents ? birthParents[0] : undefined,
     );
-    const name = identity.fullName;
-    const personality = pickOne(this.state.rng, PERSONALITY_IDS);
+    const name = 'fullName' in identity ? identity.fullName : identity.name;
+    const personality = guest?.personality ?? pickOne(this.state.rng, PERSONALITY_IDS);
     const age = birthParents ? 0 : randInt(this.state.rng, 21, 52);
     const lifeStage = deriveLifeStage(age);
     const edu: EducationLevel = birthParents
       ? 'basic'
       : nextRandom(this.state.rng) < 0.25 ? 'college' : 'basic';
-    const startWealth = birthParents
+    const startWealth = guest ? guest.budget : birthParents
       ? 0
       : round2(
           randRange(
@@ -2486,6 +2486,47 @@ export class CitySimulation {
       b.businessStatus !== 'suspended' && b.todayCustomers < this.shopLimit(b) && this.freeSeat(b) >= 0));
   }
 
+  private settlementHome(t: Traveler) {
+    if (this.state.residents.length >= ECONOMY_CONFIG.maxResidentsPhase1) return null;
+    // A new tenant must have at least three days of rent in hand.
+    return this.findFreeHome(-1, true) ?? this.state.buildings.find(b =>
+      b.property?.mode === 'rent' && !b.residentIds.length && b.roadConnected &&
+      getEffectiveHousingCap(b) > 0 && b.property.askingRentDaily * 3 <= t.budget);
+  }
+
+  decideStay(id: number, accept: boolean): CommandResult {
+    const t = this.state.travelers?.find(g => g.id === id);
+    if (!t?.application || t.stage !== 'resting' || t.checkoutAt <= this.state.totalHours)
+      return { ok: false, code: 'expired', message: '这份申请已失效' };
+    if (!accept) {
+      delete t.application;
+      t.checkoutAt = this.state.totalHours;
+      t.stayDaysLeft = 0;
+      t.nextActionAt = 0;
+      return { ok: true, code: 'declined', message: `已婉拒${t.name}的申请` };
+    }
+    const home = this.settlementHome(t);
+    if (!home) return { ok: false, code: 'no_home', message: '暂无合适的长住房，申请仍保留' };
+    const resident = this.spawnResident(home, undefined, t);
+    resident.settlement = { expectations: [...t.expectations], vocation: t.vocation, hours: 0 };
+    resident.x = t.x;
+    resident.z = t.z;
+    resident.targetBuildingId = t.lodgingId;
+    resident.activity = 'commuting_home';
+    this.assignPathToBuilding(resident, home);
+    const p = home.property;
+    if (p?.mode === 'rent') {
+      p.tenantResidentId = resident.id;
+      p.tenantFamilyId = resident.familyId;
+      p.tenantSinceDay = this.state.day;
+      p.leaseRentDaily = p.askingRentDaily;
+      p.unpaidRentDays = 0;
+      p.lastDecisionNote = `${t.name}签下长租，每天 $${p.askingRentDaily}`;
+    }
+    this.state.travelers = this.state.travelers!.filter(g => g.id !== id);
+    return { ok: true, code: 'settled', message: `${t.name}在${BUILDING_DEFS[home.defId].name}安了家` };
+  }
+
   private tickTravelers() {
     const s = this.state;
     const now = s.totalHours;
@@ -2502,6 +2543,7 @@ export class CitySimulation {
       }
       const target = t.targetBuildingId === null ? null : this.getBuildingById(t.targetBuildingId);
       const returnHome = () => {
+        delete t.festivalTripId;
         t.stage = 'returning';
         t.activity = 'commuting_home';
         return this.assignPathToBuilding(t, home);
@@ -2511,7 +2553,30 @@ export class CitySimulation {
       if (t.pathIndex < t.path.length || now < t.nextActionAt) return true;
       if (t.stage === 'visiting') return returnHome();
       if (t.stage === 'outbound') {
-        if (!this.canVisit(target, t.budget) || !t.stayDaysLeft) return returnHome();
+        const fest = s.activeFestival;
+        if (!t.stayDaysLeft) return returnHome();
+        if (t.festivalTripId !== undefined) {
+          const trip = t.festivalTripId;
+          delete t.festivalTripId;
+          if (!fest || fest.id !== trip || target.id !== fest.venueBuildingId) return returnHome();
+        }
+        if (fest && fest.venueBuildingId === target.id && !fest.travelerIds?.includes(t.id)) {
+          const price = FESTIVAL_DEFS[fest.kind].tourismPerAttendee;
+          if (t.budget >= price) {
+            this.chargeTraveler(t, price);
+            s.treasury = round2(s.treasury + price);
+            fest.tourismCollected += price;
+            (fest.travelerIds ??= []).push(t.id);
+            this.pushCityEvent(`${t.name}在${fest.name}花了 $${price}`, 'good');
+          }
+        }
+        if (!t.expectations.includes(target.defId) || t.visited.includes(target.defId)) {
+          t.activity = 'leisure';
+          t.stage = 'visiting';
+          t.nextActionAt = now + 2;
+          return true;
+        }
+        if (!this.canVisit(target, t.budget)) return returnHome();
         const price = BUILDING_DEFS[target.defId].itemPrice;
         if (price) {
           this.chargeTraveler(t, price);
@@ -2540,7 +2605,26 @@ export class CitySimulation {
         t.nextActionAt = now + 1;
         return true;
       }
+      if (t.stayDaysLeft && !t.application && t.satisfaction >= 70 &&
+          t.expectations.length && t.expectations.every(goal => t.visited.includes(goal))) {
+        t.application = { renewals: 0, persistent: t.satisfaction >= 95 };
+        this.pushCityEvent(`${t.name}想留下来，请到${BUILDING_DEFS[home.defId].name}查看长居申请`, 'good');
+      }
+      if (t.application && t.stayDaysLeft) return true;
       if (!t.stayDaysLeft) {
+        const a = t.application;
+        if (a && a.renewals < (a.persistent ? 3 : 1) && t.budget >= room.rate) {
+          this.chargeTraveler(t, room.rate);
+          s.treasury = round2(s.treasury + room.rate);
+          home.todayRevenue += room.rate;
+          a.renewals++;
+          t.checkoutAt = now + 24;
+          t.stayDaysLeft = 1;
+          this.pushCityEvent(`${t.name}又续住了一晚，还在等长居答复`, 'warn');
+          return true;
+        }
+        if (a) this.pushCityEvent(`${t.name}没等到答复，退房离开了`, 'warn');
+        delete t.application;
         const route = this.pathCache.findPath(this.roadSet, home.accessCell, entry);
         if (!route) return false;
         t.stage = 'leaving';
@@ -2554,6 +2638,16 @@ export class CitySimulation {
         return true;
       }
       if (s.hour >= 8 && s.hour < 19) {
+        const fest = s.activeFestival;
+        if (fest && !fest.travelerIds?.includes(t.id) && t.budget >= FESTIVAL_DEFS[fest.kind].tourismPerAttendee) {
+          const venue = this.getBuildingById(fest.venueBuildingId);
+          if (venue?.roadConnected && this.assignPathToBuilding(t, venue)) {
+            t.festivalTripId = fest.id;
+            t.stage = 'outbound';
+            t.activity = 'commuting_leisure';
+            return true;
+          }
+        }
         for (const goal of t.expectations) {
           if (t.visited.includes(goal)) continue;
           const place = s.buildings.find(b => b.defId === goal && this.canVisit(b, t.budget));
@@ -2622,6 +2716,28 @@ export class CitySimulation {
     this.evaluateMilestones();
   }
 
+  private checkSettlement(r: Resident, dt: number) {
+    const stay = r.settlement!;
+    const missing = stay.expectations.find(id => !this.state.buildings.some(b =>
+      b.defId === id && b.roadConnected && b.businessStatus !== 'suspended'));
+    const reason = missing ? `去不了${BUILDING_DEFS[missing].name}`
+      : r.workplaceId === null && r.lifeStage !== 'senior' ? '一直没找到工作'
+      : r.happiness < 35 ? '过得不开心' : undefined;
+    if (stay.concern !== reason) {
+      stay.hours = 0;
+      stay.concern = reason;
+    }
+    if (!reason) return;
+    const before = stay.hours;
+    stay.hours += dt;
+    if (before < 24 && stay.hours >= 24) {
+      const note = `${r.name}${reason}，再过两天还没好转就要搬走了`;
+      this.pushResidentEvent(r, note, 'move');
+      this.pushCityEvent(note, 'warn');
+    }
+    if (stay.hours >= 72) this.removeResident(r.id, `因${reason}，搬回了家乡`, false);
+  }
+
   private tickArrivals(dtHours: number): void {
     this.arrivalCooldownHours -= dtHours;
     this.state.arrivalCooldownHours = this.arrivalCooldownHours;
@@ -2633,6 +2749,13 @@ export class CitySimulation {
     }
 
     const freeHome = this.findFreeHome(-1, true);
+    const pending = this.state.travelers?.filter(t => t.application) ?? [];
+    if (pending.length) {
+      const vacancies = this.state.buildings.reduce((n, b) =>
+        b.roadConnected && (b.property?.mode ?? 'public') === 'public'
+          ? n + Math.max(0, getEffectiveHousingCap(b) - b.residentIds.length) : n, 0);
+      if (vacancies <= pending.length && pending.some(t => this.settlementHome(t))) return;
+    }
     if (!freeHome) {
       // Check if there is a vacant rent listing that an arriving resident can genuinely afford
       const rentHome = this.findAffordableRentalForArrival();
@@ -2885,6 +3008,8 @@ export class CitySimulation {
     for (const r of [...this.state.residents]) {
       if (r.health <= 0) {
         this.removeResident(r.id, '因健康状况恶化安详离世', true);
+      } else if (r.settlement) {
+        this.checkSettlement(r, dtHours);
       } else if (r.unhappyHours >= ECONOMY_CONFIG.emigrationUnhappyHours && r.lifeStage !== 'child') {
         this.removeResident(r.id, '因长期生活困窘或幸福度过低而迁出城市', false);
       }
@@ -4947,7 +5072,12 @@ export class CitySimulation {
       residentialSummaries,
       estimatedDailyNet,
       lastFullDayNet: lastHist?.netTreasury ?? 0,
-      travelers: (this.state.travelers ?? []).map(({ path, ...guest }) => guest),
+      travelers: (this.state.travelers ?? []).map(t => {
+        const { path, ...guest } = t;
+        const home = t.application && this.settlementHome(t);
+        return { ...guest, housing: home ? `${BUILDING_DEFS[home.defId].name} #${home.id}` +
+          (home.property?.mode === 'rent' ? `，每天 $${home.property.askingRentDaily}` : '') : undefined };
+      }),
       population: stats.population,
       housingCapacity,
       employedCount: stats.employedCount,

@@ -54,6 +54,7 @@ export type WorkerInboundMessage =
   | { type: 'LAUNCH_FESTIVAL'; requestId: number; kind?: FestivalKind }
   | { type: 'SET_SEASON_LOCK'; requestId: number; season: SeasonId | null }
   | { type: 'ACQUIRE_PROPERTY'; requestId: number; buildingId: number }
+  | { type: 'DECIDE_STAY'; requestId: number; travelerId: number; accept: boolean }
   | { type: 'SET_BOOKINGS_PAUSED'; requestId: number; buildingId: number; paused: boolean }
   | { type: 'SET_PROPERTY_MODE'; requestId: number; buildingId: number; mode: PropertyMode; askingRentDaily?: number; askingSalePrice?: number }
   | { type: 'UPDATE_PROPERTY_PRICE'; requestId: number; buildingId: number; askingRentDaily?: number; askingSalePrice?: number }

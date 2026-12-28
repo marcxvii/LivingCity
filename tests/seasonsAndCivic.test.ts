@@ -49,7 +49,7 @@ describe('02-10 四季、城市特色与公共活动', () => {
     const fest = st.activeFestival;
     if (fest) {
       expect(fest.attendeeIds.length).toBeGreaterThan(0);
-      expect(fest.tourismCollected).toBeGreaterThan(0);
+      expect(fest.tourismCollected).toBe(0);
     } else {
       // Festival may have already concluded onto history on day 7+
       expect((st.festivalHistory ?? []).length).toBeGreaterThanOrEqual(1);
