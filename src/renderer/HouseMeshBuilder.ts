@@ -12,6 +12,7 @@ import {
   INTERIOR_WALL_MATERIALS,
   ROOF_MATERIALS,
   type FloorMaterialId,
+  type InteriorWallMaterialId,
 } from '../content/furniture';
 import {
   computeFootprintBounds,
@@ -43,6 +44,7 @@ import {
   type HouseBalcony,
   type HouseDesign,
   type HouseStaircase,
+  type InteriorWall,
   type WallOpening,
 } from '../house/houseTypes';
 import {
@@ -54,6 +56,7 @@ import {
   resolveBayWindowGeometry,
   type ResolvedBayWindowGeometry,
 } from '../house/houseShapes';
+import { getWallFaceMaterial, resolvePropWorldPose } from '../house/roomStyling';
 import { buildAsymmetricRoofMesh, buildBayWindowMesh } from './houseShapeBuilders';
 import {
   buildFrontPorch,
@@ -223,6 +226,9 @@ function buildExteriorEdgeWithOpenings(
   roofMat?: THREE.Material,
   selectedItemId?: string | null,
   conflictItemIds?: ReadonlySet<string>,
+  wallFacePrefix?: 'ext' | 'uext',
+  floorLevel?: 1 | 2,
+  getIntFaceMat?: (faceKey: string) => THREE.Material,
 ): THREE.Group | null {
   const wallLen = edge.length;
   let capturedDoorLeaf: THREE.Group | null = null;
@@ -278,8 +284,13 @@ function buildExteriorEdgeWithOpenings(
     const cy = (y0 + y1) * 0.5;
     // Exterior half (+Z outward)
     addBox(wg, sw, sh, halfT, cx, cy, halfT * 0.5, extMat, trackGeo);
-    // Interior half (-Z inward)
-    addBox(wg, sw, sh, halfT, cx, cy, -halfT * 0.5, intMat, trackGeo, false, true);
+    // Interior half (-Z inward) - per-face material + raycast metadata (`02-21`)
+    const faceKey = wallFacePrefix ? `${wallFacePrefix}:${edge.index}` : undefined;
+    const faceMat = faceKey && getIntFaceMat ? getIntFaceMat(faceKey) : intMat;
+    const innerMesh = addBox(wg, sw, sh, halfT, cx, cy, -halfT * 0.5, faceMat, trackGeo, false, true);
+    if (faceKey) {
+      innerMesh.userData = { ...innerMesh.userData, wallFaceKey: faceKey, floorLevel: floorLevel ?? 1 };
+    }
   };
 
   // Convex corners extend +halfT to close seams cleanly; concave corners stop flush so nothing pokes into courtyards!
@@ -670,11 +681,16 @@ function buildFurnitureMesh(
   item: FurnitureItem,
   trackGeo: THREE.BufferGeometry[],
   trackMat: THREE.Material[],
+  opts?: { floor?: 1 | 2; host?: FurnitureItem },
 ): THREE.Group {
   const def = FURNITURE_DEFS[item.defId];
   const g = new THREE.Group();
-  const primary = makeStd(item.colorOverride ?? def.primaryColor, 0.68, 0.04);
-  const accent = makeStd(def.accentColor, 0.62, 0.08);
+  const tintHex = item.colorOverride;
+  const primary = makeStd(tintHex ?? def.primaryColor, 0.68, 0.04);
+  // When sofa/armchair is recolored, keep cushions in warm cream so they stay distinct from the body (`02-21`)
+  const accentHex =
+    tintHex && (item.defId === 'sofa' || item.defId === 'chair') ? '#f4efe6' : def.accentColor;
+  const accent = makeStd(accentHex, 0.62, 0.08);
   const wood = makeStd('#a37952', 0.58, 0.02);
   const darkWood = makeStd('#6e4e35', 0.62, 0.04);
   const brass = makeStd('#d6b468', 0.3, 0.72);
@@ -688,10 +704,12 @@ function buildFurnitureMesh(
       // Bed frame & headboard
       addBox(g, w, 0.22, d, 0, 0.18, 0, wood, trackGeo);
       addBox(g, w + 0.04, h, 0.12, 0, h * 0.5, -d * 0.5 + 0.06, darkWood, trackGeo);
-      // Mattress
-      addBox(g, w - 0.12, 0.24, d - 0.18, 0, 0.38, 0.04, primary, trackGeo);
-      // Folded quilt blanket
-      addBox(g, w - 0.08, 0.26, d * 0.62, 0, 0.4, d * 0.16, accent, trackGeo);
+      // Mattress (kept soft white when quilt is tinted)
+      const mattressMat = tintHex ? makeStd('#fffaf0', 0.92, 0) : primary;
+      if (tintHex) trackMat.push(mattressMat);
+      addBox(g, w - 0.12, 0.24, d - 0.18, 0, 0.38, 0.04, mattressMat, trackGeo);
+      // Folded quilt blanket (follows colorOverride tint)
+      addBox(g, w - 0.08, 0.26, d * 0.62, 0, 0.4, d * 0.16, tintHex ? primary : accent, trackGeo);
       // Pillows
       const pMat = makeStd('#fffcf7', 0.9, 0);
       trackMat.push(pMat);
@@ -865,6 +883,129 @@ function buildFurnitureMesh(
       addBox(g, 0.06, 0.24, 0.06, w * 0.42, 0.66, 0, brass, trackGeo);
       break;
     }
+    case 'prop_vase': {
+      const bodyGeo = new THREE.CylinderGeometry(0.045, 0.065, 0.22, 14);
+      const neckGeo = new THREE.CylinderGeometry(0.028, 0.04, 0.08, 12);
+      const stemGeo = new THREE.CylinderGeometry(0.008, 0.01, 0.2, 6);
+      trackGeo.push(bodyGeo, neckGeo, stemGeo);
+      const body = new THREE.Mesh(bodyGeo, accent);
+      body.position.y = 0.11;
+      const neck = new THREE.Mesh(neckGeo, accent);
+      neck.position.y = 0.24;
+      const stem = new THREE.Mesh(stemGeo, primary);
+      stem.position.set(0, 0.34, 0);
+      g.add(body, neck, stem);
+      for (const [lx, ly, lz, r] of [[-0.05, 0.4, 0.02, 0.05], [0.05, 0.42, -0.02, 0.055], [0, 0.46, 0, 0.045]] as Array<[number, number, number, number]>) {
+        const leafGeo = new THREE.SphereGeometry(r, 8, 6);
+        trackGeo.push(leafGeo);
+        const leaf = new THREE.Mesh(leafGeo, primary);
+        leaf.position.set(lx, ly, lz);
+        g.add(leaf);
+      }
+      break;
+    }
+    case 'prop_books': {
+      const colors = [def.primaryColor, def.accentColor, '#5e738c'];
+      for (let i = 0; i < 3; i++) {
+        const bm = makeStd(colors[i % colors.length]!, 0.8, 0);
+        trackMat.push(bm);
+        addBox(g, 0.24 - i * 0.02, 0.045, 0.18 - i * 0.01, 0, 0.025 + i * 0.048, 0, bm, trackGeo);
+      }
+      break;
+    }
+    case 'prop_mug_set': {
+      addBox(g, 0.24, 0.02, 0.17, 0, 0.01, 0, wood, trackGeo);
+      const mugGeo = new THREE.CylinderGeometry(0.038, 0.034, 0.075, 12);
+      trackGeo.push(mugGeo);
+      for (const mx of [-0.06, 0.06]) {
+        const mug = new THREE.Mesh(mugGeo, primary);
+        mug.position.set(mx, 0.06, 0);
+        g.add(mug);
+      }
+      const handleGeo = new THREE.TorusGeometry(0.022, 0.007, 6, 10);
+      trackGeo.push(handleGeo);
+      for (const mx of [-0.095, 0.095]) {
+        const handle = new THREE.Mesh(handleGeo, primary);
+        handle.position.set(mx * 1.02, 0.06, 0);
+        handle.rotation.y = Math.PI / 2;
+        g.add(handle);
+      }
+      break;
+    }
+    case 'prop_table_lamp': {
+      const baseGeo = new THREE.CylinderGeometry(0.07, 0.085, 0.035, 14);
+      const poleGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.24, 8);
+      const shadeGeo = new THREE.CylinderGeometry(0.07, 0.115, 0.14, 16);
+      trackGeo.push(baseGeo, poleGeo, shadeGeo);
+      const shadeMat = makeStd('#fff1cf', 0.45, 0, { emissive: '#ffcf78', emissiveIntensity: 0.9 });
+      trackMat.push(shadeMat);
+      const base = new THREE.Mesh(baseGeo, brass);
+      base.position.y = 0.018;
+      const pole = new THREE.Mesh(poleGeo, brass);
+      pole.position.y = 0.15;
+      const shade = new THREE.Mesh(shadeGeo, shadeMat);
+      shade.userData.lamp = true;
+      shade.position.y = 0.31;
+      g.add(base, pole, shade);
+      break;
+    }
+    case 'prop_candle': {
+      const glassGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.11, 12);
+      const waxGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.06, 12);
+      const flameGeo = new THREE.ConeGeometry(0.015, 0.045, 8);
+      trackGeo.push(glassGeo, waxGeo, flameGeo);
+      const glassMat = makeStd('#f6ead2', 0.25, 0.05, { transparent: true, opacity: 0.55 });
+      const flameMat = makeStd('#ffd27a', 0.5, 0, { emissive: '#ffb347', emissiveIntensity: 1.1 });
+      trackMat.push(glassMat, flameMat);
+      const glass = new THREE.Mesh(glassGeo, glassMat);
+      glass.position.y = 0.055;
+      const wax = new THREE.Mesh(waxGeo, primary);
+      wax.position.y = 0.035;
+      const flame = new THREE.Mesh(flameGeo, flameMat);
+      flame.position.y = 0.135;
+      flame.userData.lamp = true;
+      g.add(glass, wax, flame);
+      break;
+    }
+    case 'prop_succulent': {
+      const potGeo = new THREE.CylinderGeometry(0.06, 0.045, 0.09, 12);
+      trackGeo.push(potGeo);
+      const pot = new THREE.Mesh(potGeo, accent);
+      pot.position.y = 0.045;
+      g.add(pot);
+      for (const [lx, ly, lz, r] of [[0, 0.12, 0, 0.055], [-0.04, 0.11, 0.02, 0.04], [0.04, 0.11, -0.02, 0.04], [0, 0.15, 0.03, 0.035]] as Array<[number, number, number, number]>) {
+        const lg = new THREE.DodecahedronGeometry(r, 0);
+        trackGeo.push(lg);
+        const lm = new THREE.Mesh(lg, primary);
+        lm.position.set(lx, ly, lz);
+        g.add(lm);
+      }
+      break;
+    }
+    case 'prop_photo_frame': {
+      addBox(g, w, h, 0.02, 0, h * 0.5, 0, primary, trackGeo);
+      addBox(g, w - 0.055, h - 0.06, 0.024, 0, h * 0.5 + 0.005, 0.004, accent, trackGeo);
+      addBox(g, 0.05, 0.09, 0.05, 0, 0.045, -0.035, primary, trackGeo);
+      break;
+    }
+    case 'prop_fruit_bowl': {
+      const bowlGeo = new THREE.CylinderGeometry(0.12, 0.075, 0.075, 16);
+      trackGeo.push(bowlGeo);
+      const bowl = new THREE.Mesh(bowlGeo, primary);
+      bowl.position.y = 0.04;
+      g.add(bowl);
+      const fruitMat = makeStd('#f0a04a', 0.55, 0);
+      const appleMat = makeStd('#d9534f', 0.5, 0);
+      trackMat.push(fruitMat, appleMat);
+      const fGeo = new THREE.SphereGeometry(0.042, 10, 8);
+      trackGeo.push(fGeo);
+      for (const [lx, ly, lz, mat] of [[-0.04, 0.1, 0.02, fruitMat], [0.04, 0.1, 0.03, fruitMat], [0, 0.11, -0.04, appleMat]] as Array<[number, number, number, THREE.Material]>) {
+        const fruit = new THREE.Mesh(fGeo, mat);
+        fruit.position.set(lx, ly, lz);
+        g.add(fruit);
+      }
+      break;
+    }
     case 'painting': {
       addBox(g, w, h, 0.05, 0, 1.55, 0, primary, trackGeo, false);
       addBox(g, w - 0.12, h - 0.12, 0.06, 0, 1.55, 0.008, accent, trackGeo, false);
@@ -875,10 +1016,16 @@ function buildFurnitureMesh(
     }
   }
 
-  g.position.set(item.x, 0, item.z);
-  g.rotation.y = (item.rotDeg * Math.PI) / 180;
+  const host = opts?.host;
+  const mounted = Boolean(item.parentId && host);
+  const pose = mounted && host
+    ? resolvePropWorldPose(item, host)
+    : { x: item.x, y: 0, z: item.z, rotDeg: item.rotDeg };
+  g.position.set(pose.x, pose.y, pose.z);
+  g.rotation.y = (pose.rotDeg * Math.PI) / 180;
+  const floorLevel = opts?.floor ?? 1;
   g.traverse((o) => {
-    o.userData = { ...o.userData, furnitureId: item.id };
+    o.userData = { ...o.userData, furnitureId: item.id, floorLevel };
   });
   return g;
 }
@@ -929,6 +1076,25 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   });
   trackMat.push(extMat, intMat, roofMat, trimMat, stoneMat, doorWoodMat, shutterMat, brassMat, glassMat, floorMat);
 
+  // Per-wall-face interior material cache (`02-21`) — shared instances disposed with the handle.
+  const intMatCache = new Map<InteriorWallMaterialId, THREE.MeshStandardNodeMaterial>();
+  const getIntFaceMat = (faceKey: string): THREE.Material => {
+    const floorHint: 1 | 2 = faceKey.startsWith('u') ? 2 : 1;
+    const matId = getWallFaceMaterial(design, faceKey, floorHint);
+    if (matId === design.interiorWallMat) return intMat;
+    const cached = intMatCache.get(matId);
+    if (cached) return cached;
+    const swatch = getSwatchById(INTERIOR_WALL_MATERIALS, matId);
+    const mat = new THREE.MeshStandardNodeMaterial({
+      color: swatch.color,
+      roughness: swatch.roughness,
+      metalness: 0.02,
+    });
+    intMatCache.set(matId, mat);
+    trackMat.push(mat);
+    return mat;
+  };
+
   // Subtle green yard pad with stone edging for city placement harmony
   const poly = getHouseFootprint(design);
   const bounds = computeFootprintBounds(poly);
@@ -964,7 +1130,8 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     const rx = (r.x0 + r.x1) * 0.5;
     const rz = (r.z0 + r.z1) * 0.5;
     addBox(houseGroup, rw + 0.24, slabH, rd + 0.24, rx, -slabH * 0.5, rz, stoneMat, trackGeo, true, true);
-    addBox(houseGroup, rw - 0.16, 0.04, rd - 0.16, rx, -0.015, rz, floorMat, trackGeo, false, true);
+    const floorSlab = addBox(houseGroup, rw - 0.16, 0.04, rd - 0.16, rx, -0.015, rz, floorMat, trackGeo, false, true);
+    floorSlab.userData = { ...floorSlab.userData, isFloor: true, floorLevel: 1 };
   } else {
     const plinthShape = makePolygonShapeXZ(poly);
     const plinthGeo = new THREE.ExtrudeGeometry(plinthShape, { depth: slabH, bevelEnabled: false });
@@ -989,6 +1156,7 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
     trackGeo.push(floorGeo);
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.receiveShadow = true;
+    floorMesh.userData = { ...floorMesh.userData, isFloor: true, floorLevel: 1 };
     houseGroup.add(floorMesh);
   }
 
@@ -1037,29 +1205,79 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       roofMat,
       opts.selectedItemId,
       opts.conflictItemIds,
+      'ext',
+      1,
+      getIntFaceMat,
     );
     if (leaf) doorLeafRef = leaf;
   }
 
-  // Interior partition walls with true walk-through doorways!
+  // Interior partition walls with true walk-through doorways, split into two half-thickness
+  // faces so each side can carry its own interior wall material (`02-21`).
   const iwT = HOUSE_LIMITS.interiorWallThicknessM;
-  for (const w of design.interiorWalls) {
+  const buildInteriorPartitionWall = (
+    parent: THREE.Object3D,
+    w: InteriorWall,
+    wallHeight: number,
+    prefix: 'int' | 'uint',
+    floor: 1 | 2,
+  ) => {
     const segs = getInteriorWallSolidSegments(w);
     const isConflict = opts.conflictItemIds?.has(w.id) ?? false;
-    const wm = isConflict ? makeStd('#e0574d', 0.72, 0) : intMat;
-    if (isConflict) trackMat.push(wm);
-    for (const s of segs) {
-      const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
+    let conflictMat: THREE.Material | null = null;
+    if (isConflict) {
+      conflictMat = makeStd('#e0574d', 0.72, 0);
+      trackMat.push(conflictMat);
+    }
+    const posKey = `${prefix}:${w.id}:pos`;
+    const negKey = `${prefix}:${w.id}:neg`;
+    const posMat = conflictMat ?? getIntFaceMat(posKey);
+    const negMat = conflictMat ?? getIntFaceMat(negKey);
+    const halfDepth = iwT * 0.25; // center of each half-thickness slab
+    for (const seg of segs) {
+      const dx = seg.x2 - seg.x1;
+      const dz = seg.z2 - seg.z1;
+      const len = Math.hypot(dx, dz);
       if (len < 0.04) continue;
-      const cx = (s.x1 + s.x2) * 0.5;
-      const cz = (s.z1 + s.z2) * 0.5;
-      const angle = Math.atan2(s.z2 - s.z1, s.x2 - s.x1);
-      const wallMesh = addBox(houseGroup, len, design.wallHeightM, iwT, cx, design.wallHeightM * 0.5, cz, wm, trackGeo, true, true);
-      wallMesh.rotation.y = -angle;
-      const bb = addBox(houseGroup, len, 0.12, iwT + 0.03, cx, 0.06, cz, trimMat, trackGeo, false, true);
+      const cx = (seg.x1 + seg.x2) * 0.5;
+      const cz = (seg.z1 + seg.z2) * 0.5;
+      const angle = Math.atan2(dz, dx);
+      // Local +Z after rotation.y = -angle points along pos normal (-dz/len, dx/len)
+      const posNx = -dz / len;
+      const posNz = dx / len;
+      const posMesh = addBox(
+        parent,
+        len,
+        wallHeight,
+        iwT * 0.5,
+        cx + posNx * halfDepth,
+        wallHeight * 0.5,
+        cz + posNz * halfDepth,
+        posMat,
+        trackGeo,
+        true,
+        true,
+      );
+      posMesh.rotation.y = -angle;
+      posMesh.userData = { ...posMesh.userData, wallFaceKey: posKey, floorLevel: floor };
+      const negMesh = addBox(
+        parent,
+        len,
+        wallHeight,
+        iwT * 0.5,
+        cx - posNx * halfDepth,
+        wallHeight * 0.5,
+        cz - posNz * halfDepth,
+        negMat,
+        trackGeo,
+        true,
+        true,
+      );
+      negMesh.rotation.y = -angle;
+      negMesh.userData = { ...negMesh.userData, wallFaceKey: negKey, floorLevel: floor };
+      const bb = addBox(parent, len, 0.12, iwT + 0.03, cx, 0.06, cz, trimMat, trackGeo, false, true);
       bb.rotation.y = -angle;
     }
-    // Lintel above interior doorway
     if (w.hasDoor) {
       const dx = w.x2 - w.x1;
       const dz = w.z2 - w.z1;
@@ -1070,11 +1288,16 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
         const dcz = w.z1 + dz * ratio;
         const dw = Math.min(w.doorWidthM, totalLen - 0.35);
         const angle = Math.atan2(dz, dx);
-        const lintelH = Math.max(0.18, design.wallHeightM - 2.12);
-        const lintel = addBox(houseGroup, dw + 0.08, lintelH, iwT, dcx, 2.12 + lintelH * 0.5, dcz, wm, trackGeo, true, true);
+        const lintelH = Math.max(0.18, wallHeight - 2.12);
+        const lintel = addBox(parent, dw + 0.08, lintelH, iwT, dcx, 2.12 + lintelH * 0.5, dcz, posMat, trackGeo, true, true);
         lintel.rotation.y = -angle;
+        lintel.userData = { ...lintel.userData, wallFaceKey: posKey, floorLevel: floor };
       }
     }
+  };
+
+  for (const w of design.interiorWalls) {
+    buildInteriorPartitionWall(houseGroup, w, design.wallHeightM, 'int', 1);
   }
 
   // Entry clearance zone marker (editor mode only)
@@ -1093,8 +1316,10 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   }
 
   // Furniture items + resident keepsake accents + selection/conflict halos
+  const floor1ById = new Map(design.furniture.map((it) => [it.id, it]));
   for (const item of design.furniture) {
-    const fg = buildFurnitureMesh(item, trackGeo, trackMat);
+    const host = item.parentId ? floor1ById.get(item.parentId) : undefined;
+    const fg = buildFurnitureMesh(item, trackGeo, trackMat, { floor: 1, host });
     houseGroup.add(fg);
 
     // Subtle warm brass keepsake marker on furniture bought by residents (`02-09`)
@@ -1127,20 +1352,22 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
         depthWrite: false,
       });
       trackMat.push(haloMat);
+      const pose = host ? resolvePropWorldPose(item, host) : { x: item.x, y: 0, z: item.z, rotDeg: item.rotDeg };
+      const isProp = Boolean(def.surfaceProp);
       const halo = addBox(
         houseGroup,
-        def.widthM + 0.14,
-        0.035,
-        def.depthM + 0.14,
-        item.x,
-        0.022,
-        item.z,
+        def.widthM + (isProp ? 0.05 : 0.14),
+        isProp ? 0.02 : 0.035,
+        def.depthM + (isProp ? 0.05 : 0.14),
+        pose.x,
+        pose.y + (isProp ? 0.012 : 0.022),
+        pose.z,
         haloMat,
         trackGeo,
         false,
         false,
       );
-      halo.rotation.y = (item.rotDeg * Math.PI) / 180;
+      halo.rotation.y = (pose.rotDeg * Math.PI) / 180;
     }
   }
 
@@ -1372,7 +1599,8 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
         const cx = (ur.x0 + ur.x1) * 0.5;
         const cz = (ur.z0 + ur.z1) * 0.5;
         addBox(houseGroup, w, HOUSE_LIMITS.upperFloorSlabThicknessM - 0.04, d, cx, upperY - HOUSE_LIMITS.upperFloorSlabThicknessM * 0.5 - 0.02, cz, ceilMat2, trackGeo, true, true);
-        addBox(houseGroup, w, 0.04, d, cx, upperY - 0.02, cz, floorMat, trackGeo, false, true);
+        const upperFloorTile = addBox(houseGroup, w, 0.04, d, cx, upperY - 0.02, cz, floorMat, trackGeo, false, true);
+        upperFloorTile.userData = { ...upperFloorTile.userData, isFloor: true, floorLevel: 2 };
       }
 
       // Upper exterior walls (windows + balcony French doors!)
@@ -1418,31 +1646,24 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
           roofMat,
           opts.selectedItemId,
           opts.conflictItemIds,
+          'uext',
+          2,
+          getIntFaceMat,
         );
         // Keep balcony doors swung gently open so players immediately see out onto the balcony!
         if (leaf) leaf.rotation.y = Math.PI * 0.44;
       }
 
-      // Upper interior walls
+      // Upper interior walls (split per face, same as 1F)
       for (const w of design.upperFloor.interiorWalls) {
-        const segs = getInteriorWallSolidSegments(w);
-        const isConflict = opts.conflictItemIds?.has(w.id) ?? false;
-        const wm = isConflict ? makeStd('#e0574d', 0.72, 0) : intMat;
-        if (isConflict) trackMat.push(wm);
-        for (const s of segs) {
-          const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
-          if (len < 0.04) continue;
-          const cx = (s.x1 + s.x2) * 0.5;
-          const cz = (s.z1 + s.z2) * 0.5;
-          const angle = Math.atan2(s.z2 - s.z1, s.x2 - s.x1);
-          const wallMesh = addBox(upperGroup, len, design.upperFloor.wallHeightM, iwT, cx, design.upperFloor.wallHeightM * 0.5, cz, wm, trackGeo, true, true);
-          wallMesh.rotation.y = -angle;
-        }
+        buildInteriorPartitionWall(upperGroup, w, design.upperFloor.wallHeightM, 'uint', 2);
       }
 
       // Upper furniture
+      const floor2ById = new Map(design.upperFloor.furniture.map((it) => [it.id, it]));
       for (const item of design.upperFloor.furniture) {
-        const fg = buildFurnitureMesh(item, trackGeo, trackMat);
+        const host = item.parentId ? floor2ById.get(item.parentId) : undefined;
+        const fg = buildFurnitureMesh(item, trackGeo, trackMat, { floor: 2, host });
         upperGroup.add(fg);
         const isSel = opts.selectedItemId === item.id;
         const isConf = opts.conflictItemIds?.has(item.id) ?? false;
@@ -1455,8 +1676,22 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
             depthWrite: false,
           });
           trackMat.push(hm);
-          const halo = addBox(upperGroup, def.widthM + 0.14, 0.035, def.depthM + 0.14, item.x, 0.022, item.z, hm, trackGeo, false, false);
-          halo.rotation.y = (item.rotDeg * Math.PI) / 180;
+          const pose = host ? resolvePropWorldPose(item, host) : { x: item.x, y: 0, z: item.z, rotDeg: item.rotDeg };
+          const isProp = Boolean(def.surfaceProp);
+          const halo = addBox(
+            upperGroup,
+            def.widthM + (isProp ? 0.05 : 0.14),
+            isProp ? 0.02 : 0.035,
+            def.depthM + (isProp ? 0.05 : 0.14),
+            pose.x,
+            pose.y + (isProp ? 0.012 : 0.022),
+            pose.z,
+            hm,
+            trackGeo,
+            false,
+            false,
+          );
+          halo.rotation.y = (pose.rotDeg * Math.PI) / 180;
         }
       }
 

@@ -81,6 +81,8 @@ export interface UpperFloorConfig {
   interiorWalls: InteriorWall[];
   /** Furniture placed on the 2nd floor (local XZ; elevation is automatic). */
   furniture: FurnitureItem[];
+  /** Optional per-wall-face interior material overrides (`02-21`). */
+  wallFaceMaterials?: Record<string, InteriorWallMaterialId>;
 }
 
 export interface InteriorWall {
@@ -111,6 +113,12 @@ export interface FurnitureItem {
   addedByResidentName?: string;
   addedDay?: number;
   memoryNote?: string;
+  /** Host furniture id when this tabletop prop is mounted on a surface (`02-21`). */
+  parentId?: string;
+  /** Local X offset on the host surface in meters (`02-21`). */
+  surfaceOffsetX?: number;
+  /** Local Z offset on the host surface in meters (`02-21`). */
+  surfaceOffsetZ?: number;
 }
 
 export type BayWindowStyle = 'trapezoid' | 'box';
@@ -165,6 +173,8 @@ export interface HouseDesign {
   interiorWalls: InteriorWall[];
   /** Placed furniture items in local meters. */
   furniture: FurnitureItem[];
+  /** Optional per-wall-face interior material overrides for floor 1 (`02-21`). */
+  wallFaceMaterials?: Record<string, InteriorWallMaterialId>;
   /** Optional partial or full 2nd story (`02-13`). Undefined on all legacy 1-story saves. */
   upperFloor?: UpperFloorConfig;
   /** Optional interior staircases connecting ground and upper floors (`02-13`). */

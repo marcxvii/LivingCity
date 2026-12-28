@@ -97,7 +97,16 @@ import {
   type BuiltHouseHandle,
   type RoofDisplayMode,
 } from './HouseMeshBuilder';
-import { createDefaultCustomHouseDesign } from '../house/housePresets';
+import { createDefaultCustomHouseDesign, makeHouseItemId } from '../house/housePresets';
+import { getUpperFloorElevationM } from '../house/houseLevels';
+import {
+  DEFAULT_DECOR_BRUSH,
+  FirstPersonDecorController,
+  type DecorActionOutcome,
+  type DecorBrushState,
+  type DecorHitTarget,
+  type DecorRaycastContext,
+} from './firstPersonDecor';
 import { HOUSE_LIMITS, type HouseDesign } from '../house/houseTypes';
 import { nearestTarget } from '../simulation/homeActions';
 import type { HomeCommand, HomeView } from '../simulation/homeVisit';
@@ -105,6 +114,19 @@ import { getOpeningWorldPos } from '../house/houseValidation';
 
 export type ViewMode = 'city' | 'first_person_city' | 'cathedral_interior' | 'house_editor';
 export type HouseEditorCameraMode = 'iso' | 'plan' | 'eye';
+
+export interface FirstPersonDecorCallbacks {
+  onAimUpdate?: (
+    hit: DecorHitTarget,
+    preview: { valid: boolean; reason?: string } | null,
+  ) => void;
+  onDesignMutated?: (
+    nextDesign: HouseDesign,
+    toast?: string,
+    nextBrush?: Partial<DecorBrushState>,
+  ) => void;
+  onPickOrBrushUpdate?: (nextBrush: Partial<DecorBrushState>, toast?: string) => void;
+}
 export type LightingMode = 'auto' | 'day' | 'dusk' | 'night';
 
 export interface RendererCallbacks {
@@ -348,6 +370,12 @@ export class CityRenderer {
   private editorCustomPreviewTemplate: THREE.Group | null = null;
   private bpPreviewKey = '';
   private bpPreviewHandle: BuiltHouseHandle | null = null;
+  // First-person immersive decor (`02-21`)
+  private fpDecor: FirstPersonDecorController | null = null;
+  private decorBrush: DecorBrushState = { ...DEFAULT_DECOR_BRUSH };
+  private decorCallbacks: FirstPersonDecorCallbacks = {};
+  private lastDecorAimKey = '';
+  private fpEyePointerStart: { x: number; y: number } | null = null;
 
   // Interaction state
   private raycaster = new THREE.Raycaster();
@@ -2985,6 +3013,9 @@ export class CityRenderer {
         if (this.viewMode !== 'house_editor' && e.pointerType === 'mouse' && e.button === 0 && !document.pointerLockElement) {
           dom.requestPointerLock?.()?.catch(() => {}); // Free look still works if Chrome declines.
         }
+        if (this.viewMode === 'house_editor' && this.editorCameraMode === 'eye' && e.button === 0) {
+          this.fpEyePointerStart = { x: e.clientX, y: e.clientY };
+        }
         this.isFPLooking = true;
         return;
       }
@@ -3126,6 +3157,15 @@ export class CityRenderer {
         return;
       }
       if (e.button === 1) { this.isPanningDrag = false; return; }
+      if (this.viewMode === 'house_editor' && this.editorCameraMode === 'eye' && e.button === 0) {
+        this.isFPLooking = false;
+        const start = this.fpEyePointerStart;
+        this.fpEyePointerStart = null;
+        if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 5) {
+          this.triggerFirstPersonDecorAction();
+        }
+        return;
+      }
       this.isFPLooking = false;
       this.isPanningDrag = false;
       const click = this.leftDown && !this.leftRotated;
@@ -3606,12 +3646,19 @@ export class CityRenderer {
     this.editorHandle = handle;
     this.scene.updateMatrixWorld(true);
     this.sunLight.shadow.needsUpdate = true;
+    this.lastDecorAimKey = '';
   }
 
   public setHouseEditorCamera(mode: HouseEditorCameraMode): void {
     const prev = this.editorCameraMode;
     this.editorCameraMode = mode;
     if (!this.editorDesign) return;
+    if (mode === 'eye') {
+      if (!this.fpDecor) this.fpDecor = new FirstPersonDecorController(this.scene);
+      this.lastDecorAimKey = '';
+    } else {
+      this.disposeFirstPersonDecor();
+    }
     if (mode === 'iso') {
       this.editorOrbitYaw = 0.55 + (this.editorYawDeg * Math.PI) / 180;
       this.editorOrbitPitch = 0.62;
@@ -3642,6 +3689,136 @@ export class CityRenderer {
     }
   }
 
+  public setDecorBrush(brush: DecorBrushState): void {
+    this.decorBrush = { ...brush };
+    this.lastDecorAimKey = '';
+  }
+
+  public setDecorCallbacks(callbacks: FirstPersonDecorCallbacks): void {
+    this.decorCallbacks = { ...callbacks };
+    this.lastDecorAimKey = '';
+  }
+
+  private disposeFirstPersonDecor(): void {
+    if (this.fpDecor) {
+      this.fpDecor.dispose();
+      this.fpDecor = null;
+    }
+    this.fpEyePointerStart = null;
+    this.lastDecorAimKey = '';
+  }
+
+  private createDecorContext(): DecorRaycastContext | null {
+    if (
+      this.viewMode !== 'house_editor' ||
+      this.editorCameraMode !== 'eye' ||
+      !this.editorDesign ||
+      !this.editorHandle
+    ) {
+      return null;
+    }
+    let activeFloor: 1 | 2 = 1;
+    if (this.editorDesign.upperFloor) {
+      const upperY = HOUSE_LIMITS.floorSlabHeightM + getUpperFloorElevationM(this.editorDesign);
+      if (this.camera.position.y >= upperY + 0.4) activeFloor = 2;
+    }
+    return {
+      camera: this.camera,
+      houseRoot: this.editorHandle.group,
+      anchorWorld: this.editorAnchorWorld,
+      yawDeg: this.editorYawDeg,
+      design: this.editorDesign,
+      activeFloor,
+      maxReachM: 6.5,
+    };
+  }
+
+  private updateFirstPersonDecorAim(): void {
+    const fp = this.fpDecor;
+    const ctx = this.createDecorContext();
+    if (!fp || !ctx) return;
+    this.camera.updateMatrixWorld(true);
+    ctx.houseRoot.updateMatrixWorld(true);
+    const hit = fp.updateAim(ctx, this.decorBrush);
+    const preview = fp.getLastPlacementPreview();
+    const previewSummary = preview ? { valid: preview.valid, reason: preview.reason } : null;
+    const targetKey =
+      hit.kind === 'wall_face'
+        ? `wall:${hit.faceKey}`
+        : hit.kind === 'surface'
+          ? `surface:${hit.hostId}:${hit.localOffX.toFixed(2)}:${hit.localOffZ.toFixed(2)}`
+          : hit.kind === 'furniture'
+            ? `furn:${hit.itemId}`
+            : hit.kind === 'floor'
+              ? `floor:${hit.floor}`
+              : 'none';
+    const key = `${targetKey}|${previewSummary ? (previewSummary.valid ? 'ok' : `bad:${previewSummary.reason ?? ''}`) : 'nopv'}`;
+    if (key !== this.lastDecorAimKey) {
+      this.lastDecorAimKey = key;
+      this.decorCallbacks.onAimUpdate?.(hit, previewSummary);
+    }
+  }
+
+  public triggerFirstPersonDecorAction(): DecorActionOutcome {
+    const fp = this.fpDecor;
+    const ctx = this.createDecorContext();
+    if (!fp || !ctx) return { changed: false };
+    this.camera.updateMatrixWorld(true);
+    ctx.houseRoot.updateMatrixWorld(true);
+    const outcome = fp.applyPrimaryAction(ctx, this.decorBrush, (prefix) => makeHouseItemId(prefix));
+    if (outcome.nextBrush) {
+      this.decorBrush = { ...this.decorBrush, ...outcome.nextBrush };
+    }
+    this.lastDecorAimKey = '';
+    if (outcome.changed && outcome.nextDesign) {
+      this.decorCallbacks.onDesignMutated?.(outcome.nextDesign, outcome.toast, outcome.nextBrush);
+    } else {
+      this.decorCallbacks.onPickOrBrushUpdate?.(outcome.nextBrush ?? {}, outcome.toast);
+    }
+    return outcome;
+  }
+
+  public triggerFirstPersonDecorDelete(): DecorActionOutcome {
+    const fp = this.fpDecor;
+    const ctx = this.createDecorContext();
+    if (!fp || !ctx) return { changed: false };
+    this.camera.updateMatrixWorld(true);
+    ctx.houseRoot.updateMatrixWorld(true);
+    fp.updateAim(ctx, this.decorBrush);
+    const outcome = fp.deleteTargetedItem(ctx.design, ctx.activeFloor, true);
+    if (outcome.nextBrush) {
+      this.decorBrush = { ...this.decorBrush, ...outcome.nextBrush };
+    }
+    this.lastDecorAimKey = '';
+    if (outcome.changed && outcome.nextDesign) {
+      this.decorCallbacks.onDesignMutated?.(outcome.nextDesign, outcome.toast, outcome.nextBrush);
+    } else {
+      this.decorCallbacks.onPickOrBrushUpdate?.(outcome.nextBrush ?? {}, outcome.toast);
+    }
+    return outcome;
+  }
+
+  public getFirstPersonDecorState(): {
+    hit: DecorHitTarget;
+    preview: { valid: boolean; reason?: string } | null;
+    localX: number;
+    localZ: number;
+    yaw: number;
+    pitch: number;
+  } {
+    const fp = this.fpDecor;
+    const hit = fp?.getLastHit() ?? ({ kind: 'none' } as DecorHitTarget);
+    const preview = fp?.getLastPlacementPreview() ?? null;
+    return {
+      hit,
+      preview: preview ? { valid: preview.valid, reason: preview.reason } : null,
+      localX: this.editorLocalPos.x,
+      localZ: this.editorLocalPos.y,
+      yaw: this.fpYaw,
+      pitch: this.fpPitch,
+    };
+  }
+
   private updateHouseEditorCamera(dt: number): void {
     if (!this.editorDesign) return;
     const yawRad = (this.editorYawDeg * Math.PI) / 180;
@@ -3652,7 +3829,8 @@ export class CityRenderer {
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwd -= 1;
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) side -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) side += 1;
-      if (this.keys.has('KeyQ')) this.fpYaw += dt * 1.4;
+      if (this.keys.has('KeyZ')) this.fpYaw += dt * 1.4;
+      if (this.keys.has('KeyC')) this.fpYaw -= dt * 1.4;
       if (this.keys.has('KeyE')) this.fpYaw -= dt * 1.4;
 
       const speed = 3.2 * dt;
@@ -3677,6 +3855,7 @@ export class CityRenderer {
         -Math.cos(this.fpYaw) * Math.cos(this.fpPitch),
       );
       this.camera.lookAt(wx + lookDir.x, wy + lookDir.y, wz + lookDir.z);
+      this.updateFirstPersonDecorAim();
     } else {
       const targetY = 1.1;
       const hDist = Math.cos(this.editorOrbitPitch) * this.editorOrbitDist;
@@ -3690,6 +3869,7 @@ export class CityRenderer {
   }
 
   public exitHouseEditor(): void {
+    this.disposeFirstPersonDecor();
     if (this.editorHandle) {
       this.scene.remove(this.editorHandle.group);
       this.editorHandle.dispose();
@@ -3711,6 +3891,7 @@ export class CityRenderer {
 
   public dispose(): void {
     this.disposed = true;
+    this.disposeFirstPersonDecor();
     this.releaseMouse();
     this.eventAbort.abort();
     this.leaveCathedralIfMounted();

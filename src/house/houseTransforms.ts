@@ -42,6 +42,10 @@ import {
   type WallSide,
 } from './houseTypes';
 import { getWallDoorSegment, validateHouseDesign } from './houseValidation';
+import {
+  mirrorWallFaceMaterials,
+  syncPropsWithHosts,
+} from './roomStyling';
 
 function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
@@ -89,13 +93,19 @@ function mirrorFurnitureItem(item: FurnitureItem, axis: 'x' | 'z'): FurnitureIte
       ...item,
       x: -item.x,
       rotDeg: normalizeDeg(360 - item.rotDeg),
+      ...(item.surfaceOffsetX !== undefined ? { surfaceOffsetX: -item.surfaceOffsetX } : {}),
     };
   }
   return {
     ...item,
     z: -item.z,
     rotDeg: normalizeDeg(180 - item.rotDeg),
+    ...(item.surfaceOffsetZ !== undefined ? { surfaceOffsetZ: -item.surfaceOffsetZ } : {}),
   };
+}
+
+function mirrorFurnitureList(list: FurnitureItem[], axis: 'x' | 'z'): FurnitureItem[] {
+  return syncPropsWithHosts(list.map((f) => mirrorFurnitureItem(f, axis)));
 }
 
 function mirrorStair(st: HouseStaircase, axis: 'x' | 'z'): HouseStaircase {
@@ -145,7 +155,7 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
         ),
         windows: cloned.upperFloor.windows.map((w) => mirrorWallOpening(w, axis)),
         interiorWalls: cloned.upperFloor.interiorWalls.map((w) => mirrorInteriorWall(w, axis)),
-        furniture: cloned.upperFloor.furniture.map((f) => mirrorFurnitureItem(f, axis)),
+        furniture: mirrorFurnitureList(cloned.upperFloor.furniture, axis),
       }
     : undefined;
   const mirroredBays = cloned.bayWindows
@@ -155,13 +165,13 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
     cloned.roofStyle === 'asymmetric'
       ? mirrorAsymmetricRoofConfig(cloned.roofConfig, cloned, axis)
       : undefined;
-  return {
+  const mirroredBase: HouseDesign = {
     ...cloned,
     footprint: mirroredFootprint && mirroredFootprint.length > 4 ? mirroredFootprint : undefined,
     frontDoor: mirrorWallOpening(cloned.frontDoor, axis),
     windows: cloned.windows.map((w) => mirrorWallOpening(w, axis)),
     interiorWalls: cloned.interiorWalls.map((w) => mirrorInteriorWall(w, axis)),
-    furniture: cloned.furniture.map((f) => mirrorFurnitureItem(f, axis)),
+    furniture: mirrorFurnitureList(cloned.furniture, axis),
     ...(mirroredUpper ? { upperFloor: mirroredUpper } : {}),
     ...(cloned.stairs ? { stairs: cloned.stairs.map((s) => mirrorStair(s, axis)) } : {}),
     ...(cloned.balconies ? { balconies: cloned.balconies.map((b) => mirrorBalcony(b, axis)) } : {}),
@@ -170,6 +180,7 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
       ? { roofConfig: mirroredRoofConfig }
       : {}),
   };
+  return mirrorWallFaceMaterials(mirroredBase, axis);
 }
 
 export function deriveDecorTier(comfortScore: number, furnitureCost: number): BlueprintDecorTier {

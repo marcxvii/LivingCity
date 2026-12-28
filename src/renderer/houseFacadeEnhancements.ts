@@ -677,9 +677,9 @@ function buildAwningPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat:
   addBox(parent, trimMat, width + 0.05, 0.065, 0.055, ox, top + 0.43, halfT + 0.02, trackGeo);
   for (const side of [-1, 1]) {
     const x = ox + side * (width * 0.5 - 0.18);
-    addBeamBetween(parent, ironMat, x, top - 0.22, halfT + 0.03, x, canopyY - 0.08, halfT + 0.88, 0.018, trackGeo);
-    addBeamBetween(parent, ironMat, x, top + 0.16, halfT + 0.03, x, top + 0.1, halfT + 0.64, 0.014, trackGeo);
-    addBeamBetween(parent, ironMat, x, top - 0.22, halfT + 0.03, x, top + 0.1, halfT + 0.64, 0.011, trackGeo);
+    addBeamBetween(parent, ironMat, x, top - 0.22, halfT + 0.03, x, canopyY - 0.19, halfT + 0.88, 0.018, trackGeo);
+    addBeamBetween(parent, ironMat, x, top + 0.22, halfT + 0.03, x, top + 0.08, halfT + 0.64, 0.014, trackGeo);
+    addBeamBetween(parent, ironMat, x, top - 0.22, halfT + 0.03, x, top + 0.08, halfT + 0.64, 0.011, trackGeo);
   }
   addPorchSteps(parent, ox, halfT, width * 0.82, 1.35, slabH, stoneMat, trackGeo, 2);
   addWallLamp(parent, ox + ow * 0.5 + 0.3, top * 0.76, halfT + 0.005, ironMat, glowMat, brassMat, trackGeo);
@@ -890,7 +890,7 @@ function buildStoopPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: 
 }
 
 export function buildFrontPorch(params: PorchBuildParams): void {
-  const ironMat = nodeMat(params.trackMat, { color: '#343a39', roughness: 0.61, metalness: 0.42 });
+  const ironMat = nodeMat(params.trackMat, { color: '#4f463d', roughness: 0.61, metalness: 0.42 });
   const glowMat = nodeMat(params.trackMat, {
     color: '#fff0cb',
     roughness: 0.62,

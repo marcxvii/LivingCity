@@ -76,7 +76,7 @@ export const INTERIOR_WALL_MATERIALS: ReadonlyArray<MaterialSwatch<InteriorWallM
   { id: 'plaster_blush', name: '柔粉灰泥', color: '#efd8d1', roughness: 0.88 },
 ];
 
-export type FurnitureCategory = 'bedroom' | 'living' | 'dining' | 'study' | 'decor';
+export type FurnitureCategory = 'bedroom' | 'living' | 'dining' | 'study' | 'decor' | 'tabletop';
 
 export type FurnitureDefId =
   | 'bed_double'
@@ -95,7 +95,15 @@ export type FurnitureDefId =
   | 'desk'
   | 'bookshelf'
   | 'bathtub'
-  | 'painting';
+  | 'painting'
+  | 'prop_vase'
+  | 'prop_books'
+  | 'prop_mug_set'
+  | 'prop_table_lamp'
+  | 'prop_candle'
+  | 'prop_succulent'
+  | 'prop_photo_frame'
+  | 'prop_fruit_bowl';
 
 export interface FurnitureDef {
   id: FurnitureDefId;
@@ -114,6 +122,12 @@ export interface FurnitureDef {
   wallMounted: boolean;
   primaryColor: string;
   accentColor: string;
+  /** Tabletop prop that mounts on a host surface (`02-21`). */
+  surfaceProp?: boolean;
+  /** Furniture that provides a tabletop surface for props (`02-21`). */
+  surfaceHost?: boolean;
+  /** Furniture that intelligently snaps and turns against walls (`02-21`). */
+  wallAlign?: boolean;
 }
 
 export const FURNITURE_CATEGORIES: ReadonlyArray<{ id: FurnitureCategory; label: string }> = [
@@ -122,28 +136,29 @@ export const FURNITURE_CATEGORIES: ReadonlyArray<{ id: FurnitureCategory; label:
   { id: 'dining', label: '餐厨' },
   { id: 'study', label: '书房/卫浴' },
   { id: 'decor', label: '软装装饰' },
+  { id: 'tabletop', label: '桌面小物' },
 ];
 
 export const FURNITURE_DEFS: Record<FurnitureDefId, FurnitureDef> = {
   bed_double: {
     id: 'bed_double', name: '双人床', category: 'bedroom',
     widthM: 1.8, depthM: 2.0, heightM: 0.85, cost: 120, comfortBonus: 8, beds: 2,
-    walkable: false, wallMounted: false, primaryColor: '#f2ece1', accentColor: '#7c968d',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#f2ece1', accentColor: '#7c968d',
   },
   bed_single: {
     id: 'bed_single', name: '单人床', category: 'bedroom',
     widthM: 1.0, depthM: 1.9, heightM: 0.8, cost: 70, comfortBonus: 5, beds: 1,
-    walkable: false, wallMounted: false, primaryColor: '#f2ece1', accentColor: '#d99a74',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#f2ece1', accentColor: '#d99a74',
   },
   wardrobe: {
     id: 'wardrobe', name: '实木衣柜', category: 'bedroom',
     widthM: 1.4, depthM: 0.6, heightM: 2.05, cost: 90, comfortBonus: 4, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#a87d56', accentColor: '#e2c99d',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#a87d56', accentColor: '#e2c99d',
   },
   nightstand: {
     id: 'nightstand', name: '床头柜台灯', category: 'bedroom',
     widthM: 0.5, depthM: 0.45, heightM: 0.65, cost: 30, comfortBonus: 2, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#b98d64', accentColor: '#f9e3a8',
+    walkable: false, wallMounted: false, surfaceHost: true, wallAlign: true, primaryColor: '#b98d64', accentColor: '#f9e3a8',
   },
   chair: {
     id: 'chair', name: '窗边扶手椅', category: 'living',
@@ -153,17 +168,17 @@ export const FURNITURE_DEFS: Record<FurnitureDefId, FurnitureDef> = {
   sofa: {
     id: 'sofa', name: '三人布艺沙发', category: 'living',
     widthM: 2.1, depthM: 0.9, heightM: 0.82, cost: 110, comfortBonus: 7, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#d8ceb9', accentColor: '#c97c5b',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#d8ceb9', accentColor: '#c97c5b',
   },
   coffee_table: {
     id: 'coffee_table', name: '原木茶几', category: 'living',
     widthM: 1.1, depthM: 0.6, heightM: 0.42, cost: 45, comfortBonus: 3, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#b08458', accentColor: '#ede6d8',
+    walkable: false, wallMounted: false, surfaceHost: true, primaryColor: '#b08458', accentColor: '#ede6d8',
   },
   tv_stand: {
     id: 'tv_stand', name: '电视柜', category: 'living',
     widthM: 1.6, depthM: 0.45, heightM: 1.05, cost: 85, comfortBonus: 5, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#9c7350', accentColor: '#2a3038',
+    walkable: false, wallMounted: false, surfaceHost: true, wallAlign: true, primaryColor: '#9c7350', accentColor: '#2a3038',
   },
   floor_lamp: {
     id: 'floor_lamp', name: '暖光落地灯', category: 'living',
@@ -183,36 +198,74 @@ export const FURNITURE_DEFS: Record<FurnitureDefId, FurnitureDef> = {
   dining_table: {
     id: 'dining_table', name: '四人餐桌椅', category: 'dining',
     widthM: 1.6, depthM: 1.1, heightM: 0.78, cost: 95, comfortBonus: 5, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#b2885c', accentColor: '#e9e1d2',
+    walkable: false, wallMounted: false, surfaceHost: true, primaryColor: '#b2885c', accentColor: '#e9e1d2',
   },
   kitchen_counter: {
     id: 'kitchen_counter', name: '厨房橱柜台', category: 'dining',
     widthM: 2.0, depthM: 0.65, heightM: 0.92, cost: 130, comfortBonus: 6, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#e8e2d6', accentColor: '#6d8a7e',
+    walkable: false, wallMounted: false, surfaceHost: true, wallAlign: true, primaryColor: '#e8e2d6', accentColor: '#6d8a7e',
   },
   desk: {
     id: 'desk', name: '书桌与座椅', category: 'study',
     widthM: 1.2, depthM: 0.65, heightM: 0.78, cost: 65, comfortBonus: 4, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#a67f58', accentColor: '#5e738c',
+    walkable: false, wallMounted: false, surfaceHost: true, wallAlign: true, primaryColor: '#a67f58', accentColor: '#5e738c',
   },
   bookshelf: {
     id: 'bookshelf', name: '满墙书架', category: 'study',
     widthM: 1.2, depthM: 0.38, heightM: 1.95, cost: 75, comfortBonus: 5, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#9b724b', accentColor: '#c96b4b',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#9b724b', accentColor: '#c96b4b',
   },
   bathtub: {
     id: 'bathtub', name: '独立浴缸', category: 'study',
     widthM: 1.6, depthM: 0.78, heightM: 0.62, cost: 115, comfortBonus: 6, beds: 0,
-    walkable: false, wallMounted: false, primaryColor: '#f6f5f2', accentColor: '#c6d6de',
+    walkable: false, wallMounted: false, wallAlign: true, primaryColor: '#f6f5f2', accentColor: '#c6d6de',
   },
   painting: {
     id: 'painting', name: '风景挂画', category: 'decor',
     widthM: 0.95, depthM: 0.1, heightM: 0.7, cost: 25, comfortBonus: 2, beds: 0,
     walkable: true, wallMounted: true, primaryColor: '#8d6e4c', accentColor: '#7da5b8',
   },
-};
-
-export const FURNITURE_LIST: FurnitureDef[] = Object.values(FURNITURE_DEFS);
+  prop_vase: {
+    id: 'prop_vase', name: '青瓷花瓶', category: 'tabletop',
+    widthM: 0.18, depthM: 0.18, heightM: 0.34, cost: 12, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#e6dccb', accentColor: '#6f9a72',
+  },
+  prop_books: {
+    id: 'prop_books', name: '精装书堆', category: 'tabletop',
+    widthM: 0.28, depthM: 0.22, heightM: 0.16, cost: 10, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#8c5a46', accentColor: '#e6dccb',
+  },
+  prop_mug_set: {
+    id: 'prop_mug_set', name: '托盘咖啡杯', category: 'tabletop',
+    widthM: 0.26, depthM: 0.2, heightM: 0.14, cost: 9, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#f2ece1', accentColor: '#b38458',
+  },
+  prop_table_lamp: {
+    id: 'prop_table_lamp', name: '暖光小台灯', category: 'tabletop',
+    widthM: 0.24, depthM: 0.24, heightM: 0.42, cost: 16, comfortBonus: 2, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#f6e3b4', accentColor: '#d6b468',
+  },
+  prop_candle: {
+    id: 'prop_candle', name: '香氛玻璃烛', category: 'tabletop',
+    widthM: 0.12, depthM: 0.12, heightM: 0.2, cost: 8, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#f0e6d2', accentColor: '#e8a252',
+  },
+  prop_succulent: {
+    id: 'prop_succulent', name: '陶盆多肉', category: 'tabletop',
+    widthM: 0.16, depthM: 0.16, heightM: 0.2, cost: 9, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#7fa886', accentColor: '#c47a5e',
+  },
+  prop_photo_frame: {
+    id: 'prop_photo_frame', name: '胡桃木相框', category: 'tabletop',
+    widthM: 0.2, depthM: 0.06, heightM: 0.24, cost: 8, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#8b6242', accentColor: '#d8cbb8',
+  },
+  prop_fruit_bowl: {
+    id: 'prop_fruit_bowl', name: '陶瓷果盘', category: 'tabletop',
+    widthM: 0.26, depthM: 0.26, heightM: 0.14, cost: 11, comfortBonus: 1, beds: 0,
+    walkable: true, wallMounted: false, surfaceProp: true, primaryColor: '#f2ece1', accentColor: '#e89a4a',
+  },
+};export const FURNITURE_LIST: FurnitureDef[] = Object.values(FURNITURE_DEFS);
 
 export function getSwatchById<T extends string>(
   list: ReadonlyArray<MaterialSwatch<T>>,

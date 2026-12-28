@@ -2,6 +2,37 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-28　02-21「一间房的搭配」与第一人称沉浸装修（House Flipper 式）
+
+**流程透明备注**
+- 因远端 OpenDesign 当日 `kimi-k3.2-flash` 返回 HTTP 404，经用户确认改用 `kimi-k3.2-flash-eco (effort=max)` 直出 4 份核心模块（[roomStyling.ts](../src/house/roomStyling.ts)、[firstPersonDecor.ts](../src/renderer/firstPersonDecor.ts)、[FirstPersonDecorHud.tsx](../src/ui/FirstPersonDecorHud.tsx)、[RoomStyleQuickPanel.tsx](../src/ui/RoomStyleQuickPanel.tsx)），再由 `deepseek-v4.1-flash-1214 (effort=low)` 装配全链路、打磨与验收。接口与价格 SSOT 不另设副本：HUD 小物名称、价格与图标色直接读取 `FURNITURE_DEFS[id]`。
+
+**商业游戏调研与新手简化原则**
+- 参考 Tiny Glade（无界面压力、随处可改的自由涂改）、Unpacking（把物件摆进容器的轻量满足感）、Design Home（色卡/风格成套方案降低搭配门槛）与 House Flipper 2（真正走进房间、准星即工具）。
+- 落到本作：默认「精简」复杂度只露出 4 套整屋氛围与最常用工具，进阶按面换墙材/逐件改色/小物槽位收纳在「搭配」页签内；第一人称轮盘 6 槽一屏可见、数字键直达，`R`/`Q`/`Ctrl+Z`/`Esc` 全部有准星旁与底部提示，不要求记快捷键表；所有开销沿用现有建造/装修免费试改（`换色免费，放心尝试`），不新增资源系统。
+
+**可见变化**
+- **一间房的搭配**：按面换墙材（外墙内面 `ext:*` 与内隔墙 `int:/uint:*` 正反两面独立，可一键恢复默认、可标为背景墙并随镜像重映射）；4 套整屋氛围（暖阳奶木 / 苔绿森林 / 地中海蔚蓝 / 侘寂亚麻）一次同步内墙、背景墙、地板与家具呼应色；8 色家具配色卡（`FURNITURE_SWATCH_PALETTES`）与同款联动/恢复原色；8 种桌面小物（`TABLETOP_PROP_IDS`）按宿主台面槽位上限吸附，宿主移动、旋转、整组移动、镜像或删除时随动/级联回收；智能靠墙吸附（`computeSmartWallSnap`）让家具靠墙并面朝室内。
+- **第一人称沉浸装修**：从搭配页签「走进沉浸装修（第一人称）」进入，HUD 提供退出/保存、估值/舒适度/合法状态、撤销/重做、`R` 6 槽径向轮盘（刷墙、配色、摆家具、摆小物、取样、挪动）、简洁提示开关；准星旁即时提示当前动作或不可放置原因，底部玻璃条随工具切换；行人/座位/通行校验继续沿用同源几何。
+
+**实测修复的关键 Bug**
+- 2D 平面图桌面小物圆点 `prop-dot-*` 的指针命中劫持宿主家具拖拽，导致点咖啡桌改拖小物而非移桌 → 小物圆点改为不拦截宿主拖拽。
+- 前院雨棚斜撑穿出条纹棚布 → 收短/内收斜撑端点，贴合檐口。
+- 搭配面板色卡与氛围卡在窄列内被截断换行 → 收紧卡片间距并加 `truncate`/`whitespace-nowrap`。
+- `floorWorldY()` 漏加 `0.18m` 楼板高，导致第一人称命中平面整体偏低 → 补上楼板高，桌面/墙面准星命中与渲染一致。
+- 三人沙发/扶手椅染成陶土赤褐等深色后两只抱枕与本体同色融成一片 → [HouseMeshBuilder.ts](../src/renderer/HouseMeshBuilder.ts) 中 `(sofa | chair) && colorOverride` 时抱枕改用温润奶白 `#f4efe6`，未改色保留原 `def.accentColor`。
+- `place_prop` 底部 dock 在 `1440px` 宽下第 8 枚「陶瓷果盘 $11」孤儿换行 → [FirstPersonDecorHud.tsx](../src/ui/FirstPersonDecorHud.tsx) 在 `place_prop` 模式放宽至 `max-w-[920px]` 并收紧小物按钮（`gap-1` / `px-2 py-1 text-[12px] whitespace-nowrap`），1280px+ 单行齐排，窄屏仍 `flex-wrap`。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm run build`（`tsc --noEmit && vite build`）通过（`1.15s`，保留大包警告）。
+- `npx vitest run` 通过：**28 个文件 / 207 项**全部通过（含新增 [roomStyling.test.ts](../tests/roomStyling.test.ts) 10 项）。
+- 隔离后台 Chrome D3D11 WebGPU 运行 `node tests/e2e_room_styling.mjs`：`EXIT 0`，`WebGPU · nvidia`、`160 FPS`、堆 `125.5 MB`，`consoleErrors: 0 / pageErrors: 0 / failedRequests: 0`；验证搭配页签与精简默认、暖阳奶木氛围与背景墙、单面刷 `ext:0` 海雾蓝护墙、沙发改陶土赤褐、2 枚小物挂咖啡桌并随拖拽宿主移动、第一人称进入与 6 槽轮盘、`Esc` 仅关轮盘、准星刷西墙 `ext:3`、摆香氛玻璃烛、`Q` 取样、`Ctrl+Z/Y` 与保存持久化（2 面墙材 + 3 枚小物 + 沙发/咖啡桌色覆写）。
+- 复拍并人工复核 `tests/screenshots/rs_02_mood_and_props.png`、`rs_03_fp_decor_idle.png`、`rs_05_fp_painted_and_prop.png`：沙发陶土色本体配奶白抱枕层次清晰，`rs_05` 8 枚小物单行齐排不再掉行。
+
+**剩余限制与下一步**
+- 仍待真人手玩 20～30 分钟记录第一人称是否晕、快捷键是否顺手、小物槽位与氛围套色是否够用；庭院与户外摆放仍沿用原景观规则。
+- `02-22「可选的自动装修」` 尚未开工；本轮未补跑 2K 持续性能采样与其他综合长跑。
+
 ## 2026-12-28　02-20「有个性的外形」与「旅人优先 · 手动审批」唯一开局玩法收口
 
 **可见变化**

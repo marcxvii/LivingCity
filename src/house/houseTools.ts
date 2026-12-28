@@ -3,6 +3,7 @@ import { getHouseFootprint, resolveOpeningOnFootprint, type FootprintEdge } from
 import { computeFootprintBounds } from './houseFootprint';
 import { HOUSE_LIMITS, type FootprintPoint, type FurnitureItem, type HouseDesign, type InteriorWall, type WallOpening } from './houseTypes';
 import { getFurnitureOrientedRect, validateHouseDesign } from './houseValidation';
+import { isSurfaceProp, syncPropsWithHosts } from './roomStyling';
 
 export type BuildToolMode =
   | 'select'
@@ -455,6 +456,7 @@ export function snapFurniturePoint(
 
   for (const item of getFloorFurniture(design, floor)) {
     if (excludeIds.has(item.id)) continue;
+    if (item.parentId && isSurfaceProp(item.defId)) continue;
     const center = getFurnitureOrientedRect(item);
     const other = orientedHalfExtents(item);
     const otherMinX = center.cx - other.hx;
@@ -552,6 +554,7 @@ export function getItemsInMarquee(
   const maxZ = Math.max(box.z0, box.z1);
   const ids: string[] = [];
   for (const item of getFloorFurniture(design, floor)) {
+    if (item.parentId && isSurfaceProp(item.defId)) continue;
     const rect = getFurnitureOrientedRect(item);
     const half = orientedHalfExtents(item);
     const inside = item.x >= minX && item.x <= maxX && item.z >= minZ && item.z <= maxZ;
@@ -844,11 +847,12 @@ export function applyGroupMove(
     }
   }
 
-  const nextList = currentList.map((item) =>
+  const movedList = currentList.map((item) =>
     selectedIds.has(item.id)
       ? { ...item, x: round3(item.x + appliedDeltaX), z: round3(item.z + appliedDeltaZ) }
       : item,
   );
+  const nextList = syncPropsWithHosts(movedList);
   const previewDesign = withFloorFurniture(design, floor, nextList);
   const baseEv = validateHouseDesign(design);
   const nextEv = validateHouseDesign(previewDesign);
@@ -916,7 +920,7 @@ export function applyGroupRotate(
   const theta = -(deltaDeg * Math.PI) / 180;
   const c = Math.cos(theta);
   const s = Math.sin(theta);
-  const nextList = currentList.map((item) => {
+  const rotatedList = currentList.map((item) => {
     if (!selectedIds.has(item.id)) return item;
     rotatedIds.add(item.id);
     let x = item.x;
@@ -934,6 +938,7 @@ export function applyGroupRotate(
       rotDeg: round3(item.rotDeg + deltaDeg),
     };
   });
+  const nextList = syncPropsWithHosts(rotatedList);
   const previewDesign = withFloorFurniture(design, floor, nextList);
   const baseEv = validateHouseDesign(design);
   const nextEv = validateHouseDesign(previewDesign);
@@ -980,10 +985,14 @@ export function deleteSelectedFurniture(
   selectedIds: ReadonlySet<string>,
 ): GroupDeleteResult {
   const currentList = getFloorFurniture(design, floor);
+  const removedHostIds = new Set<string>(
+    currentList.filter((item) => selectedIds.has(item.id)).map((item) => item.id),
+  );
   let deletedCount = 0;
   let cost = 0;
   const nextList = currentList.filter((item) => {
-    if (!selectedIds.has(item.id)) return true;
+    const remove = selectedIds.has(item.id) || (item.parentId !== undefined && removedHostIds.has(item.parentId));
+    if (!remove) return true;
     deletedCount += 1;
     cost += FURNITURE_DEFS[item.defId].cost;
     return false;

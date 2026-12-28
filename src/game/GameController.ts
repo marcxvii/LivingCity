@@ -35,6 +35,11 @@ import {
 } from '../persistence/saveStore';
 import { CityRenderer, type HouseEditorCameraMode, type LightingMode } from '../renderer/CityRenderer';
 import type { RoofDisplayMode } from '../renderer/HouseMeshBuilder';
+import type {
+  DecorActionOutcome,
+  DecorBrushState,
+} from '../renderer/firstPersonDecor';
+import type { FirstPersonDecorCallbacks } from '../renderer/CityRenderer';
 import type { BlueprintBaseDefId, HouseBlueprint } from '../house/blueprintTypes';
 import {
   applyStylePreset,
@@ -262,6 +267,11 @@ class GameController {
         s.setShowPropertyModal(true, tab);
       },
       setHouseEditorCamera: (mode: HouseEditorCameraMode) => this.setHouseEditorCamera(mode),
+      setDecorBrush: (brush: DecorBrushState) => this.setDecorBrush(brush),
+      setDecorCallbacks: (cbs: FirstPersonDecorCallbacks) => this.setDecorCallbacks(cbs),
+      triggerFirstPersonDecorAction: () => this.triggerFirstPersonDecorAction(),
+      triggerFirstPersonDecorDelete: () => this.triggerFirstPersonDecorDelete(),
+      getFirstPersonDecorState: () => this.getFirstPersonDecorState(),
       closeHouseEditor: () => this.closeHouseEditor(),
       startMoveBuilding: (buildingId: number) => this.startMoveBuilding(buildingId),
       toggleRoadLock: (gx: number, gz: number) => this.toggleRoadLock(gx, gz),
@@ -1072,6 +1082,33 @@ class GameController {
 
   setHouseEditorCamera(mode: HouseEditorCameraMode): void {
     this.renderer?.setHouseEditorCamera(mode);
+  }
+
+  setDecorBrush(brush: DecorBrushState): void {
+    this.renderer?.setDecorBrush(brush);
+  }
+
+  setDecorCallbacks(callbacks: FirstPersonDecorCallbacks): void {
+    this.renderer?.setDecorCallbacks(callbacks);
+  }
+
+  triggerFirstPersonDecorAction(): DecorActionOutcome {
+    return this.renderer?.triggerFirstPersonDecorAction() ?? { changed: false };
+  }
+
+  triggerFirstPersonDecorDelete(): DecorActionOutcome {
+    return this.renderer?.triggerFirstPersonDecorDelete() ?? { changed: false };
+  }
+
+  getFirstPersonDecorState(): {
+    hit: unknown;
+    preview: { valid: boolean; reason?: string } | null;
+    localX: number;
+    localZ: number;
+    yaw: number;
+    pitch: number;
+  } | null {
+    return this.renderer?.getFirstPersonDecorState() ?? null;
   }
 
   saveHouseDesign(buildingId: number, design: HouseDesign, yawDeg?: number): void {

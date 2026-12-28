@@ -16,6 +16,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   Undo2,
   X,
@@ -33,6 +34,7 @@ import {
   YARD_STYLES,
   type FurnitureCategory,
   type FurnitureDefId,
+  type InteriorWallMaterialId,
 } from '../content/furniture';
 import {
   classifyFootprintShape,
@@ -69,6 +71,30 @@ import {
   resolveBayWindowGeometry,
 } from '../house/houseShapes';
 import { HouseToolsBar, HouseToolsSelectionBar } from './HouseToolsBar';
+import { RoomStyleQuickPanel } from './RoomStyleQuickPanel';
+import { FirstPersonDecorHud } from './FirstPersonDecorHud';
+import {
+  ROOM_MOOD_PRESETS,
+  applyRoomMoodPreset,
+  clearWallFaceOverride,
+  computeSmartWallSnap,
+  getWallFaceMaterial,
+  isSurfaceHost,
+  isSurfaceProp,
+  makeExteriorWallFaceKey,
+  makeInteriorWallFaceKey,
+  placePropOnHost,
+  setFurnitureColor,
+  setWallFaceMaterial,
+  syncFurnitureTintAcrossRoom,
+  FURNITURE_SWATCH_PALETTES,
+} from '../house/roomStyling';
+import {
+  DEFAULT_DECOR_BRUSH,
+  type DecorBrushState,
+  type DecorHitTarget,
+  type DecorToolMode,
+} from '../renderer/firstPersonDecor';
 import {
   DEFAULT_SNAP_CONFIG,
   applyGroupMove,
@@ -114,7 +140,7 @@ import { useGameStore } from '../game/useGameStore';
 import type { HouseEditorCameraMode } from '../renderer/CityRenderer';
 import type { RoofDisplayMode } from '../renderer/HouseMeshBuilder';
 
-type EditorTab = 'shell' | 'rooms' | 'furniture';
+type EditorTab = 'shell' | 'rooms' | 'furniture' | 'style';
 
 const WALL_LABELS: ReadonlyArray<{ id: WallSide; label: string }> = [
   { id: 'south', label: '南墙' },
@@ -206,6 +232,19 @@ export function HouseEditorModal() {
   const [winPreview, setWinPreview] = useState<ContinuousWindowPreview | null>(null);
   const [groupPreview, setGroupPreview] = useState<GroupMoveResult | null>(null);
   const [wallCursor, setWallCursor] = useState<{ x: number; z: number } | null>(null);
+  // `02-21` room styling & first-person immersive decor state
+  const [selectedWallFaceKey, setSelectedWallFaceKey] = useState<string | null>(null);
+  const [smartWallSnap, setSmartWallSnap] = useState(true);
+  const [uiComplexity, setUiComplexity] = useState<'simple' | 'professional'>('simple');
+  const [advParamsOpen, setAdvParamsOpen] = useState(false);
+  const [decorBrush, setDecorBrushState] = useState<DecorBrushState>({ ...DEFAULT_DECOR_BRUSH });
+  const [fpAim, setFpAim] = useState<{ hit: DecorHitTarget; preview: { valid: boolean; reason?: string } | null }>({
+    hit: { kind: 'none' },
+    preview: null,
+  });
+  const [fpWheelOpen, setFpWheelOpen] = useState(false);
+  const [fpSimpleHints, setFpSimpleHints] = useState(true);
+  const [fpToast, setFpToast] = useState<{ id: number; text: string; canUndo?: boolean } | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragStateRef = useRef<DragState>(null);
@@ -221,6 +260,20 @@ export function HouseEditorModal() {
   selectedItemIdsRef.current = selectedItemIds;
   const designRef = useRef(design);
   designRef.current = design;
+  const selectedItemIdRef = useRef<string | null>(selectedItemId);
+  selectedItemIdRef.current = selectedItemId;
+  const cameraModeRef = useRef<HouseEditorCameraMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const decorBrushRef = useRef<DecorBrushState>(decorBrush);
+  decorBrushRef.current = decorBrush;
+  const fpWheelOpenRef = useRef(false);
+  fpWheelOpenRef.current = fpWheelOpen;
+  const smartWallSnapRef = useRef(smartWallSnap);
+  smartWallSnapRef.current = smartWallSnap;
+  const historyRef = useRef<HouseDesign[]>([]);
+  historyRef.current = history;
+  const futureRef = useRef<HouseDesign[]>([]);
+  futureRef.current = future;
   const drawWallStartRef = useRef<{ x: number; z: number } | null>(drawWallStart);
   drawWallStartRef.current = drawWallStart;
   const groupPreviewRef = useRef<GroupMoveResult | null>(null);
@@ -288,39 +341,212 @@ export function HouseEditorModal() {
   const applyChange = (next: HouseDesign, pushUndo = true) => {
     const clamped = clampDesignToBounds(next, maxBounds);
     if (pushUndo) {
-      setHistory((h) => [...h.slice(-24), design]);
+      setHistory((h) => [...h.slice(-24), designRef.current]);
       setFuture([]);
     }
     setDesign(clamped);
   };
+  const applyChangeRef = useRef(applyChange);
+  applyChangeRef.current = applyChange;
 
   const handleUndo = () => {
-    if (history.length === 0) return;
-    const prev = history[history.length - 1]!;
+    if (historyRef.current.length === 0) return;
+    const prev = historyRef.current[historyRef.current.length - 1]!;
     setHistory((h) => h.slice(0, -1));
-    setFuture((f) => [design, ...f]);
+    setFuture((f) => [designRef.current, ...f]);
     setDesign(prev);
     setGroupConflictMsg(null);
     setDragNotice('已撤销上一步操作');
   };
+  const handleUndoRef = useRef(handleUndo);
+  handleUndoRef.current = handleUndo;
 
   const handleRedo = () => {
-    if (future.length === 0) return;
-    const next = future[0]!;
+    if (futureRef.current.length === 0) return;
+    const next = futureRef.current[0]!;
     setFuture((f) => f.slice(1));
-    setHistory((h) => [...h, design]);
+    setHistory((h) => [...h, designRef.current]);
     setDesign(next);
     setGroupConflictMsg(null);
     setDragNotice('已重做上一步操作');
   };
+  const handleRedoRef = useRef(handleRedo);
+  handleRedoRef.current = handleRedo;
+
+  const updateDecorBrush = (patch: Partial<DecorBrushState>) => {
+    setDecorBrushState((prev) => {
+      const next = { ...prev, ...patch };
+      decorBrushRef.current = next;
+      return next;
+    });
+  };
 
   const switchCamera = (mode: HouseEditorCameraMode) => {
+    if (mode === 'eye') {
+      setFpToast(null);
+      setFpWheelOpen(false);
+      setFpAim({ hit: { kind: 'none' }, preview: null });
+    } else {
+      setFpWheelOpen(false);
+      setFpToast(null);
+      updateDecorBrush({ pickedItemId: null });
+    }
     setCameraMode(mode);
     gameController.setHouseEditorCamera(mode);
   };
 
+  // Keep renderer brush & callbacks in sync with React state (`02-21`)
+  useEffect(() => {
+    gameController.setDecorBrush(decorBrush);
+  }, [decorBrush]);
+
+  useEffect(() => {
+    gameController.setDecorCallbacks({
+      onAimUpdate: (hit, preview) => {
+        setFpAim({ hit, preview });
+      },
+      onDesignMutated: (nextDesign, toast, nextBrush) => {
+        applyChangeRef.current(nextDesign, true);
+        if (nextBrush) {
+          setDecorBrushState((prev) => ({ ...prev, ...nextBrush }));
+        }
+        if (toast) {
+          setFpToast({ id: Date.now() + Math.random(), text: toast, canUndo: true });
+        }
+      },
+      onPickOrBrushUpdate: (nextBrush, toast) => {
+        if (Object.keys(nextBrush).length > 0) {
+          setDecorBrushState((prev) => ({ ...prev, ...nextBrush }));
+        }
+        if (toast) {
+          setFpToast({ id: Date.now() + Math.random(), text: toast, canUndo: false });
+        }
+      },
+    });
+    return () => gameController.setDecorCallbacks({});
+  }, []);
+
+  // First-person decor keyboard shortcuts (active only in eye mode)
+  useEffect(() => {
+    if (cameraMode !== 'eye') return;
+    const isTyping = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const wheelModes: DecorToolMode[] = ['paint_wall', 'tint_furn', 'place_furn', 'place_prop', 'eyedropper', 'move'];
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (e.key === 'Escape') {
+        if (fpWheelOpenRef.current) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setFpWheelOpen(false);
+          return;
+        }
+        if (decorBrushRef.current.pickedItemId) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          updateDecorBrush({ pickedItemId: null });
+          setFpToast({ id: Date.now(), text: '已取消拾起，物件留在原位' });
+          return;
+        }
+        return;
+      }
+      if (e.key === 'Tab' || e.code === 'KeyR') {
+        if (e.repeat) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setFpWheelOpen((v) => !v);
+        return;
+      }
+      if (!ctrl && /^[1-6]$/.test(e.key)) {
+        const idx = Number.parseInt(e.key, 10) - 1;
+        const mode = wheelModes[idx];
+        if (mode) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          updateDecorBrush({ mode, pickedItemId: null });
+          setFpWheelOpen(false);
+        }
+        return;
+      }
+      if (!ctrl && e.code === 'KeyQ') {
+        if (e.repeat) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        updateDecorBrush({ mode: 'eyedropper', pickedItemId: null });
+        setFpWheelOpen(false);
+        return;
+      }
+      if (!ctrl && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const delta = e.code === 'BracketRight' ? 45 : -45;
+        updateDecorBrush({ furnRotDeg: ((decorBrushRef.current.furnRotDeg + delta) % 360 + 360) % 360 });
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        gameController.triggerFirstPersonDecorDelete();
+        return;
+      }
+      if (ctrl && e.code === 'KeyZ') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.shiftKey) {
+          handleRedoRef.current();
+          setFpToast({ id: Date.now(), text: '已重做上一步操作' });
+        } else {
+          handleUndoRef.current();
+          setFpToast({ id: Date.now(), text: '已撤销上一步操作' });
+        }
+        return;
+      }
+      if (ctrl && e.code === 'KeyY') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleRedoRef.current();
+        setFpToast({ id: Date.now(), text: '已重做上一步操作' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cameraMode]);
+
   const addFurniture = (defId: FurnitureDefId) => {
     const def = FURNITURE_DEFS[defId];
+    if (def.category === 'tabletop' || isSurfaceProp(defId)) {
+      const list = getFloorFurniture(designRef.current, effectiveFloorRef.current);
+      const sel = list.find((f) => f.id === selectedItemIdRef.current);
+      const host = sel && isSurfaceHost(sel.defId) ? sel : list.find((f) => isSurfaceHost(f.defId));
+      if (!host) {
+        setDragNotice('桌面小物需要放在桌面上：先摆一张茶几、书桌、餐桌、橱柜或床头柜吧');
+        return;
+      }
+      const res = placePropOnHost(
+        designRef.current,
+        effectiveFloorRef.current,
+        defId,
+        host.id,
+        makeHouseItemId('prop'),
+      );
+      if (!res.ok || !res.nextDesign) {
+        setDragNotice(res.reason ?? '这张桌面已经摆满啦');
+        return;
+      }
+      applyChange(res.nextDesign);
+      if (res.prop) {
+        setSelectedItemId(res.prop.id);
+        setSelectedItemIds([res.prop.id]);
+        setSample(sampleFromFurniture(res.prop, effectiveFloorRef.current));
+      }
+      setGroupConflictMsg(null);
+      setDragNotice(`已把「${def.name}」摆到「${FURNITURE_DEFS[host.defId].name}」桌面（挪动桌子时会自动跟随）`);
+      return;
+    }
     if (toolModeRef.current === 'continuous_furniture') {
       // In continuous placement mode, catalog click only updates the brush sample (do not pile at center!)
       setSample({
@@ -546,6 +772,51 @@ export function HouseEditorModal() {
     () => design.interiorWalls.find((w) => w.id === selectedItemId) ?? null,
     [design.interiorWalls, selectedItemId],
   );
+
+  // `02-21` room styling handlers
+  const handleApplyMoodPreset = (presetId: string) => {
+    const next = applyRoomMoodPreset(designRef.current, presetId, effectiveFloorRef.current);
+    applyChange(next);
+    const preset = ROOM_MOOD_PRESETS.find((p) => p.id === presetId);
+    setDragNotice(`已应用「${preset?.name ?? presetId}」整屋氛围（可随时撤销）`);
+  };
+  const handleSetWallFaceMaterial = (faceKey: string, matId: InteriorWallMaterialId) => {
+    applyChange(setWallFaceMaterial(designRef.current, faceKey, matId, effectiveFloorRef.current));
+  };
+  const handleResetWallFaceMaterial = (faceKey: string) => {
+    applyChange(clearWallFaceOverride(designRef.current, faceKey, effectiveFloorRef.current));
+  };
+  const handleSetFurnitureColor = (itemId: string, hex: string | undefined) => {
+    applyChange(setFurnitureColor(designRef.current, effectiveFloorRef.current, itemId, hex));
+  };
+  const handleSyncFurnitureColor = (defId: FurnitureDefId, hex: string | undefined) => {
+    applyChange(syncFurnitureTintAcrossRoom(designRef.current, effectiveFloorRef.current, defId, hex));
+  };
+  const handleAddTabletopProp = (hostId: string, propDefId: FurnitureDefId) => {
+    const res = placePropOnHost(
+      designRef.current,
+      effectiveFloorRef.current,
+      propDefId,
+      hostId,
+      makeHouseItemId('prop'),
+    );
+    if (!res.ok || !res.nextDesign) {
+      setDragNotice(res.reason ?? '桌面暂时放不下更多小物');
+      return;
+    }
+    applyChange(res.nextDesign);
+    if (res.prop) setSelectedItemId(res.prop.id);
+    setDragNotice(`已添加「${FURNITURE_DEFS[propDefId].name}」，挪动桌子时会自动跟随`);
+  };
+  const handleRemoveProp = (propId: string) => {
+    const list = getFloorFurniture(designRef.current, effectiveFloorRef.current).filter((f) => f.id !== propId);
+    applyChange(
+      effectiveFloorRef.current === 2 && designRef.current.upperFloor
+        ? { ...designRef.current, upperFloor: { ...designRef.current.upperFloor, furniture: list } }
+        : { ...designRef.current, furniture: list },
+    );
+    if (selectedItemIdRef.current === propId) setSelectedItemId(null);
+  };
 
   const handleAddUpperFloor = () => {
     const bundle = createDefaultUpperFloorBundle(design, makeHouseItemId);
@@ -916,7 +1187,7 @@ export function HouseEditorModal() {
       if (!anchor) return;
       const rawX = p.x - drag.offsetX;
       const rawZ = p.z - drag.offsetZ;
-      const res = applyGroupMove(
+      let res = applyGroupMove(
         drag.snapshot,
         drag.floor,
         new Set(drag.dragIds),
@@ -925,6 +1196,45 @@ export function HouseEditorModal() {
         snapConfigRef.current,
         drag.anchorId,
       );
+      if (
+        drag.dragIds.length === 1 &&
+        smartWallSnapRef.current &&
+        !snapConfigRef.current.freeMoveBypass &&
+        !isSurfaceProp(anchor.defId) &&
+        FURNITURE_DEFS[anchor.defId]?.wallAlign
+      ) {
+        const snap = computeSmartWallSnap(drag.snapshot, drag.floor, anchor.defId, rawX, rawZ, anchor.rotDeg, 0.78);
+        if (snap.snappedToWall) {
+          const snappedMove = applyGroupMove(
+            drag.snapshot,
+            drag.floor,
+            new Set(drag.dragIds),
+            snap.x - anchor.x,
+            snap.z - anchor.z,
+            snapConfigRef.current,
+            drag.anchorId,
+          );
+          if (snappedMove.ok) {
+            let nextDesign = snappedMove.nextDesign;
+            let deltaRot = snap.rotDeg - anchor.rotDeg;
+            deltaRot = ((deltaRot + 540) % 360) - 180;
+            if (Math.abs(deltaRot) > 0.05) {
+              const rotRes = applyGroupRotate(nextDesign, drag.floor, new Set(drag.dragIds), deltaRot);
+              if (rotRes.ok) nextDesign = rotRes.nextDesign;
+            }
+            res = {
+              ...snappedMove,
+              nextDesign,
+              previewDesign: nextDesign,
+              snapGuides: [
+                { axis: 'x', pos: snap.x, from: snap.z - 0.4, to: snap.z + 0.4, kind: 'wall' },
+                { axis: 'z', pos: snap.z, from: snap.x - 0.4, to: snap.x + 0.4, kind: 'wall' },
+              ],
+              snappedTo: 'wall',
+            };
+          }
+        }
+      }
       groupPreviewRef.current = res;
       setGroupPreview(res);
       setSnapGuides(res.snapGuides);
@@ -1062,6 +1372,7 @@ export function HouseEditorModal() {
         setAlt(true);
         return;
       }
+      if (cameraModeRef.current === 'eye') return;
       if (isTypingTarget(e.target)) return;
       if (e.key === 'Escape') {
         const ds = dragStateRef.current;
@@ -1160,6 +1471,11 @@ export function HouseEditorModal() {
       pushUndo,
     );
   };
+  const wallFaceEdges = useMemo(
+    () => getFootprintEdges(effectiveFloor === 2 && design.upperFloor ? design.upperFloor.footprint : footprint),
+    [design, effectiveFloor, footprint],
+  );
+  const activeInteriorWalls = effectiveFloor === 2 && design.upperFloor ? design.upperFloor.interiorWalls : design.interiorWalls;
   const displayFurnitureList = groupPreview
     ? getFloorFurniture(groupPreview.previewDesign, effectiveFloor)
     : activeFurnitureList;
@@ -1175,7 +1491,7 @@ export function HouseEditorModal() {
   return (
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-3">
       {/* Top Floating Header Bar */}
-      <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-2">
+      <div className={`pointer-events-auto flex flex-wrap items-center justify-between gap-2 ${cameraMode === 'eye' ? 'hidden' : ''}`}>
         <div className="lc-panel flex items-center gap-2 rounded-2xl px-3.5 py-2">
           <Home size={18} className="text-[var(--lc-accent)]" />
           <span className="text-[15px] font-bold">住宅设计与装修</span>
@@ -1184,11 +1500,12 @@ export function HouseEditorModal() {
             {([
               { id: 'iso', label: '3/4 立体', icon: <Box size={14} /> },
               { id: 'plan', label: '平面俯视', icon: <LayoutGrid size={14} /> },
-              { id: 'eye', label: '人眼预览', icon: <Eye size={14} /> },
+              { id: 'eye', label: '沉浸装修', icon: <Eye size={14} /> },
             ] as Array<{ id: HouseEditorCameraMode; label: string; icon: React.ReactNode }>).map((m) => (
               <button
                 key={m.id}
                 type="button"
+                data-testid={`camera-mode-${m.id}-btn`}
                 onClick={() => switchCamera(m.id)}
                 className={`lc-btn flex items-center gap-1 rounded-lg px-2.5 py-1 text-[13px] font-semibold ${
                   cameraMode === m.id ? 'bg-[var(--lc-accent)] text-white' : 'text-[var(--lc-ink)] hover:bg-black/5'
@@ -1196,9 +1513,20 @@ export function HouseEditorModal() {
               >
                 {m.icon}
                 {m.label}
+                {m.id === 'eye' && <span className="sr-only">人眼预览</span>}
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            data-testid="ui-complexity-toggle"
+            onClick={() => setUiComplexity((v) => (v === 'simple' ? 'professional' : 'simple'))}
+            title="切换精简 / 专业界面：精简隐藏次要进阶参数"
+            className="lc-btn flex items-center gap-1 rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-ink)] hover:border-[var(--lc-accent)]"
+          >
+            <SlidersHorizontal size={13} />
+            {uiComplexity === 'simple' ? '精简' : '专业'}
+          </button>
           {cameraMode !== 'eye' && (
             <div className="flex items-center gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-0.5">
               {([
@@ -1278,7 +1606,7 @@ export function HouseEditorModal() {
       </div>
 
       {/* Optional Save Blueprint Inline Bar */}
-      {saveBpOpen && (
+      {saveBpOpen && cameraMode !== 'eye' && (
         <div className="pointer-events-auto mt-2 flex items-center justify-end">
           <div className="lc-panel flex items-center gap-2 rounded-2xl px-3.5 py-2 text-[13px]">
             <BookMarked size={15} className="text-[var(--lc-accent)]" />
@@ -1337,22 +1665,25 @@ export function HouseEditorModal() {
         {/* Left Design Tools */}
         {cameraMode !== 'eye' ? (
           <div className="lc-panel lc-scroll pointer-events-auto flex max-h-full w-[300px] flex-col overflow-y-auto rounded-2xl p-3">
-            {/* 3 Tabs */}
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
+            {/* 4 Tabs */}
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--lc-surface-soft)] p-1">
               {([
-                { id: 'shell', label: '轮廓屋顶' },
-                { id: 'rooms', label: '房间门窗' },
-                { id: 'furniture', label: '家具软装' },
-              ] as Array<{ id: EditorTab; label: string }>).map((t) => (
+                { id: 'shell', label: '轮廓', fullLabel: '轮廓屋顶' },
+                { id: 'rooms', label: '门窗', fullLabel: '房间门窗' },
+                { id: 'furniture', label: '家具', fullLabel: '家具软装' },
+                { id: 'style', label: '搭配', fullLabel: '搭配' },
+              ] as Array<{ id: EditorTab; label: string; fullLabel: string }>).map((t) => (
                 <button
                   key={t.id}
                   type="button"
+                  data-testid={`tab-${t.id}`}
                   onClick={() => setTab(t.id)}
-                  className={`lc-btn rounded-lg py-1.5 text-[13px] font-bold ${
+                  className={`lc-btn whitespace-nowrap rounded-lg py-1.5 text-[12px] font-bold ${
                     tab === t.id ? 'bg-[var(--lc-surface-strong)] text-[var(--lc-accent)] shadow-sm' : 'text-[var(--lc-ink-muted)]'
                   }`}
                 >
-                  {t.label}
+                  <span>{t.label}</span>
+                  <span className="sr-only">{t.fullLabel}</span>
                 </button>
               ))}
             </div>
@@ -1686,22 +2017,34 @@ export function HouseEditorModal() {
                           className="w-full accent-[var(--lc-accent)]"
                         />
                       </label>
-                      <label className="block">
-                        <div className="flex justify-between text-[11px] font-semibold">
-                          <span>屋脊高度倍率</span>
-                          <span className="tabular-nums font-bold">{asymCfg.ridgeHeightScale.toFixed(2)}×</span>
-                        </div>
-                        <input
-                          type="range"
-                          data-testid="asymmetric-height-slider"
-                          min={0.8}
-                          max={1.3}
-                          step={0.05}
-                          value={asymCfg.ridgeHeightScale}
-                          onChange={(e) => updateRoofConfig({ ridgeHeightScale: Number(e.target.value) })}
-                          className="w-full accent-[var(--lc-accent)]"
-                        />
-                      </label>
+                      {uiComplexity === 'simple' && (
+                        <button
+                          type="button"
+                          data-testid="advanced-params-toggle"
+                          onClick={() => setAdvParamsOpen((v) => !v)}
+                          className="lc-btn w-full rounded-md border border-[var(--lc-border)] bg-white/80 py-1 text-[11px] font-semibold text-[var(--lc-ink-muted)]"
+                        >
+                          {advParamsOpen ? '收起进阶参数' : '展开进阶参数（屋脊倍率等）'}
+                        </button>
+                      )}
+                      {(uiComplexity === 'professional' || advParamsOpen) && (
+                        <label className="block">
+                          <div className="flex justify-between text-[11px] font-semibold">
+                            <span>屋脊高度倍率</span>
+                            <span className="tabular-nums font-bold">{asymCfg.ridgeHeightScale.toFixed(2)}×</span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="asymmetric-height-slider"
+                            min={0.8}
+                            max={1.3}
+                            step={0.05}
+                            value={asymCfg.ridgeHeightScale}
+                            onChange={(e) => updateRoofConfig({ ridgeHeightScale: Number(e.target.value) })}
+                            className="w-full accent-[var(--lc-accent)]"
+                          />
+                        </label>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1844,6 +2187,8 @@ export function HouseEditorModal() {
                               <Trash2 size={12} />
                             </button>
                           </div>
+                          {(uiComplexity === 'professional' || advParamsOpen) ? (
+                            <>
                           <label className="block text-[11px]">
                             <div className="flex justify-between">
                               <span>面宽</span>
@@ -1900,6 +2245,11 @@ export function HouseEditorModal() {
                               className="w-full accent-[var(--lc-accent)]"
                             />
                           </label>
+
+                            </>
+                          ) : (
+                            <div className="text-[10px] text-[var(--lc-ink-muted)]">精简模式已收起尺寸滑块，切到「专业」可微调面宽与出挑</div>
+                          )}
                         </div>
                       );
                     })
@@ -2293,6 +2643,47 @@ export function HouseEditorModal() {
                         <Trash2 size={14} />
                       </button>
                     </div>
+                    {!isSurfaceProp(selectedFurn.defId) && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {FURNITURE_SWATCH_PALETTES.map((sw) => {
+                          const active = selectedFurn.colorOverride?.toLowerCase() === sw.hex.toLowerCase();
+                          return (
+                            <button
+                              key={sw.id}
+                              type="button"
+                              data-testid={`furn-swatch-${sw.id}`}
+                              title={sw.name}
+                              aria-label={`将${FURNITURE_DEFS[selectedFurn.defId].name}换成${sw.name}`}
+                              aria-pressed={active}
+                              onClick={() =>
+                                updateActiveFurniture((list) =>
+                                  list.map((f) => (f.id === selectedFurn.id ? { ...f, colorOverride: sw.hex } : f)),
+                                )
+                              }
+                              className={`h-5 w-5 rounded-md border ${active ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]' : 'border-black/15'}`}
+                              style={{ backgroundColor: sw.hex }}
+                            />
+                          );
+                        })}
+                        <button
+                          type="button"
+                          data-testid="furn-swatch-reset"
+                          onClick={() =>
+                            updateActiveFurniture((list) =>
+                              list.map((f) => {
+                                if (f.id !== selectedFurn.id) return f;
+                                const next = { ...f };
+                                delete next.colorOverride;
+                                return next;
+                              }),
+                            )
+                          }
+                          className="lc-btn rounded-md border border-[var(--lc-border)] bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--lc-ink-muted)]"
+                        >
+                          原色
+                        </button>
+                      </div>
+                    )}
                     {selectedFurn.addedByResidentName && (
                       <div className="rounded-lg bg-[#fdf6e7] px-2 py-1 text-[11px] font-semibold text-[#854f0f]">
                         ★ 由「{selectedFurn.addedByResidentName}」在 D{selectedFurn.addedDay ?? '?'} 用个人积蓄添置
@@ -2328,6 +2719,28 @@ export function HouseEditorModal() {
               </div>
             )}
 
+            {tab === 'style' && (
+              <div className="mt-3">
+                <RoomStyleQuickPanel
+                  design={design}
+                  floor={effectiveFloor}
+                  selectedFurnId={selectedItemId}
+                  selectedWallFaceKey={selectedWallFaceKey}
+                  smartWallSnap={smartWallSnap}
+                  onToggleSmartWallSnap={() => setSmartWallSnap((v) => !v)}
+                  onSelectWallFaceKey={(faceKey) => setSelectedWallFaceKey(faceKey)}
+                  onApplyMoodPreset={handleApplyMoodPreset}
+                  onSetWallFaceMaterial={handleSetWallFaceMaterial}
+                  onResetWallFaceMaterial={handleResetWallFaceMaterial}
+                  onSetFurnitureColor={handleSetFurnitureColor}
+                  onSyncFurnitureColor={handleSyncFurnitureColor}
+                  onAddTabletopProp={handleAddTabletopProp}
+                  onRemoveProp={handleRemoveProp}
+                  onEnterFirstPersonDecor={() => switchCamera('eye')}
+                />
+              </div>
+            )}
+
             {/* Live Evaluation & Valuation Summary */}
             <div className="mt-3 space-y-1.5 border-t border-[var(--lc-border)] pt-2.5 text-[12px]">
               <div className={`flex items-start gap-1.5 rounded-xl p-2 font-semibold ${
@@ -2350,11 +2763,7 @@ export function HouseEditorModal() {
               </div>
             </div>
           </div>
-        ) : (
-          <div className="lc-panel-sm pointer-events-auto rounded-2xl px-4 py-2.5 text-[13px] font-medium">
-            人眼室内预览 · <span className="font-bold text-[var(--lc-accent)]">WASD</span> 行走（可穿房门），<span className="font-bold text-[var(--lc-accent)]">鼠标拖拽</span>环顾窗外城市
-          </div>
-        )}
+        ) : null}
 
         {/* Right Interactive 2D Floorplan SVG (matches 3D & eye-level identically!) */}
         {cameraMode !== 'eye' && (
@@ -2489,6 +2898,60 @@ export function HouseEditorModal() {
                 strokeDasharray={effectiveFloor === 2 ? '4 3' : undefined}
                 strokeLinejoin="miter"
               />
+              {/* Per-wall-face material indicators (`02-21`) */}
+              {wallFaceEdges.map((edge) => {
+                const faceKey = makeExteriorWallFaceKey(edge.index, effectiveFloor);
+                const matId = getWallFaceMaterial(design, faceKey, effectiveFloor);
+                if (matId === design.interiorWallMat) return null;
+                const color = INTERIOR_WALL_MATERIALS.find((m) => m.id === matId)?.color ?? '#d8cbb4';
+                const inset = 0.09;
+                return (
+                  <line
+                    key={`wf_ind_${faceKey}`}
+                    data-testid={`wall-face-indicator-${edge.index}`}
+                    x1={toSvgX(edge.x1 - edge.outNx * inset)}
+                    y1={toSvgY(edge.z1 - edge.outNz * inset)}
+                    x2={toSvgX(edge.x2 - edge.outNx * inset)}
+                    y2={toSvgY(edge.z2 - edge.outNz * inset)}
+                    stroke={color}
+                    strokeWidth={4}
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
+                );
+              })}
+              {activeInteriorWalls.map((w) => {
+                const dx = w.x2 - w.x1;
+                const dz = w.z2 - w.z1;
+                const len = Math.hypot(dx, dz);
+                if (len < 1e-6) return null;
+                const posNx = -dz / len;
+                const posNz = dx / len;
+                const lines: React.ReactNode[] = [];
+                for (const side of ['pos', 'neg'] as const) {
+                  const faceKey = makeInteriorWallFaceKey(w.id, side, effectiveFloor);
+                  const matId = getWallFaceMaterial(design, faceKey, effectiveFloor);
+                  if (matId === design.interiorWallMat) continue;
+                  const color = INTERIOR_WALL_MATERIALS.find((m) => m.id === matId)?.color ?? '#d8cbb4';
+                  const sign = side === 'pos' ? 1 : -1;
+                  const off = (HOUSE_LIMITS.interiorWallThicknessM * 0.5 + 0.04) * sign;
+                  lines.push(
+                    <line
+                      key={`wf_int_${faceKey}`}
+                      data-testid={`wall-face-indicator-${w.id}-${side}`}
+                      x1={toSvgX(w.x1 + posNx * off)}
+                      y1={toSvgY(w.z1 + posNz * off)}
+                      x2={toSvgX(w.x2 + posNx * off)}
+                      y2={toSvgY(w.z2 + posNz * off)}
+                      stroke={color}
+                      strokeWidth={3}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />,
+                  );
+                }
+                return lines;
+              })}
               {design.roofStyle === 'asymmetric' && (() => {
                 const wingRects = computeRoofWingRects(footprint);
                 const mainRect = wingRects[0];
@@ -2621,6 +3084,7 @@ export function HouseEditorModal() {
                       if (drawWallMode || toolMode !== 'select') return;
                       e.stopPropagation();
                       setSelectedEdgeIndex(edge.index);
+                      setSelectedWallFaceKey(makeExteriorWallFaceKey(edge.index, effectiveFloor));
                       setTab('rooms');
                     }}
                   />
@@ -2712,6 +3176,7 @@ export function HouseEditorModal() {
                       e.stopPropagation();
                       if (toolMode !== 'select') return;
                       setSelectedItemId(w.id);
+                      setSelectedWallFaceKey(makeInteriorWallFaceKey(w.id, 'pos', effectiveFloor));
                       setTab('rooms');
                     }}
                     style={{ cursor: toolMode === 'eyedropper' ? 'copy' : 'pointer' }}
@@ -2799,6 +3264,42 @@ export function HouseEditorModal() {
                   conflictSet.has(item.id) ||
                   (dragPreview?.conflictItemIds.includes(item.id) ?? false) ||
                   isPreviewConflict;
+                if (isSurfaceProp(item.defId) || item.parentId) {
+                  return (
+                    <g
+                      key={item.id}
+                      data-testid={`furniture-item-${item.id}`}
+                      data-item-id={item.id}
+                      data-def-id={item.defId}
+                      transform={`translate(${toSvgX(item.x)} ${toSvgY(item.z)})`}
+                      style={{ cursor: toolMode === 'eyedropper' ? 'copy' : 'pointer' }}
+                      pointerEvents={toolMode === 'select' && item.parentId ? 'none' : undefined}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        if (toolMode === 'eyedropper') {
+                          setSample(sampleFromFurniture(item, effectiveFloor));
+                          setToolMode('select');
+                          return;
+                        }
+                        if (toolMode === 'select') {
+                          setSelectedItemId(item.id);
+                          setSelectedItemIds([item.id]);
+                        }
+                      }}
+                    >
+                      <title>{def.name}</title>
+                      <circle
+                        data-testid={`prop-dot-${item.id}`}
+                        r={3.5}
+                        fill={isSel ? '#2c9e82' : def.primaryColor}
+                        stroke={isConf ? '#9e2621' : '#3a332a'}
+                        strokeWidth={isSel || isConf ? 1.8 : 1}
+                      />
+                      <circle r={1.4} fill="#fffaf0" pointerEvents="none" />
+                    </g>
+                  );
+                }
                 const fw = def.widthM * scale;
                 const fd = def.depthM * scale;
                 return (
@@ -3214,6 +3715,45 @@ export function HouseEditorModal() {
           </div>
         )}
       </div>
+
+      {cameraMode === 'eye' && (
+        <FirstPersonDecorHud
+          design={design}
+          brush={decorBrush}
+          aimTarget={fpAim.hit.kind === 'none' ? null : fpAim.hit}
+          placementValid={fpAim.preview?.valid ?? true}
+          placementReason={fpAim.preview?.reason}
+          wheelOpen={fpWheelOpen}
+          canUndo={history.length > 0}
+          canRedo={future.length > 0}
+          estimatedValue={evaluation.estimatedValue}
+          comfortScore={evaluation.comfortScore}
+          designValid={evaluation.valid}
+          toast={fpToast}
+          simpleHints={fpSimpleHints}
+          onChangeBrush={updateDecorBrush}
+          onToggleWheel={(open) => setFpWheelOpen((v) => (open === undefined ? !v : open))}
+          onSelectMode={(mode) => {
+            updateDecorBrush({ mode, pickedItemId: null });
+            setFpWheelOpen(false);
+          }}
+          onApplyMoodPreset={handleApplyMoodPreset}
+          onUndo={() => {
+            handleUndo();
+            setFpToast({ id: Date.now(), text: '已撤销上一步操作' });
+          }}
+          onRedo={() => {
+            handleRedo();
+            setFpToast({ id: Date.now(), text: '已重做上一步操作' });
+          }}
+          onDeleteTargeted={() => gameController.triggerFirstPersonDecorDelete()}
+          onToggleSimpleHints={() => setFpSimpleHints((v) => !v)}
+          onExitToEditor={() => switchCamera('iso')}
+          onSaveAndClose={() => gameController.saveHouseDesign(editingHouse.buildingId, designRef.current, yawDeg)}
+          onClearToast={() => setFpToast(null)}
+          onPrimaryAction={() => gameController.triggerFirstPersonDecorAction()}
+        />
+      )}
     </div>
   );
 }
