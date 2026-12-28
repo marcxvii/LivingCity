@@ -1,4 +1,7 @@
+import { nextRandom, pickOne } from '../simulation/rng';
+
 export type PersonalityId = 'diligent' | 'social' | 'foodie' | 'thrifty' | 'scholar' | 'romantic';
+export type ResidentNationality = 'cn' | 'en' | 'jp';
 
 export type EducationLevel = 'basic' | 'college' | 'graduate';
 export type LifeStage = 'child' | 'youth' | 'adult' | 'senior';
@@ -46,6 +49,12 @@ export const PERSONALITIES: Record<PersonalityId, PersonalityDef> = {
 
 export const PERSONALITY_IDS: PersonalityId[] = ['diligent', 'social', 'foodie', 'thrifty', 'scholar', 'romantic'];
 
+export const NATIONALITY_LABELS: Record<ResidentNationality, string> = {
+  cn: '中国',
+  en: '欧美',
+  jp: '日本',
+};
+
 export const EDUCATION_LABELS: Record<EducationLevel, string> = {
   basic: '基础教育',
   college: '高等教育',
@@ -67,18 +76,123 @@ export const RELATION_LABELS: Record<RelationshipType, string> = {
   family: '家人',
 };
 
+// Realistic everyday multinational name pools (Chinese, Western English, Japanese).
 export const FAMILY_NAMES = [
-  '林', '陈', '周', '苏', '沈', '温', '陆', '顾', '许', '宋',
-  '唐', '叶', '江', '夏', '白', '程', '傅', '方', '安', '乔',
-  '梁', '孟', '阮', '何', '钟', '姜',
+  '张', '王', '李', '刘', '陈', '杨', '赵', '黄', '周', '吴',
+  '徐', '孙', '胡', '郭', '何', '林', '罗', '郑', '梁', '宋',
+  '谢', '唐', '韩', '冯', '程',
 ];
 
-export const GIVEN_NAMES = [
-  '知微', '晚风', '澄明', '予安', '嘉树', '星遥', '清和', '景行',
-  '云舒', '映雪', '若溪', '致远', '书宁', '朗月', '可盈', '明澈',
-  '思齐', '嘉禾', '言蹊', '初晴', '乐遥', '怀瑾', '南音', '泽宇',
-  '牧川', '青岚', '羽白', '语茉', '见山', '闻笛',
+export const GIVEN_NAMES_CN_MALE = [
+  '明远', '建宇', '俊杰', '浩然', '志强', '子豪', '宇航', '博文',
+  '启航', '晨曦', '铭泽', '致远', '文博', '思远', '嘉辉', '正阳',
 ];
+
+export const GIVEN_NAMES_CN_FEMALE = [
+  '嘉敏', '晓琳', '诗涵', '雅婷', '婉清', '可欣', '静怡', '雨晴',
+  '佳琪', '文静', '舒雅', '语彤', '欣悦', '若楠', '思琪', '安然',
+];
+
+/** Legacy flat Chinese given-name export kept for compatibility. */
+export const GIVEN_NAMES = [...GIVEN_NAMES_CN_MALE, ...GIVEN_NAMES_CN_FEMALE];
+
+export const FAMILY_NAMES_EN = [
+  'Miller', 'Bennett', 'Brooks', 'Carter', 'Foster', 'Parker', 'Hayes', 'Reed',
+  'Morgan', 'Collins', 'Cooper', 'Turner', 'Sullivan', 'Ward', 'Gray', 'Walker',
+  'Price', 'Hughes', 'Bailey', 'Russell',
+];
+
+export const GIVEN_NAMES_EN_MALE = [
+  'Daniel', 'Thomas', 'Oliver', 'Lucas', 'Nathan', 'Henry', 'Owen', 'Noah',
+  'Liam', 'Jack', 'Leo', 'Sam', 'Ethan', 'Arthur', 'David', 'Peter',
+];
+
+export const GIVEN_NAMES_EN_FEMALE = [
+  'Claire', 'Hannah', 'Emma', 'Nora', 'Sophie', 'Maya', 'Alice', 'Grace',
+  'Emily', 'Chloe', 'Lucy', 'Ella', 'Sarah', 'Clara', 'Rachel', 'Olivia',
+];
+
+export const FAMILY_NAMES_JP = [
+  '佐藤', '鈴木', '高橋', '田中', '伊藤', '渡辺', '山本', '中村',
+  '小林', '加藤', '吉田', '山田', '佐々木', '山口', '松本', '井上',
+];
+
+export const GIVEN_NAMES_JP_MALE = [
+  '蓮', '陽翔', '悠真', '湊', '蒼', '健太', '拓海', '大輝',
+  '翔太', '陸', '樹', '誠', '駿', '航平', '優太', '直樹',
+];
+
+export const GIVEN_NAMES_JP_FEMALE = [
+  '結衣', '陽菜', '葵', '凛', '美咲', 'さくら', '芽依', '結菜',
+  '七海', '真央', '莉子', '琴音', '杏奈', '楓', '遥', '千尋',
+];
+
+export function inferNationalityFromName(name: string): ResidentNationality {
+  const trimmed = name.trim();
+  if (/^[A-Za-z][A-Za-z'’.\-\s]*$/.test(trimmed)) return 'en';
+  if (/[\u3040-\u30ff]/.test(trimmed)) return 'jp';
+  if (trimmed.includes(' ')) {
+    const parts = trimmed.split(/\s+/);
+    if (parts[0] && FAMILY_NAMES_JP.includes(parts[0])) return 'jp';
+  }
+  return 'cn';
+}
+
+export function extractFamilyName(resident: {
+  name: string;
+  nationality?: ResidentNationality;
+  familyName?: string;
+}): string {
+  if (resident.familyName) return resident.familyName;
+  const trimmed = resident.name.trim();
+  const nat = resident.nationality ?? inferNationalityFromName(trimmed);
+  if (nat === 'en') {
+    const parts = trimmed.split(/\s+/);
+    return parts[parts.length - 1] || trimmed;
+  }
+  if (nat === 'jp') {
+    const parts = trimmed.split(/\s+/);
+    return parts[0] || trimmed;
+  }
+  return trimmed.slice(0, 1);
+}
+
+export function formatFamilyLabel(resident: {
+  name: string;
+  nationality?: ResidentNationality;
+  familyName?: string;
+}): string {
+  return `${extractFamilyName(resident)}家`;
+}
+
+export function pickMultinationalIdentity(
+  rng: { seed: number },
+  gender: 'male' | 'female',
+  parent?: { name: string; nationality?: ResidentNationality; familyName?: string },
+): { nationality: ResidentNationality; familyName: string; fullName: string } {
+  const nationality: ResidentNationality = parent
+    ? (parent.nationality ?? inferNationalityFromName(parent.name))
+    : (() => {
+        const roll = nextRandom(rng);
+        if (roll < 0.45) return 'cn';
+        if (roll < 0.75) return 'en';
+        return 'jp';
+      })();
+
+  if (nationality === 'en') {
+    const familyName = parent ? extractFamilyName(parent) : pickOne(rng, FAMILY_NAMES_EN);
+    const given = pickOne(rng, gender === 'female' ? GIVEN_NAMES_EN_FEMALE : GIVEN_NAMES_EN_MALE);
+    return { nationality, familyName, fullName: `${given} ${familyName}` };
+  }
+  if (nationality === 'jp') {
+    const familyName = parent ? extractFamilyName(parent) : pickOne(rng, FAMILY_NAMES_JP);
+    const given = pickOne(rng, gender === 'female' ? GIVEN_NAMES_JP_FEMALE : GIVEN_NAMES_JP_MALE);
+    return { nationality, familyName, fullName: `${familyName} ${given}` };
+  }
+  const familyName = parent ? extractFamilyName(parent) : pickOne(rng, FAMILY_NAMES);
+  const given = pickOne(rng, gender === 'female' ? GIVEN_NAMES_CN_FEMALE : GIVEN_NAMES_CN_MALE);
+  return { nationality, familyName, fullName: `${familyName}${given}` };
+}
 
 export const OUTFIT_PALETTES = [
   0x3b6e8c, 0xc96b4b, 0x4f8064, 0xd4a14c, 0x7c628a,

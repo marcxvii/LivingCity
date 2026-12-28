@@ -5,6 +5,7 @@
  */
 import { BUILDING_DEFS } from '../content/buildings';
 import { FURNITURE_DEFS, type FurnitureDefId } from '../content/furniture';
+import { formatFamilyLabel } from '../content/residents';
 import type { FurnitureItem, HouseDesign } from '../house/houseTypes';
 import { validateHouseDesign } from '../house/houseValidation';
 import { getShopDisplayLabel, isCommercialLot } from './commerce';
@@ -119,7 +120,7 @@ export function recordFormerFamily(
 export function getFamilySurname(members: readonly Resident[]): string {
   if (members.length === 0) return '空置';
   const sorted = [...members].sort((a, b) => b.age - a.age || a.id - b.id);
-  const distinctFamilies = Array.from(new Set(sorted.map((m) => `${m.name.slice(0, 1)}家`)));
+  const distinctFamilies = Array.from(new Set(sorted.map((m) => formatFamilyLabel(m))));
   if (distinctFamilies.length <= 2) return distinctFamilies.join(' · ');
   return `${distinctFamilies.slice(0, 2).join(' · ')}等`;
 }

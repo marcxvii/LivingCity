@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeftRight, BookHeart, BookMarked, Briefcase, Check, DoorOpen, Eye, Heart, HeartHandshake, Home, KeyRound, Landmark, Lock, Move, PencilRuler, ShieldCheck, Sparkles, Star, Store, Tag, Unlock, UserPlus, X } from 'lucide-react';
 import { BUILDING_DEFS, ECONOMY_CONFIG } from '../content/buildings';
 import { isCommercialCustomizable } from '../content/commercial';
-import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
+import { EDUCATION_LABELS, inferNationalityFromName, LIFE_STAGE_LABELS, NATIONALITY_LABELS, PERSONALITIES, RELATION_LABELS } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import { getEffectiveHousingCap, isEditableResidentialDef } from '../simulation/cityEngine';
@@ -716,7 +716,7 @@ export function InspectorDrawer() {
               <div>
                 <h2 className="text-[18px] font-bold">{r.name}</h2>
                 <div className="mt-0.5 text-[13px] text-[var(--lc-ink-muted)]">
-                  {r.gender === 'female' ? '女' : '男'} · {r.age}岁（{LIFE_STAGE_LABELS[r.lifeStage]}）· {pers.label}
+                  {r.gender === 'female' ? '女' : '男'} · {r.age}岁（{LIFE_STAGE_LABELS[r.lifeStage]}）· {NATIONALITY_LABELS[r.nationality ?? inferNationalityFromName(r.name)]} · {pers.label}
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--lc-ink-muted)] tabular-nums">
                   成长进度 {r.ageDaysAccum}/{ECONOMY_CONFIG.daysPerResidentYear} 天（加速成长：每 {ECONOMY_CONFIG.daysPerResidentYear} 天长 1 岁）

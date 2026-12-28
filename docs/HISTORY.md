@@ -2,6 +2,24 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-28　微缩社区转型第 1 步（口径同步、窗数计容、多国籍真人名）
+
+**可见变化与口径更新**
+- 更新 [总纲](PROJECT_CHARTER.md)、[玩法设计](PRODUCT_DESIGN.md) 与 [计划](ROADMAP.md)：确立「微缩活态社区（默认试行软上限 `48` 人，不设人口模式开关）+ 短住旅人 + 玩家手动签证审批（含执着留客催审）+ 真实生老病死平衡 + 跨国籍真人名」方向。
+- 按 Blender 与程序化模型实际前立面窗/户数下调住宅容量（[buildings.ts](../src/content/buildings.ts)）：`house_detached` `4→3`、`house_townhouse` `10→6`、`house_luxury` `8→5`、`apartment_small` `24→12`、`apartment_highrise` `48→16`（`house_custom` 默认 `2` 并按床位计容，`mixed_shophouse` 保留 `6`），`maxResidentsPhase1` `180→48`（旧存档超额居民不驱逐）。同步下调商铺/职场/公共设施岗位数与客流上限以匹配小社区运转。
+- 重平衡 [milestones.ts](../src/content/milestones.ts) 人口门槛（`12→28→48→72→105→135` 调整为 `6→12→18→26→34→42`），将 M5/M6 调整为「理想栖居地 / 万象微城」。
+- [residents.ts](../src/content/residents.ts) 新增贴近现实的中/英/日多国籍姓名池与姓氏解析/继承辅助函数（`pickMultinationalIdentity`、`extractFamilyName`、`formatFamilyLabel`），[types.ts](../src/simulation/types.ts)、[cityEngine.ts](../src/simulation/cityEngine.ts)、[familyMemory.ts](../src/simulation/familyMemory.ts) 与 [InspectorDrawer.tsx](../src/ui/InspectorDrawer.tsx) 同步接入；修复 3 处 `name.slice(0, 1)` 截断英文/日文姓氏的问题，并在检查器显示国籍。
+- 顺手修复青壮年居民健康衰减过快导致 28 岁居民 20 天内意外离世的问题（[cityEngine.ts](../src/simulation/cityEngine.ts)：`ageWear` 分档调整为 `<55: 0.03 / 55–69: 0.22 / >=70: 0.55`，`hungerWear` `<18: 0.45`），使生老病死循环更符合长者安详离世的社区节奏。
+
+**实际验证（纯模拟与构建）**
+- `npm test` 通过（24 个文件 / **172 项**，含新增 [microCommunity.test.ts](../tests/microCommunity.test.ts) 4 项，覆盖窗数计容、小社区里程碑、中/英/日真人名与子女姓氏继承、超 48 人旧存档无驱逐读档与岗位重平衡）。
+- 同步修正 2 处依赖旧数值假设的测试断言：[simulation.test.ts](../tests/simulation.test.ts) 扣除 `ownerInvestedCapital` 验证经营亏损与居民注资接手；[realEstate.test.ts](../tests/realEstate.test.ts) 允许已婚居民合法合并为配偶 `familyId`。
+- `npm run build`（`tsc --noEmit && vite build`）通过（`2.34s`，保留既有大块分包提示）。
+
+**剩余限制与下一步**
+- 本轮为口径与模拟数值基础改造，未重新运行浏览器 E2E（尤其 `tests/e2e_full_plan.mjs` 仍按旧版大都会人数与里程碑节奏编写，需在第 2～3 步完成后一并更新核验）。
+- 下一步：推进微缩社区第 2 步（青年旅社 / 精品旅馆 / 住宅短租房与具名旅人到访体验系统），随后接第 3 步（手动签证审批与执着留客催审、住后搬走原因反馈）与第 4 步（窗户亮灯绑定真实住户与非人口口碑里程碑）。
+
 ## 2026-12-28　第二阶段 02-10 地貌清理
 
 - 开局移除群峰山潭，保留原有山潭存档的水岸与地形。棕榈树不再重复生成金字塔底座，沙漠只生成一个底座，与第一层台阶相接。秘林和浮岛的拱石改成楔形，消除重叠面。

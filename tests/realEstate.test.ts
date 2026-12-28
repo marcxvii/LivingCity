@@ -492,9 +492,15 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     expect(reloaded25.getState().day).toBe(25);
     expect(getSeasonForDay(25).year).toBe(2);
     expect(getSeasonForDay(25).season).toBe('spring');
-    expect(reloaded25.getResidentById(res.id)!.age).toBe(ageAt24);
-    expect(reloaded25.getResidentById(res.id)!.ageDaysAccum).toBe(accumAt24 + 1);
-    expect(reloaded25.getResidentById(res.id)!.familyId).toBe(savedFamId);
+    const r25 = reloaded25.getResidentById(res.id)!;
+    expect(r25.age).toBe(ageAt24);
+    expect(r25.ageDaysAccum).toBe(accumAt24 + 1);
+    if (r25.spouseId === null) {
+      expect(r25.familyId).toBe(savedFamId);
+    } else {
+      // Marriage legitimately merges the couple into one shared familyId.
+      expect(r25.familyId).toBe(reloaded25.getResidentById(r25.spouseId)!.familyId);
+    }
   });
 });
 

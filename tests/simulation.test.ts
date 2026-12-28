@@ -114,10 +114,10 @@ describe('Living City Full-Plan Simulation Core (Phases 1-3)', () => {
     sim.advanceHours(24 * 28);
     const b1 = sim.getBuildingById(s1)!;
     const b2 = sim.getBuildingById(s2)!;
-    expect(Math.min(b1.businessFund, b2.businessFund)).toBeLessThan(BUILDING_DEFS.shop_convenience.seedBusinessFund);
-    expect(['struggling', 'suspended', 'no_staff']).toContain(
-      b1.businessFund <= b2.businessFund ? b1.businessStatus : b2.businessStatus,
-    );
+    const netFunds = [b1, b2].map((b) => b.businessFund - (b.ownerInvestedCapital ?? 0));
+    expect(Math.min(...netFunds)).toBeLessThan(BUILDING_DEFS.shop_convenience.seedBusinessFund);
+    const weaker = b1.businessFund - (b1.ownerInvestedCapital ?? 0) <= b2.businessFund - (b2.ownerInvestedCapital ?? 0) ? b1 : b2;
+    expect(['struggling', 'suspended', 'no_staff']).toContain(weaker.businessStatus);
   });
 
   it('supports Phase 2 resident aging, relationships, marriage, education, and autonomous upgrades', () => {

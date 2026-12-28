@@ -6,6 +6,7 @@ import type {
   LifeStage,
   PersonalityId,
   RelationshipType,
+  ResidentNationality,
 } from '../content/residents';
 import type { MilestoneRequirement } from '../content/milestones';
 import type { AutoRoadPlan, RoadSource } from '../world/autoRoad';
@@ -223,6 +224,8 @@ export interface ResidentNeeds {
 export interface Resident {
   id: number;
   name: string;
+  nationality?: ResidentNationality;
+  familyName?: string;
   gender: 'male' | 'female';
   age: number;
   ageDaysAccum: number;

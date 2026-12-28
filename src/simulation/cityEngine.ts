@@ -18,12 +18,14 @@ import {
   type SeasonId,
 } from '../content/seasonsAndCivic';
 import {
-  FAMILY_NAMES,
-  GIVEN_NAMES,
+  extractFamilyName,
+  formatFamilyLabel,
   HAIR_COLORS,
+  inferNationalityFromName,
   OUTFIT_PALETTES,
   PERSONALITIES,
   PERSONALITY_IDS,
+  pickMultinationalIdentity,
   type EducationLevel,
   type LifeStage,
   type PersonalityId,
@@ -400,6 +402,8 @@ export class CitySimulation {
     }
     for (const r of cloned.residents) {
       r.gender = r.gender ?? (r.id % 2 === 0 ? 'female' : 'male');
+      r.nationality = r.nationality ?? inferNationalityFromName(r.name);
+      r.familyName = r.familyName ?? extractFamilyName(r);
       r.ageDaysAccum = r.ageDaysAccum ?? 0;
       r.lifeStage = r.lifeStage ?? deriveLifeStage(r.age);
       r.familyId = r.familyId ?? r.id;
@@ -2110,10 +2114,12 @@ export class CitySimulation {
 
   private spawnResident(home: BuildingInstance, birthParents?: [Resident, Resident]): Resident {
     const gender: 'male' | 'female' = nextRandom(this.state.rng) > 0.5 ? 'female' : 'male';
-    const familyName = birthParents
-      ? birthParents[0].name.slice(0, 1)
-      : pickOne(this.state.rng, FAMILY_NAMES);
-    const name = `${familyName}${pickOne(this.state.rng, GIVEN_NAMES)}`;
+    const identity = pickMultinationalIdentity(
+      this.state.rng,
+      gender,
+      birthParents ? birthParents[0] : undefined,
+    );
+    const name = identity.fullName;
     const personality = pickOne(this.state.rng, PERSONALITY_IDS);
     const age = birthParents ? 0 : randInt(this.state.rng, 21, 52);
     const lifeStage = deriveLifeStage(age);
@@ -2135,6 +2141,8 @@ export class CitySimulation {
     const r: Resident = {
       id: this.state.nextResidentId++,
       name,
+      nationality: identity.nationality,
+      familyName: identity.familyName,
       gender,
       age,
       ageDaysAccum: 0,
@@ -2236,7 +2244,7 @@ export class CitySimulation {
         recordFormerFamily(
           home,
           r.familyId,
-          `${r.name.slice(0, 1)}家`,
+          formatFamilyLabel(r),
           this.getResidentMovedInDay(r, home),
           this.state.day,
           reason,
@@ -2615,9 +2623,9 @@ export class CitySimulation {
       r.needs.social = clamp(r.needs.social - 1.95 * dtHours, 0, 100);
       r.needs.fun = clamp(r.needs.fun - 2.05 * dtHours, 0, 100);
 
-      // Gentle health evolution
-      const ageWear = r.age >= 60 ? 0.52 : r.age >= 45 ? 0.20 : 0.08;
-      const hungerWear = r.needs.hunger < 25 ? 0.9 : 0;
+      // Gentle health evolution (keeps young/adult residents healthy; seniors naturally age toward peaceful passing)
+      const ageWear = r.age >= 70 ? 0.55 : r.age >= 55 ? 0.22 : 0.03;
+      const hungerWear = r.needs.hunger < 18 ? 0.45 : 0;
       r.health = clamp(r.health - (ageWear + hungerWear) * dtHours * 0.45, 0, 100);
 
       if (r.activity === 'commuting_work') {
@@ -4218,7 +4226,7 @@ export class CitySimulation {
         const stillThere = oldH.residentIds.some((id) => this.getResidentById(id)?.familyId === m.familyId);
         if (!stillThere && !recordedFormerKeys.has(famKey)) {
           recordedFormerKeys.add(famKey);
-          recordFormerFamily(oldH, m.familyId, `${m.name.slice(0, 1)}家`, movedInDay, this.state.day, reason);
+          recordFormerFamily(oldH, m.familyId, formatFamilyLabel(m), movedInDay, this.state.day, reason);
         }
         appendBuildingHistory(this.state, oldH, {
           kind: 'move_out',
