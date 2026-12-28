@@ -293,7 +293,7 @@ function buildExteriorEdgeWithOpenings(
       addBox(sash, 0.04, oh - 0.08, 0.05, mid, 0, 0, trimMat, trackGeo, false);
       addBox(sash, ow - 0.08, 0.04, 0.05, mid, 0, 0, trimMat, trackGeo, false);
       // Subtle translucent glass pane (see right out to the city!)
-      addBox(sash, ow - 0.1, oh - 0.1, 0.02, mid, 0, 0, glassMat, trackGeo, false, false);
+      addBox(sash, ow - 0.1, oh - 0.1, 0.02, mid, 0, 0, glassMat, trackGeo, false, false).userData.homePane = true;
       // Exterior wooden shutters on wider windows with safe corner clearance
       const leftClear = s.minX - (-wallLen * 0.5);
       const rightClear = (wallLen * 0.5) - s.maxX;

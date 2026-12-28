@@ -5,7 +5,8 @@
 自动连接仍基于网格。[自建住宅](../src/house/houseTypes.ts)支持正交轮廓、局部二层、楼梯和阳台。具体交付边界见[计划](ROADMAP.md)。
 
 - **室内互动。** [共享规则](../src/simulation/homeActions.ts)按局部位置、楼层、隔墙和占用筛选目标。Worker 中的 [HomeVisit](../src/simulation/homeVisit.ts)复核动作，给正在家休息的居民分配一楼路线和座位，返回 `HOME_VIEW`。灯窗选择保存在建筑实例的 `homeControls`，旧档缺省开灯关窗。座位和行走路线只在拜访期间保留。坐下时物理角色留在起身点，相机移到座位，改建时回到入口。
-- **到店消费。** [咖啡馆布局](../src/simulation/cafe.ts)共用门口、柜台和座位坐标。居民抵达后由模拟分配座号，渲染缓冲末两项给出实际目的地和到座状态（非负为座号，-1 未坐下，-2 为在岗咖啡馆员工）。玩家用 `CAFE` 提交，Worker 核对本次请求编号、柜台位置、营业条件、房内和露台空座及个人余额。付款和收据同步落账。读档丢弃待确认订单和玩家座位，居民延用自己的活动与路径。
+- **住宅窗灯。** 渲染缓冲第 13 项传住处编号，结合第 5 项的在家休息状态分配窗灯。[住宅玻璃](../src/renderer/homeWindows.ts)使用单栋独立的顶点发光属性，当前 GLB 每扇玻璃为 24 顶点盒体。替换模型后运行 tests/homeWindows.test.ts 核对。
+- **到店消费。** [咖啡馆布局](../src/simulation/cafe.ts)共用门口、柜台和座位坐标。居民抵达后由模拟分配座号，渲染缓冲第 11、12 项给出实际目的地和到座状态（非负为座号，-1 未坐下，-2 为在岗咖啡馆员工）。玩家用 `CAFE` 提交，Worker 核对本次请求编号、柜台位置、营业条件、房内和露台空座及个人余额。付款和收据同步落账。读档丢弃待确认订单和玩家座位，居民延用自己的活动与路径。
 - **地块与入口。** 分离建筑身份、世界坐标、旋转、占地轮廓、入口与连接。外形、预览、碰撞和寻路共用几何定义。步行网络优先，车行网络可选。检验实际可达性，不用单个“已连接”标志替代路径。
 - **局部改路。** 区分手绘、自动、锁定、共用和外部入口。旧档未知来源按人工保护处理。预览基于当前版本计算差异，Worker 确认时重新校验。一次命令提交房屋、接路、地表、寻路和费用差异，失败整批放弃。撤销只逆转该次编辑，不能回滚其后发生的工资或人生事件。
 - **蓝图与实例。** 本地图库保存带版本的结构、构件、材质、家具与入口。城市存档保留实例所需设计数据和独立变化，不能依赖图库始终存在。存档迁移用副本覆盖旧城、缺图库、重复放置、跨档和重载。
@@ -20,7 +21,7 @@
 | --- | --- | --- |
 | `src/content/` | 数据驱动配置：`buildings.ts`（24 种建筑与 `ECONOMY_CONFIG`）、`residents.ts`（姓名/6 性格/生命阶段/教育/关系标签）、`milestones.ts`（6 里程碑）、`policies.ts`（4 政策） | 纯 TypeScript，零渲染/DOM 依赖 |
 | `src/world/` | `mapConfig.ts`（512×512m 网格、地形高程、晴岚河及可选湖岸边界、自然林带允许区）、`roadNetwork.ts`（道路掩码、外部连通 BFS、带缓存的 A* 寻路） | 纯 TypeScript |
-| `src/simulation/` | `cityEngine.ts`（唯一权威 `CitySimulation`、`RESIDENT_SYNC_STRIDE = 12`）、`types.ts`（`CitySimState`、`schemaVersion: 2`）、`rng.ts`（确定性 PRNG） | 纯 TypeScript，可在 Node/Vitest 脱离 Three.js/React 独立运行 |
+| `src/simulation/` | `cityEngine.ts`（唯一权威 `CitySimulation`、`RESIDENT_SYNC_STRIDE = 13`）、`types.ts`（`CitySimState`、`schemaVersion: 2`）、`rng.ts`（确定性 PRNG） | 纯 TypeScript，可在 Node/Vitest 脱离 Three.js/React 独立运行 |
 | `src/workers/` | `simWorker.ts` 与 `protocol.ts`（命令桥接、`SET_POLICY`、`ADVANCE_HOURS_DEBUG`、低频 `HUD_SNAPSHOT`、定长 `Float32Array` `RENDER_SYNC` 附带 `hour`） | 仅桥接 `simulation` |
 | `src/renderer/` | `CityRenderer.ts`（Three.js `0.188.0` `WebGPURenderer`、阻尼俯视摄像机含鼠标贴边平移、左键拖动旋转（铺路时用右键）、道路与路灯 `InstancedMesh` 合批、24 建筑 GLB 渲染、通勤车辆、视图切换）、`StreetResidents.ts`（读取 Worker 居民缓冲，按位移驱动分件动画，55 米内及跟随目标使用近景细节，按实例索引映射居民 ID）、`shaders.ts`（TSL 动态昼夜天空穹顶、晴岚河、草地）、`textures.ts`（程序化道路/草地/接触阴影） | 不维护独立城市权威状态 |
 | `src/features/firstPerson/` | `CityWalkPhysics.ts`（基于 `@dimforge/rapier3d-compat` 由 `WorldGeometrySnapshot` 动态生成街道建筑碰撞体） | 共享主渲染与世界坐标 |
@@ -35,7 +36,7 @@
 2. **明确命令**：`INIT`、`PLACE_ROAD_LINE`、`PLACE_BUILDING`、`DEMOLISH`、`UNDO`、`SET_SPEED`、`SET_POLICY`、`LOAD_STATE`、`SELECT_*` 等；所有可变更冷却（如 `arrivalCooldownHours`）同步镜像到 `CitySimState`，保证存档/读档确定性零漂移。
 3. **高低频分离**：
    - `HUD_SNAPSHOT`：低频汇总指标、诊断、6 里程碑、政策、居民列表与选中实体详情。
-   - `RENDER_SYNC`：紧凑定长 `Float32Array`（`RESIDENT_SYNC_STRIDE = 12`：`id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag, targetId, seatIndex`）+ `sim.currentHour`（驱动昼夜光影）。
+   - `RENDER_SYNC`：紧凑定长 `Float32Array`（`RESIDENT_SYNC_STRIDE = 13`：`id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag, targetId, seatIndex, homeOrLodgingId`）+ `sim.currentHour`（驱动昼夜光影）。
    - 主渲染线程以原生帧率执行位置插值、河水波动、昼夜过渡、车辆巡航与镜头阻尼。
 4. **性能与阴影控制**：
    - 城市主太阳光采用 `2048×2048` 阴影贴图（`shadow.autoUpdate = false`，`bias = -0.0004`，`normalBias = 0.04`），仅在道路/建筑变动时触发更新。

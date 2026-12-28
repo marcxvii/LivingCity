@@ -23,6 +23,7 @@ describe('Micro-community Step 1: facade-matched capacities, milestones & multin
 
     // Small-community milestones stay comfortably below the 48-person soft ceiling
     expect(MILESTONES.find((m) => m.id === 1)?.evaluate({
+      happyNeighbors: 0, settledNeighbors: 0, specialtyCount: 0, festivalSeasons: 0,
       population: 6,
       employedCount: 4,
       employmentRate: 0.7,
@@ -39,6 +40,7 @@ describe('Micro-community Step 1: facade-matched capacities, milestones & multin
       distinctShopTypes: 1,
     }).every((r) => r.met)).toBe(true);
     expect(MILESTONES.find((m) => m.id === 6)?.evaluate({
+      happyNeighbors: 0, settledNeighbors: 0, specialtyCount: 0, festivalSeasons: 0,
       population: 42,
       employedCount: 30,
       employmentRate: 0.85,
@@ -54,6 +56,30 @@ describe('Micro-community Step 1: facade-matched capacities, milestones & multin
       hasCathedral: true,
       distinctShopTypes: 3,
     }).every((r) => r.met)).toBe(true);
+  });
+
+  it('counts attended seasons once and lets a small community meet the population requirement', () => {
+    const sim = CitySimulation.createNew('四季', 123, 'life_economy');
+    const state = sim.getState();
+    state.unlockedMilestones = [1, 2];
+    state.activeSpecialties = ['garden_city', 'slow_tourism'];
+    const festival = {
+      id: 1, day: 5, name: '春日市集', venueLabel: '公园', kind: 'spring_market' as const,
+      attendeeCount: 2, residentSpendCollected: 0, tourismCollected: 0,
+    };
+    state.festivalHistory = [
+      { ...festival, season: 'spring' }, { ...festival, season: 'spring' },
+      { ...festival, season: 'summer' }, { ...festival, season: 'autumn' },
+      { ...festival, season: 'winter', attendeeCount: 0 },
+    ];
+    const before = sim.buildHudSnapshot(null, null).milestone;
+    expect(before.reputation).toMatchObject({ score: 13, seasons: 3 });
+    expect(before.requirements[0]?.met).toBe(false);
+    state.festivalHistory[4]!.attendeeCount = 1;
+    const after = CitySimulation.fromState(structuredClone(state)).buildHudSnapshot(null, null).milestone;
+    expect(after.reputation.score).toBe(16);
+    expect(after.requirements.map(r => r.met)).toEqual([true, false, false]);
+    expect(after.unlockedIds).toEqual([1, 2]);
   });
 
   it('generates realistic Chinese, English, and Japanese names and inherits nationality & surname', () => {

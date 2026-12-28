@@ -69,6 +69,7 @@ export function TopHud() {
     { s: 20, label: '20× 快进', icon: <span className="text-[13px] font-semibold">20×</span> },
   ];
 
+  const rep = hud.milestone.reputation;
   const metCount = hud.milestone.requirements.filter((r) => r.met).length;
   const totalReq = Math.max(1, hud.milestone.requirements.length);
   const pct = hud.milestone.allCompleted ? 100 : Math.round((metCount / totalReq) * 100);
@@ -348,7 +349,7 @@ export function TopHud() {
 
       {/* Milestone Popover */}
       {showMilestones && (
-        <div className="fixed left-3 top-[74px] z-30 w-[330px] lc-panel rounded-2xl p-4">
+        <div className="fixed left-3 top-[74px] z-30 w-[356px] max-h-[calc(100vh-96px)] overflow-y-auto lc-scroll lc-panel rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[16px] font-bold">发展里程碑（已达成 {hud.milestone.unlockedIds.length}/6）</h2>
             <button type="button" onClick={() => setShowMilestones(false)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
@@ -356,6 +357,14 @@ export function TopHud() {
             </button>
           </div>
           <p className="mt-1 text-[13px] text-[var(--lc-ink-muted)]">{hud.milestone.subtitle}</p>
+          <div className="mt-2 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">
+            <strong className="text-[var(--lc-ink)]">社区口碑 {rep.score} 分</strong>
+            <p>从第三级起，口碑达标也能满足人口要求。</p>
+            <p>幸福度达到 80 的居民 {rep.happy} 人，每人 1 分</p>
+            <p>已选社区特色 {rep.specialties} 项，每项 2 分</p>
+            <p>获批后留下的旅人 {rep.settled} 人，每人 3 分</p>
+            <p>近 24 场庆典中，居民在 {rep.seasons} 个季节到场，每季 3 分</p>
+          </div>
           {!hud.milestone.allCompleted ? (
             <div className="mt-3 space-y-2">
               {hud.milestone.requirements.map((req) => (

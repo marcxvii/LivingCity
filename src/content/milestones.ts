@@ -1,5 +1,9 @@
 export interface MilestoneStats {
   population: number;
+  happyNeighbors: number;
+  settledNeighbors: number;
+  specialtyCount: number;
+  festivalSeasons: number;
   employedCount: number;
   employmentRate: number;
   connectedRoadCells: number;
@@ -28,6 +32,20 @@ export interface MilestoneDef {
   rewardTreasury: number;
   unlockNames: string[];
   evaluate(stats: MilestoneStats): MilestoneRequirement[];
+}
+
+export function communityReputation(s: MilestoneStats) {
+  return s.happyNeighbors + 2 * s.specialtyCount + 3 * s.settledNeighbors + 3 * s.festivalSeasons;
+}
+
+// The original population route stays open, including for towns without lodging.
+function community(s: MilestoneStats, population: number, target: number): MilestoneRequirement {
+  const reputation = communityReputation(s);
+  return {
+    label: '常住人口或社区口碑',
+    currentText: `${s.population}/${population} 人 或 ${reputation}/${target} 分`,
+    met: s.population >= population || reputation >= target,
+  };
 }
 
 export const MILESTONES: MilestoneDef[] = [
@@ -62,7 +80,7 @@ export const MILESTONES: MilestoneDef[] = [
     rewardTreasury: 3500,
     unlockNames: ['圣光大教堂（可步入）', '高级住宅', '精致餐厅', '图书馆', '医院'],
     evaluate: (s) => [
-      { label: '常住居民', currentText: `${s.population} / 18`, met: s.population >= 18 },
+      community(s, 18, 15),
       { label: '居民平均幸福度', currentText: `${Math.round(s.avgHappiness)}% / 66%`, met: s.avgHappiness >= 66 },
       {
         label: '上一结算日净收入 > 0',
@@ -78,7 +96,7 @@ export const MILESTONES: MilestoneDef[] = [
     rewardTreasury: 4800,
     unlockNames: ['高层住宅', '科技企业', '城市超市', '体育场'],
     evaluate: (s) => [
-      { label: '常住居民', currentText: `${s.population} / 26`, met: s.population >= 26 },
+      community(s, 26, 22),
       { label: '学校或图书馆', currentText: s.hasSchoolOrLibrary ? '已建成' : '0 / 1', met: s.hasSchoolOrLibrary },
       { label: '医院', currentText: s.hasHospital ? '已建成' : '0 / 1', met: s.hasHospital },
       { label: '商铺种类', currentText: `${s.distinctShopTypes} / 2`, met: s.distinctShopTypes >= 2 },
@@ -91,7 +109,7 @@ export const MILESTONES: MilestoneDef[] = [
     rewardTreasury: 6800,
     unlockNames: ['理想栖居地荣誉徽章'],
     evaluate: (s) => [
-      { label: '常住居民', currentText: `${s.population} / 34`, met: s.population >= 34 },
+      community(s, 34, 29),
       { label: '办公室或科技企业', currentText: s.hasTechOrOffice ? '已建成' : '0 / 1', met: s.hasTechOrOffice },
       { label: '居民平均幸福度', currentText: `${Math.round(s.avgHappiness)}% / 70%`, met: s.avgHappiness >= 70 },
     ],
@@ -103,7 +121,7 @@ export const MILESTONES: MilestoneDef[] = [
     rewardTreasury: 10000,
     unlockNames: ['万象微城金徽'],
     evaluate: (s) => [
-      { label: '常住居民', currentText: `${s.population} / 42`, met: s.population >= 42 },
+      community(s, 42, 36),
       { label: '圣光大教堂落成', currentText: s.hasCathedral ? '已落成' : '未落成', met: s.hasCathedral },
       { label: '居民平均幸福度', currentText: `${Math.round(s.avgHappiness)}% / 72%`, met: s.avgHappiness >= 72 },
     ],

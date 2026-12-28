@@ -570,6 +570,7 @@ export interface HudMilestoneInfo {
   currentMilestoneId: number | null;
   name: string;
   subtitle: string;
+  reputation: { score: number; happy: number; specialties: number; settled: number; seasons: number };
   requirements: MilestoneRequirement[];
   unlockedIds: number[];
   allCompleted: boolean;

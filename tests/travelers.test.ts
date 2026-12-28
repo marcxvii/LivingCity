@@ -25,6 +25,9 @@ describe('短住旅人', () => {
     expect(copy.decideStay(t.id,true).ok).toBe(true);
     expect(copy.decideStay(t.id,true).ok).toBe(false);
     const resident = copy.getState().residents[0]!;
+    const reputation = () => copy.buildHudSnapshot(null, null).milestone.reputation;
+    expect(reputation().settled).toBe(1);
+    expect(copy.buildResidentSyncBuffer()[12]).toBe(resident.homeBuildingId);
     expect(resident).toMatchObject({ name: t.name, wealth: t.budget, familyName: t.familyName, personality: t.personality });
     expect(copy.getBuildingById(3)?.property?.tenantResidentId).toBe(resident.id);
     copy.advanceHours(26);
@@ -32,6 +35,7 @@ describe('短住旅人', () => {
     expect(copy.getState().residents).toContain(resident);
     copy.advanceHours(48);
     expect(copy.getState().residents).not.toContain(resident);
+    expect(reputation().settled).toBe(0);
     expect(JSON.stringify(copy.getBuildingById(3)?.formerFamilies)).toContain('搬回了家乡');
     expect(copy.checkMoneyConservation().diff).toBe(0);
   });

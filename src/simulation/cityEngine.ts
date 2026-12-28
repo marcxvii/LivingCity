@@ -5,7 +5,7 @@ import {
   ECONOMY_CONFIG,
   type BuildingDefId,
 } from '../content/buildings';
-import { MILESTONES, type MilestoneStats } from '../content/milestones';
+import { communityReputation, MILESTONES, type MilestoneStats } from '../content/milestones';
 import { POLICIES, type PolicyId } from '../content/policies';
 import {
   CITY_SPECIALTY_MAP,
@@ -216,7 +216,7 @@ const ACTIVITY_CODES: Record<ResidentActivity, number> = {
 };
 
 // id, x, z, outfitColor, activityCode, heading, happiness, hairColor, heightScale, inCathedralFlag, targetId, arrivedSeat
-export const RESIDENT_SYNC_STRIDE = 12;
+export const RESIDENT_SYNC_STRIDE = 13;
 
 export class CitySimulation {
   private state: CitySimState;
@@ -3861,6 +3861,10 @@ export class CitySimulation {
     const avgHappiness = pop > 0 ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / pop : 0;
     const lastHist = this.state.history[this.state.history.length - 1];
     return {
+      happyNeighbors: this.state.residents.filter(r => r.happiness >= 80).length,
+      settledNeighbors: this.state.residents.filter(r => r.settlement).length,
+      specialtyCount: this.state.activeSpecialties?.length ?? 0,
+      festivalSeasons: new Set(this.state.festivalHistory?.filter(f => f.attendeeCount > 0).map(f => f.season)).size,
       population: pop,
       employedCount,
       employmentRate: adults.length > 0 ? employedCount / adults.length : 0,
@@ -5095,8 +5099,12 @@ export class CitySimulation {
       cathedralBuildingId: cathedral?.id ?? null,
       activePolicies: [...this.state.activePolicies],
       milestone: {
+        reputation: {
+          score: communityReputation(stats), happy: stats.happyNeighbors, specialties: stats.specialtyCount,
+          settled: stats.settledNeighbors, seasons: stats.festivalSeasons,
+        },
         currentMilestoneId: nextM?.id ?? null,
-        name: nextM ? nextM.name : '国际化城市已达成',
+        name: nextM ? nextM.name : '万象微城已达成',
         subtitle: nextM ? nextM.subtitle : '全部发展阶段已圆满达成！',
         requirements: nextM ? nextM.evaluate(stats) : [],
         unlockedIds: [...this.state.unlockedMilestones],
@@ -5174,6 +5182,7 @@ export class CitySimulation {
       arr[o + 2] = r.z;
       arr[o + 3] = 'stage' in r ? 0xd98542 : r.outfitColor;
       arr[o + 4] = ACTIVITY_CODES[r.activity];
+      arr[o + 12] = 'stage' in r ? r.lodgingId : r.homeBuildingId;
       arr[o + 5] = heading;
       arr[o + 6] = 'stage' in r ? r.satisfaction : r.happiness;
       arr[o + 7] = 'stage' in r ? 0x57362d : r.hairColor;

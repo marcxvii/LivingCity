@@ -6,6 +6,7 @@ import { atCounter, type CafeCommand, type CafeSeat } from '../simulation/cafe';
 import { getBuildingCenterAndYaw } from '../features/firstPerson/houseWalkGeometry';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BRIDGE_Z, riverbankScenery, valleyGeometry, waterSurface } from './Riverbank';
+import { bindHomeWindows } from './homeWindows';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
@@ -147,6 +148,7 @@ export interface RendererCallbacks {
 }
 
 interface BuildingVisual {
+  windows?: ReturnType<typeof bindHomeWindows>;
   instance: BuildingInstance;
   root: THREE.Group;
   spawnProgress: number;
@@ -547,6 +549,9 @@ export class CityRenderer {
     }
 
     // Warm subtle window glow & streetlamp tint at dusk/night (no blinding blown-out white slabs!)
+    for (const vis of this.buildingVisuals.values()) {
+      if (vis.windows) vis.windows.strength.value = 0.12 * daylight + 0.55 * dusk + 0.92 * night;
+    }
     for (const w of this.windowMats) {
       w.mat.emissiveIntensity = w.day * daylight + w.dusk * dusk + w.night * night;
     }
@@ -2091,6 +2096,7 @@ export class CityRenderer {
       if (!aliveIds.has(id)) {
         if (vis.houseHandle) vis.houseHandle.dispose();
         if (vis.patioAddon) this.disposePatio(vis.patioAddon);
+        vis.windows?.dispose();
         this.buildingGroup.remove(vis.root);
         this.buildingVisuals.delete(id);
       }
@@ -2171,6 +2177,8 @@ export class CityRenderer {
             vis.upgradeCrown = undefined;
             vis.alertSprite = undefined;
           }
+          vis.windows?.dispose();
+          vis.windows = undefined;
           const hh = buildHouseMesh(effectiveDesign, { roofMode: 'show', showYardBase: b.defId === 'house_custom' });
           hh.group.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
           vis.root.add(hh.group);
@@ -2181,6 +2189,8 @@ export class CityRenderer {
           while (vis.root.children.length > 0) vis.root.remove(vis.root.children[0]!);
           vis.upgradeCrown = undefined;
           vis.alertSprite = undefined;
+          vis.windows?.dispose();
+          vis.windows = undefined;
           const sh = buildMixedShophouseMesh(b, isNightNow);
           sh.traverse((o) => { o.userData = { ...o.userData, buildingId: b.id }; });
           vis.root.add(sh);
@@ -2195,6 +2205,7 @@ export class CityRenderer {
         }
         if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
+      if (def.housingCapacity > 0) vis.windows ??= bindHomeWindows(vis.root, def.housingCapacity);
       vis.root.visible = this.viewMode !== 'house_editor' || this.editorBuildingId !== b.id;
 
       // Autonomous residential upgrade golden roof jewel!
@@ -2278,6 +2289,16 @@ export class CityRenderer {
       this.setVisualSeason(visualSeason);
     }
     this.residentGroup.sync(buf, reset);
+    // Keep absent residents in their slots so a departure never moves another person's light.
+    const homes = new Map<number, boolean[]>();
+    for (let o = 0; o + RESIDENT_SYNC_STRIDE <= buf.length; o += RESIDENT_SYNC_STRIDE) {
+      const id = buf[o + 12]!;
+      if (!homes.has(id)) homes.set(id, []);
+      homes.get(id)!.push(buf[o + 4] === 0);
+    }
+    for (const [id, vis] of this.buildingVisuals) {
+      vis.windows?.update(vis.instance.homeControls?.lightsOn === false ? [] : homes.get(id) ?? []);
+    }
 
     // The Worker assigns the exact shop and chair. Never borrow a neighbouring terrace.
     const patioMap = new Map<number, PatioSeatPose>();
@@ -3685,6 +3706,7 @@ export class CityRenderer {
       this.editorHandle = null;
     }
     for (const vis of this.buildingVisuals.values()) {
+      vis.windows?.dispose();
       vis.houseHandle?.dispose();
       if (vis.patioAddon) this.disposePatio(vis.patioAddon);
     }

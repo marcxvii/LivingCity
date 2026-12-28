@@ -442,6 +442,7 @@ export function buildMixedShophouseMesh(
       root.add(wf);
       const wg = new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.42, 0.18), winGlassMat);
       wg.position.set(wx, wy, frontZ + zOff + 0.01);
+      wg.userData.homePane = true;
       root.add(wg);
       const sill = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.12, 0.28), trimMat);
       sill.position.set(wx, wy - 0.9, frontZ + zOff + 0.08);
