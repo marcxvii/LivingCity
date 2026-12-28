@@ -3,6 +3,7 @@ import { SEASON_DAYS } from '../src/content/seasonsAndCivic';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { getSeasonForDay, getEffectiveVisualSeason } from '../src/simulation/seasonsAndCivic';
 import type { CitySimState } from '../src/simulation/types';
+import { admitResidents } from './helpers/admitResidents';
 
 function createStarterCity(mode: 'life_economy' | 'creative' = 'creative') {
   const sim = CitySimulation.createNew('晴岚湾', 20261227, mode);
@@ -38,6 +39,7 @@ describe('02-10 四季、城市特色与公共活动', () => {
 
   it('auto-triggers seasonal festival, records real resident attendance, and maintains exact $0.00 conservation', () => {
     const sim = createStarterCity('life_economy');
+    admitResidents(sim, 4);
     // Advance until residents arrive and day 5 spring market auto-triggers
     for (let i = 0; i < 6 * 24; i++) {
       sim.advanceHours(1);

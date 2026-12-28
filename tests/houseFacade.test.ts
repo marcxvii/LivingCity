@@ -32,12 +32,12 @@ describe('02-17 住宅门廊与前庭定制、景观单源走面与步行街桥�
   });
 
   it('4 种门廊 × 4 种前庭全部合法，成本差额单调且可解释', () => {
-    expect(PORCH_STYLES.map((p) => p.id)).toEqual(['awning', 'gabled', 'pergola', 'stoop']);
+    expect(PORCH_STYLES.map((p) => p.id)).toEqual(['awning', 'gabled', 'pergola', 'stoop', 'arched']);
     expect(YARD_STYLES.map((y) => y.id)).toEqual(['meadow', 'courtyard_stone', 'hedge_garden', 'timber_terrace']);
 
     const baseDesign = createDefaultCustomHouseDesign();
     const baseEval = validateHouseDesign(baseDesign);
-    const porchDelta: Record<PorchStyle, number> = { awning: 0, pergola: 45, gabled: 65, stoop: 85 };
+    const porchDelta: Record<PorchStyle, number> = { awning: 0, pergola: 45, gabled: 65, stoop: 85, arched: 95 };
     const yardDelta: Record<YardStyle, number> = { meadow: 0, hedge_garden: 35, timber_terrace: 55, courtyard_stone: 70 };
 
     for (const porch of PORCH_STYLES) {
@@ -49,7 +49,9 @@ describe('02-17 住宅门廊与前庭定制、景观单源走面与步行街桥�
         const extra = porchDelta[porch.id] + yardDelta[yard.id];
         expect(ev.estimatedValue).toBe(baseEval.estimatedValue + Math.round(extra * 1.2));
         if (extra > 0) {
-          expect(ev.valueBreakdown.some((b) => b.label.includes('门廊与前庭'))).toBe(true);
+          expect(
+            ev.valueBreakdown.some((b) => b.label.includes('门廊与前庭') || b.label.includes('弧形门廊')),
+          ).toBe(true);
         } else {
           expect(ev.valueBreakdown).toEqual(baseEval.valueBreakdown);
         }

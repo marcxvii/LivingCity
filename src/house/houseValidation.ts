@@ -22,6 +22,12 @@ import {
   rectsOverlap,
 } from './houseLevels';
 import {
+  computeShapeDesignCostDelta,
+  resolveBayWindowGeometry,
+  validateBayWindows,
+  validatePorchClearance,
+} from './houseShapes';
+import {
   HOUSE_LIMITS,
   type DetectedRoom,
   type FurnitureItem,
@@ -247,6 +253,21 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
         });
       }
     }
+  }
+
+  // 0c. Validate featured bay windows conflict/placement (`02-20`)
+  const bayValidation = validateBayWindows(design);
+  for (const issue of bayValidation.issues) issues.push(issue);
+  for (const id of bayValidation.conflictIds) conflictIds.add(id);
+
+  // 0d. Validate porch canopy/column clearance (`02-20`)
+  const porchCheck = validatePorchClearance(design);
+  if (!porchCheck.ok) {
+    issues.push({
+      id: 'porch_clearance',
+      severity: 'error',
+      message: porchCheck.issue ?? '门廊净空受阻或所在墙段过短，请调整门廊样式或门洞位置',
+    });
   }
 
   // 1. Validate bounds for all furniture items against the exact orthogonal polygon!
@@ -862,7 +883,16 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   const floorAreaM2 = Math.round((groundAreaM2 + upperAreaM2) * 10) / 10;
   const bedroomCount = rooms.filter((r) => r.isBedroom).length;
   const effectiveBeds = Math.max(0, bedCapacity);
-  const windowBonus = Math.min(14, (design.windows.length + upperWindowCount) * 2 + balconyCount * 3);
+  const bayConflictSet = new Set(bayValidation.conflictIds);
+  const validBayCount = (design.bayWindows ?? []).filter((bay) => {
+    if (bayConflictSet.has(bay.id)) return false;
+    const geom = resolveBayWindowGeometry(design, bay);
+    return geom.onEdge && geom.fitsOnEdge;
+  }).length;
+  const windowBonus = Math.min(
+    14,
+    (design.windows.length + upperWindowCount) * 2 + balconyCount * 3 + validBayCount * 3,
+  );
   const comfortScore = Math.max(45, Math.min(100, Math.round(52 + furnitureComfort * 0.65 + windowBonus)));
 
   const stairCost = stairCount * 180;
@@ -873,6 +903,7 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   const yardCost =
     yardStyle === 'courtyard_stone' ? 70 : yardStyle === 'timber_terrace' ? 55 : yardStyle === 'hedge_garden' ? 35 : 0;
   const porchYardCost = porchCost + yardCost;
+  const shapeDelta = computeShapeDesignCostDelta(design);
   const shellCost = Math.round(
     groundAreaM2 * 4.2 +
       upperAreaM2 * 5.0 +
@@ -880,7 +911,8 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
       (design.windows.length + upperWindowCount) * 25 +
       stairCost +
       balconyCost +
-      porchYardCost,
+      porchYardCost +
+      shapeDelta.totalExtra,
   );
   const totalDesignCost = shellCost + furnitureCost;
   const areaValue = Math.round(groundAreaM2 * 11);
@@ -890,7 +922,12 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   const decorValue = Math.round(furnitureCost * 0.85 + windowBonus * 12);
   const roofValue = design.roofStyle === 'mansard' ? 120 : design.roofStyle === 'hip' ? 85 : design.roofStyle === 'gable' ? 60 : 40;
   const porchYardValue = Math.round(porchYardCost * 1.2);
-  const estimatedValue = areaValue + upperValue + stairBalcValue + bedValue + decorValue + roofValue + porchYardValue;
+  const bayWindowValue = shapeDelta.bayWindowCost > 0 ? Math.round(shapeDelta.bayWindowCost * 1.2) : 0;
+  const archedPorchValue = shapeDelta.archedPorchExtra > 0 ? Math.round(shapeDelta.archedPorchExtra * 1.2) : 0;
+  const asymmetricRoofValue = shapeDelta.asymmetricRoofExtra > 0 ? Math.round(shapeDelta.asymmetricRoofExtra * 1.2) : 0;
+  const shapeValue = bayWindowValue + archedPorchValue + asymmetricRoofValue;
+  const estimatedValue =
+    areaValue + upperValue + stairBalcValue + bedValue + decorValue + roofValue + porchYardValue + shapeValue;
 
   const valueBreakdown: Array<{ label: string; value: number }> = [
     { label: `一层面积 (${groundAreaM2}㎡)`, value: areaValue },
@@ -902,6 +939,9 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     { label: `软装与采光 (${design.furniture.length + upperFurnitureCount}件 / ${design.windows.length + upperWindowCount}窗)`, value: decorValue },
     { label: '屋顶与立面造型', value: roofValue },
     ...(porchYardCost > 0 ? [{ label: '门廊与前庭定制', value: porchYardValue }] : []),
+    ...(bayWindowValue > 0 ? [{ label: '凸窗与飘窗', value: bayWindowValue }] : []),
+    ...(archedPorchValue > 0 ? [{ label: '弧形门廊', value: archedPorchValue }] : []),
+    ...(asymmetricRoofValue > 0 ? [{ label: '不对称屋面', value: asymmetricRoofValue }] : []),
   ];
   void upperFurnitureCost;
   void upperFurnitureComfort;

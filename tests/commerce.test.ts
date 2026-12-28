@@ -8,6 +8,7 @@ import {
 } from '../src/content/commercial';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { getEffectiveCustomerCap, isMixedUseBuilding } from '../src/simulation/commerce';
+import { admitResidents } from './helpers/admitResidents';
 
 describe('02-08 commercial blueprints, mixed-use & autonomous entrepreneurship', () => {
   it('supports mixed_shophouse dual purpose (upper housing + ground shop) with strict conservation', () => {
@@ -22,6 +23,7 @@ describe('02-08 commercial blueprints, mixed-use & autonomous entrepreneurship',
 
     // Place a workshop nearby so residents can earn wages and shop at the mixed shophouse
     expect(sim.placeBuilding('work_workshop', 23, 30, 0).ok).toBe(true);
+    admitResidents(sim, 6);
     sim.advanceHours(24 * 6);
 
     const updated = sim.getState().buildings.find((b) => b.id === shop.id)!;
@@ -38,11 +40,13 @@ describe('02-08 commercial blueprints, mixed-use & autonomous entrepreneurship',
     expect(sim.placeBuilding('house_detached', 22, 30, 0).ok).toBe(true);
     expect(sim.placeBuilding('mixed_shophouse', 24, 30, 0).ok).toBe(true);
     expect(sim.placeBuilding('work_workshop', 27, 30, 0).ok).toBe(true);
+    expect(sim.placeBuilding('work_tech', 31, 27, 0, { autoRoad: true }).ok).toBe(true);
 
     // Pause auto-takeover on the shop briefly so we can assert manual recruit & bailout
     const shop = sim.getState().buildings.find((b) => b.defId === 'mixed_shophouse')!;
     sim.setBuildingEntrepreneurToggle(shop.id, false);
-    sim.advanceHours(24 * 3);
+    admitResidents(sim, 6);
+    sim.advanceHours(24 * 8);
 
     // Boost one adult resident's wealth (from existing test pool simulation via wages) or check natural candidate
     const residents = sim.getState().residents;
@@ -145,6 +149,7 @@ describe('02-08 commercial blueprints, mixed-use & autonomous entrepreneurship',
     expect(sim.placeRoadLine(19, 31, 32, 31).ok).toBe(true);
     expect(sim.placeBuilding('house_townhouse', 20, 30, 0).ok).toBe(true);
     expect(sim.placeBuilding('mixed_shophouse', 22, 30, 0).ok).toBe(true);
+    admitResidents(sim, 4);
     sim.advanceHours(24 * 2);
 
     const shop = sim.getState().buildings.find((b) => b.defId === 'mixed_shophouse')!;

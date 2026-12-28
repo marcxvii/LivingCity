@@ -1,6 +1,7 @@
 import { createActiveFestival } from '../src/simulation/seasonsAndCivic';
 import { describe, expect, it } from 'vitest';
 import { CitySimulation, getEffectiveHousingCap } from '../src/simulation/cityEngine';
+import { admitResidents } from './helpers/admitResidents';
 
 function city() {
   const sim = CitySimulation.createNew('旅人', 909, 'creative');
@@ -63,6 +64,7 @@ describe('短住旅人', () => {
     const sim = city();
     sim.placeBuilding('house_townhouse',22,32,0);
     sim.placeBuilding('shop_cafe',25,32,0);
+    admitResidents(sim, 3);
     sim.advanceHours(12);
     sim.placeBuilding('park_small',28,32,0);
     sim.advanceHours(90);
@@ -154,6 +156,7 @@ describe('短住旅人', () => {
     const sim = city();
     sim.placeBuilding('house_townhouse',22,32,0);
     sim.placeBuilding('shop_cafe',25,32,0);
+    admitResidents(sim, 3);
     sim.advanceHours(32);
     const t = sim.getState().travelers!.find(g => g.visited.includes('shop_cafe'))!;
     expect(t).toBeDefined();
@@ -164,5 +167,67 @@ describe('短住旅人', () => {
     copy.advanceHours(2);
     expect(copy.getState().travelers!.find(g => g.id === t.id)!.budget).toBe(t.budget);
     expect(copy.checkMoneyConservation().diff).toBe(0);
+  });
+
+  it('仅建住宅且无旅社与审批时，推进 72 小时仍不会凭空出现常住居民', () => {
+    const sim = CitySimulation.createNew('无自动迁入', 8888, 'creative');
+    sim.placeRoadLine(18, 31, 34, 31);
+    expect(sim.placeBuilding('house_detached', 19, 32, 0).ok).toBe(true);
+    sim.advanceHours(72);
+    expect(sim.getState().residents).toHaveLength(0);
+    expect(sim.checkMoneyConservation().diff).toBe(0);
+  });
+
+  it('仅建青年旅社而缺景点时，诊断明确提示应先建街心公园', () => {
+    const sim = CitySimulation.createNew('仅旅社', 7777, 'creative');
+    sim.placeRoadLine(18, 31, 34, 31);
+    expect(sim.placeBuilding('lodging_hostel', 19, 32, 0).ok).toBe(true);
+    const diag = sim.buildHudSnapshot(null, null).travelerDiagnosis;
+    expect(diag.lodgingCount).toBe(1);
+    expect(diag.connectedLodgingCount).toBe(1);
+    expect(diag.openBeds).toBe(4);
+    expect(diag.ready).toBe(false);
+    expect(diag.blockers.join(' ')).toContain('街心公园');
+  });
+
+  it('建有旅社与无员工的咖啡馆时，诊断列出暂无员工未营业的咖啡馆', () => {
+    const sim = CitySimulation.createNew('无员工咖啡', 6666, 'creative');
+    sim.placeRoadLine(18, 31, 34, 31);
+    expect(sim.placeBuilding('lodging_hostel', 19, 32, 0).ok).toBe(true);
+    expect(sim.placeBuilding('shop_cafe', 22, 32, 0).ok).toBe(true);
+    const diag = sim.buildHudSnapshot(null, null).travelerDiagnosis;
+    expect(diag.unstaffedShops).toContain('街角咖啡馆');
+    expect(diag.visitableAttractions).toHaveLength(0);
+    expect(diag.ready).toBe(false);
+  });
+
+  it('新局引导先建旅社与街心公园，08:00 立即发客，经手动审批成为首位居民且守恒为零', () => {
+    const sim = CitySimulation.createNew('开城体验', 5555, 'creative');
+    const steps = sim.getOnboardingSteps();
+    expect(steps[0]!.id).toBe('lodging');
+    expect(steps[0]!.title).toContain('建造青年旅社与街心公园');
+    sim.placeRoadLine(18, 31, 34, 31);
+    expect(sim.placeBuilding('lodging_hostel', 19, 32, 0).ok).toBe(true);
+    expect(sim.buildHudSnapshot(null, null).travelerDiagnosis.ready).toBe(false);
+    expect(sim.placeBuilding('park_small', 22, 32, 0).ok).toBe(true);
+    expect(sim.placeBuilding('house_detached', 25, 32, 0).ok).toBe(true);
+    const diag = sim.buildHudSnapshot(null, null).travelerDiagnosis;
+    expect(diag.ready).toBe(true);
+    expect(diag.blockers).toEqual([]);
+    sim.advanceHours(1); // 07:30 -> 08:30
+    const guest = sim.getState().travelers![0]!;
+    expect(guest).toBeDefined();
+    expect(guest.name.length).toBeGreaterThan(0);
+    expect(guest.lodgingId).toBe(1);
+    expect(guest.stage).toBe('arriving');
+    let approved = false;
+    for (let i = 0; i < 24 * 6 && !approved; i++) {
+      sim.advanceHours(0.5);
+      const applicant = sim.getState().travelers?.find((t) => t.application);
+      if (applicant && sim.decideStay(applicant.id, true).ok) approved = true;
+    }
+    expect(approved).toBe(true);
+    expect(sim.getState().residents).toHaveLength(1);
+    expect(sim.checkMoneyConservation().diff).toBe(0);
   });
 });

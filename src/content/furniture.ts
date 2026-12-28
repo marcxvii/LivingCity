@@ -4,9 +4,9 @@
  * Zero DOM/Three.js dependencies so Worker, Renderer, and Vitest share one source of truth.
  */
 
-export type RoofStyle = 'gable' | 'hip' | 'flat' | 'mansard';
+export type RoofStyle = 'gable' | 'hip' | 'flat' | 'mansard' | 'asymmetric';
 
-export type PorchStyle = 'awning' | 'gabled' | 'pergola' | 'stoop';
+export type PorchStyle = 'awning' | 'gabled' | 'pergola' | 'stoop' | 'arched';
 export type YardStyle = 'meadow' | 'courtyard_stone' | 'hedge_garden' | 'timber_terrace';
 
 export type WallMaterialId = 'stucco_cream' | 'stucco_sage' | 'brick_warm' | 'stone_sand' | 'timber_white';
@@ -27,6 +27,7 @@ export const ROOF_STYLES: ReadonlyArray<{ id: RoofStyle; name: string; desc: str
   { id: 'hip', name: '四坡屋顶', desc: '稳重四面坡顶' },
   { id: 'flat', name: '现代平顶', desc: '现代简洁平顶' },
   { id: 'mansard', name: '法式折坡', desc: '法式双折坡顶' },
+  { id: 'asymmetric', name: '不对称斜顶', desc: '偏心脊线与采光高窗' },
 ];
 
 export const PORCH_STYLES: ReadonlyArray<{ id: PorchStyle; name: string; desc: string }> = [
@@ -34,6 +35,7 @@ export const PORCH_STYLES: ReadonlyArray<{ id: PorchStyle; name: string; desc: s
   { id: 'gabled', name: '双坡山花门廊', desc: '陶瓦山花门廊与石柱' },
   { id: 'pergola', name: '花藤木廊架', desc: '花藤木梁与陶盆绿植' },
   { id: 'stoop', name: '古典石阶门廊', desc: '石阶平台与铁艺扶手' },
+  { id: 'arched', name: '弧形门廊', desc: '拱券门楣与弧顶雨棚' },
 ];
 
 export const YARD_STYLES: ReadonlyArray<{ id: YardStyle; name: string; desc: string }> = [

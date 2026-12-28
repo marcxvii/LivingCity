@@ -2,6 +2,33 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-28　02-20「有个性的外形」与「旅人优先 · 手动审批」唯一开局玩法收口
+
+**可见变化**
+- **02-20 有个性的外形（`/kimi-ds1214`）**：
+  - Kimi K3.2 Flash `max` 直出单源纯函数模块 [houseShapes.ts](../src/house/houseShapes.ts)（1124 行）与 WebGPU 构件工厂 [houseShapeBuilders.ts](../src/renderer/houseShapeBuilders.ts)（1240+ 行），DS1214 (`low`) 装配至 `furniture.ts`、`houseTypes.ts`、`houseTransforms.ts`、`housePresets.ts`、`houseValidation.ts`、`realEstate.ts`、`houseWalkGeometry.ts`、`houseFacadeEnhancements.ts`、`HouseMeshBuilder.ts` 与 `HouseEditorModal.tsx`。
+  - 同一住宅支持添加**梯形/方盒凸窗**（含室内软包坐垫、抱枕、窗外花槽与三面 `homePane` 玻璃）、**弧形门廊**（半圆石阶、fluted 壁柱/方柱、空心拱券、弧顶雨棚与高悬黄铜灯笼）以及**不对称斜顶**（偏心脊线、脊线方向、采光高窗带与双烟道砖石烟囱）；2D 平面图实时绘制凸窗轮廓、不对称屋脊虚线与弧形门廊弧标。
+  - 修复多项实测 bug：`longSlope`（脊→檐）与 `shortSlope`（檐→脊）坡板/山墙 `yOnSlope` 对调、镜像时坡板与高窗法线方向、`mirrorBayWindow` 翻侧墙 `offsetM` 误取反、`isWatertight` 镜像判定、`chimneyAnchor.yBase` 缺失引发的 4 条 `BufferGeometry` `NaN` 告警、凸窗小坡顶向墙内回探露出小红三角、弧形门廊绿百叶与壁柱重叠、以及拖拽外墙时 `dragPreview` 在 `<svg>` 上方渲染引发画布瞬间下跳 `+28px` 误判越界。
+  - 同步修复 `buildHouseYard` 改用 `resolveOpeningOnFootprint` 对齐镜像/L 形门前踏步，抬高遮阳雨棚檐口保证永不压门头。
+- **微缩社区「旅人优先 · 手动审批」唯一初始玩法（Option A · 无开关 · 不考虑旧档）**：
+  - 彻底删除 [cityEngine.ts](../src/simulation/cityEngine.ts) 中 `tickArrivals` 直接向普通住宅自动塞人的旧逻辑；全游戏新增常住居民仅剩 **① 旅人游玩达标并由玩家手动点「同意」审批入住** 与 **② 已有家庭自然出生** 两条真实途径。
+  - [travelers.ts](../src/simulation/travelers.ts) 新增 `TRAVELER_DESTINATIONS`、`TravelerArrivalDiagnosis` 与 `diagnoseTravelerArrival(...)`，通过 `HudSnapshot.travelerDiagnosis` 向 [InspectorDrawer.tsx](../src/ui/InspectorDrawer.tsx) 与 [TopHud.tsx](../src/ui/TopHud.tsx) 输出实时阻塞清单（未建旅社 / 未接路 / 暂停接单 / 客满 / 缺街心公园或营业景点 / 店铺暂无员工未营业 / 非 `08:00–17:00` 发客时段 / 条件就绪倒计时）。
+  - 更新 `createNew()` 欢迎文案、`getOnboardingSteps()` 四步引导（第 1 步「建造青年旅社与街心公园」）与 [buildings.ts](../src/content/buildings.ts) 旅社/住宅简介；精修 `TopHud.tsx` 引导条独立居中悬浮于顶栏下方并加 `whitespace-nowrap shrink-0`，消除 `1440×900` 顶栏按钮与金额换行。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm run build`（`tsc --noEmit && vite build`）通过（`1.44s`，保留大包警告）。
+- `npx vitest run` 通过：**27 个文件 / 197 项**全部通过（新增 [houseShapes.test.ts](../tests/houseShapes.test.ts) 6 项、[helpers/admitResidents.ts](../tests/helpers/admitResidents.ts) 真实审批辅助，并在 [travelers.test.ts](../tests/travelers.test.ts) 追加 4 条硬断言覆盖无自动迁入、缺公园诊断、无员工店铺诊断与 08:00 首客审批闭环）。
+- 隔离后台 D3D11 独显 Chrome WebGPU（零 consoleErrors / pageErrors / failedRequests）：
+  - `node tests/e2e_house_shapes.mjs` 通过（`WebGPU · nvidia`、`174 FPS`、`190.6 MB`）：不对称斜顶/高窗/烟囱、弧形门廊、带坐垫梯形凸窗、L 形自动收边、左右镜像、步行穿过弧形门廊并于 `localX=4.83` 被凸窗玻璃轮廓精准阻挡。
+  - `node tests/e2e_lshape_house.mjs` 回归通过（`EXIT 0`）。
+  - `node tests/e2e_build_tools.mjs` 回归通过（`159 FPS` / median `5.6 ms` / P99 `5.7 ms`；同步收紧框选测试起点避开书桌与双人床边缘）。
+  - `node tests/e2e_traveler_onboarding.mjs` 通过（守恒差额 `0`）：`07:30` 单建青年旅社准确报缺公园与非发客时段 → 补公园 `08:30+` 迎客 → `Arthur Miller` 申请长居时常住人口仍为 `0` → 手动同意后 `0 → 1` 且引导推进。
+- 人工逐张复核高清原图：`hs_01`～`hs_05`、`tv_01`～`tv_03`（含 `TopHud` 单行布局复拍）。
+
+**剩余限制与下一步**
+- 本次 Option A 已移除自动迁入，旧版依赖自动塞人的综合长跑脚本（如 `e2e_full_plan.mjs`）后续如重跑需改为真实旅社审批流程；未在本次补跑 2K 长期性能采样与真人 20～30 分钟手玩。
+- 下一步接回 `02-21`「一间房的搭配」。
+
 ## 2026-12-28　微缩社区四步质量评测与 `/kimi-ds1214` 精修补足
 
 **评测与主要改动**

@@ -114,7 +114,7 @@ import {
   pickFestivalVenue,
   recordResidentFestivalVisit,
 } from './seasonsAndCivic';
-import { destinationMatchesPersonality, lodging, planTrip } from './travelers';
+import { destinationMatchesPersonality, diagnoseTravelerArrival, lodging, planTrip } from './travelers';
 import type {
   Traveler,
   BuildingInstance,
@@ -229,12 +229,10 @@ export class CitySimulation {
   private cellToBuildingId = new Map<number, number>();
   private pathCache = new RoadPathCache();
   private undoStack: UndoAction[] = [];
-  private arrivalCooldownHours = 0;
   private geometryVersion = 1;
 
   private constructor(state: CitySimState) {
     this.state = state;
-    this.arrivalCooldownHours = state.arrivalCooldownHours ?? 0;
     this.rebuildSpatialIndices();
   }
 
@@ -316,8 +314,8 @@ export class CitySimulation {
           hour: 7.5,
           text:
             gameMode === 'creative'
-              ? `「${cityName}」以自由创造模式开启！全部建筑已解锁且免建设预算，居民仍会真实生活、工作与消费。`
-              : `「${cityName}」建立完成！直接选择住宅落在草地上，道路会免费自动接好。`,
+              ? `「${cityName}」以自由创造模式开启！全部建筑已解锁且免建设预算，居民仍需经旅社到访并由你审批入住（或自然出生）。`
+              : `「${cityName}」建立完成！先建「青年旅社」与「街心公园」迎接具名旅人，逛满意后在顶部「旅人」逐人审批入住。`,
           severity: 'info',
         },
       ],
@@ -2694,7 +2692,6 @@ export class CitySimulation {
     this.state.hour += dtHours;
     this.state.totalHours += dtHours;
 
-    this.tickArrivals(dtHours);
     this.tickJobMatching();
     this.tickResidents(dtHours);
     this.tickTravelers();
@@ -2737,88 +2734,6 @@ export class CitySimulation {
       this.pushCityEvent(note, 'warn');
     }
     if (stay.hours >= 72) this.removeResident(r.id, `因${reason}，搬回了家乡`, false);
-  }
-
-  private tickArrivals(dtHours: number): void {
-    this.arrivalCooldownHours -= dtHours;
-    this.state.arrivalCooldownHours = this.arrivalCooldownHours;
-    if (this.arrivalCooldownHours > 0) return;
-    if (this.state.residents.length >= ECONOMY_CONFIG.maxResidentsPhase1) {
-      this.arrivalCooldownHours = 4;
-      this.state.arrivalCooldownHours = 4;
-      return;
-    }
-
-    const freeHome = this.findFreeHome(-1, true);
-    const pending = this.state.travelers?.filter(t => t.application) ?? [];
-    if (pending.length) {
-      const vacancies = this.state.buildings.reduce((n, b) =>
-        b.roadConnected && (b.property?.mode ?? 'public') === 'public'
-          ? n + Math.max(0, getEffectiveHousingCap(b) - b.residentIds.length) : n, 0);
-      if (vacancies <= pending.length && pending.some(t => this.settlementHome(t))) return;
-    }
-    if (!freeHome) {
-      // Check if there is a vacant rent listing that an arriving resident can genuinely afford
-      const rentHome = this.findAffordableRentalForArrival();
-      if (!rentHome) {
-        this.arrivalCooldownHours = 1.5;
-        this.state.arrivalCooldownHours = 1.5;
-        return;
-      }
-      const openJobsR = this.getOpenJobSlotCount();
-      const newbie = this.spawnResident(rentHome.building);
-      const rp = this.ensurePropertyState(rentHome.building);
-      rp.tenantResidentId = newbie.id;
-      rp.tenantFamilyId = newbie.familyId;
-      rp.tenantSinceDay = this.state.day;
-      rp.leaseRentDaily = rp.askingRentDaily;
-      rp.unpaidRentDays = 0;
-      rp.lastDecisionNote = `新住户「${newbie.name}」认可租金 $${rp.askingRentDaily}/日（可承受 $${Math.round(rentHome.budget)}/日），已签约入住`;
-      this.pushResidentEvent(newbie, `以 $${rp.askingRentDaily}/日 承租「${BUILDING_DEFS[rentHome.building.defId].name}」`, 'move');
-      this.arrivalCooldownHours =
-        openJobsR > 0 ? randRange(this.state.rng, 1.4, 2.5) : randRange(this.state.rng, 3.0, 5.0);
-      this.state.arrivalCooldownHours = this.arrivalCooldownHours;
-      return;
-    }
-
-    const openJobs = this.getOpenJobSlotCount();
-    const envBonus = this.computeEnvironmentBonus(freeHome);
-    const avgHappy =
-      this.state.residents.length > 0
-        ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / this.state.residents.length
-        : 65;
-
-    const unemployed = this.state.residents.filter((r) => r.lifeStage !== 'child' && r.workplaceId === null).length;
-    if (this.state.residents.length >= 6 && openJobs === 0 && unemployed >= 4 && envBonus < 10) {
-      this.arrivalCooldownHours = 4.0;
-      this.state.arrivalCooldownHours = 4.0;
-      return;
-    }
-    if (this.state.residents.length >= 4 && avgHappy < 36) {
-      this.arrivalCooldownHours = 4.5;
-      this.state.arrivalCooldownHours = 4.5;
-      return;
-    }
-
-    this.spawnResident(freeHome);
-    this.arrivalCooldownHours =
-      openJobs > 0
-        ? randRange(this.state.rng, 1.2, 2.3)
-        : this.state.residents.length < 6
-          ? randRange(this.state.rng, 2.3, 3.6)
-          : randRange(this.state.rng, 5.2, 7.8);
-    this.state.arrivalCooldownHours = this.arrivalCooldownHours;
-  }
-
-  private getOpenJobSlotCount(): number {
-    let slots = 0;
-    for (const b of this.state.buildings) {
-      const def = BUILDING_DEFS[b.defId];
-      if (def.jobCapacity > 0 && b.roadConnected && b.businessStatus !== 'suspended') {
-        slots += Math.max(0, def.jobCapacity - b.workerIds.length);
-      }
-    }
-    return slots;
   }
 
   private tickJobMatching(): void {
@@ -3994,16 +3909,39 @@ export class CitySimulation {
     return out.slice(0, 6);
   }
 
+  private buildTravelerDiagnosis() {
+    return diagnoseTravelerArrival({
+      buildings: this.state.buildings,
+      travelers: this.state.travelers ?? [],
+      hour: this.currentHour,
+      totalHours: this.state.totalHours,
+      nextArrivalAt: this.state.nextArrivalAt,
+      canVisit: (b) => Boolean(this.canVisit(b, Infinity)),
+    });
+  }
+
   getOnboardingSteps(): OnboardingStep[] {
     const hasHome = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].housingCapacity > 0 && b.roadConnected);
     const hasJob = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'employment' && b.roadConnected);
     const hasShop = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'commercial' && b.roadConnected);
-    const hasCivic = this.state.buildings.some((b) => BUILDING_DEFS[b.defId].category === 'civic' && b.roadConnected);
+    const diag = this.buildTravelerDiagnosis();
+    const pending = (this.state.travelers ?? []).filter((t) => t.application);
+    const canAdmit = pending.some((t) => this.settlementHome(t) !== null);
     return [
-      { id: 'home', title: '直接建造独栋或联排住宅', why: '无需先铺路，系统会自动免费接通主干道并迎接新居民', done: hasHome },
+      {
+        id: 'lodging',
+        title: '建造青年旅社与街心公园',
+        why: '具名旅人只会入住联网开放的旅社，并为营业中的公园与景点而来',
+        done: diag.connectedLodgingCount > 0 && diag.visitableAttractions.length > 0,
+      },
+      {
+        id: 'home',
+        title: canAdmit ? '到顶部「旅人」审批长居申请' : '建造住宅并等待旅人提交长居申请',
+        why: '旅人逛满意后会申请长居，只有经你手动同意才能成为常住居民',
+        done: hasHome && this.state.residents.length > 0,
+      },
       { id: 'job', title: '建造创意工坊提供岗位', why: '居民有工资后才能消费并缴纳个人所得税', done: hasJob },
-      { id: 'shop', title: '开设便利店形成内循环', why: '承接居民日常消费并带来销售税收', done: hasShop },
-      { id: 'park', title: '点缀街心公园提升幸福', why: '居民健康交友并向「初建社区」里程碑迈进', done: hasCivic },
+      { id: 'shop', title: '开设便利店或咖啡馆', why: '承接居民日常消费并带来销售税收', done: hasShop },
     ];
   }
 
@@ -4399,29 +4337,6 @@ export class CitySimulation {
         ? `挂牌售价已调整为 $${prop.askingSalePrice}`
         : `挂牌日租已调整为 $${prop.askingRentDaily}/日`,
     };
-  }
-
-  private findAffordableRentalForArrival(): { building: BuildingInstance; budget: number } | null {
-    const rentHomes = this.state.buildings.filter((b) => {
-      const cap = getEffectiveHousingCap(b);
-      return cap > 0 && b.roadConnected && b.residentIds.length === 0 && b.property?.mode === 'rent';
-    });
-    if (rentHomes.length === 0) return null;
-    // Realistic newcomer budget range derived from starting wage & savings (never rigged to always accept!)
-    const avgJobWage = this.state.buildings.some((b) => b.defId === 'work_office' || b.defId === 'work_tech') ? 38 : 28;
-    const newcomerNetIncome = avgJobWage * (1 - ECONOMY_CONFIG.incomeTaxRate);
-    const newcomerBudget = round2(newcomerNetIncome * 0.48 + ECONOMY_CONFIG.startingResidentWealthMax * 0.015);
-    const ctx = this.getValuationContext();
-
-    for (const h of rentHomes) {
-      const prop = this.ensurePropertyState(h);
-      const val = evaluatePropertyValuation(h, ctx);
-      if (prop.askingRentDaily <= newcomerBudget && val.bedCapacity >= 1) {
-        return { building: h, budget: newcomerBudget };
-      }
-      prop.lastDecisionNote = `新住户看房后放弃：租金 $${prop.askingRentDaily}/日 高于预算 $${Math.round(newcomerBudget)}/日`;
-    }
-    return null;
   }
 
   private getResidentMovedInDay(r: Resident, home: BuildingInstance): number {
@@ -5083,6 +4998,7 @@ export class CitySimulation {
         return { ...guest, housing: home ? `${BUILDING_DEFS[home.defId].name} #${home.id}` +
           (home.property?.mode === 'rent' ? `，每天 $${home.property.askingRentDaily}` : '') : undefined };
       }),
+      travelerDiagnosis: this.buildTravelerDiagnosis(),
       population: stats.population,
       housingCapacity,
       employedCount: stats.employedCount,

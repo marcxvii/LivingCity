@@ -65,7 +65,10 @@ export function TopHud() {
 
   const isCreative = hud.gameMode === 'creative';
   const netPos = hud.estimatedDailyNet >= 0;
-  const nextStep = !isCreative && hud.playerHomeBuildingId === null ? hud.onboarding.find((st) => !st.done) : undefined;
+  const showOnboarding =
+    (!isCreative && hud.playerHomeBuildingId === null) ||
+    (hud.population === 0 && hud.travelers.length === 0);
+  const nextStep = showOnboarding ? hud.onboarding.find((st) => !st.done) : undefined;
   const speeds: Array<{ s: SimSpeed; label: string; icon: React.ReactNode }> = [
     { s: 0, label: '暂停', icon: <Pause size={14} /> },
     { s: 1, label: '1×', icon: <Play size={14} /> },
@@ -166,43 +169,8 @@ export function TopHud() {
           </div>
         </div>
 
-        {/* Center: Onboarding Pill, Mode Quick Actions & Diagnostics */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-          {showGuide && nextStep && (
-            <div className="lc-panel-sm flex items-center gap-2.5 rounded-full px-3.5 py-1">
-              <span className="h-2 w-2 rounded-full bg-[var(--lc-accent)] shrink-0" />
-              <span className="text-[13px] font-semibold text-[var(--lc-ink)]">下一步：{nextStep.title}</span>
-              {nextStep.id === 'home' && (
-                <button
-                  type="button"
-                  onClick={() => gameController.focusStarterRoad()}
-                  className="lc-btn rounded-full bg-[var(--lc-accent-soft)] px-2 py-0.5 text-[13px] font-semibold text-[var(--lc-accent)]"
-                >
-                  定位起点
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowGuide(false)}
-                className="lc-btn rounded-full p-0.5 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
-                aria-label="隐藏引导"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
-          {hud.diagnostics.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowDiagnostics(!showDiagnostics)}
-              className="lc-btn flex items-center gap-1.5 rounded-full border border-[rgba(184,115,32,0.4)] bg-[rgba(255,244,224,0.95)] px-3 py-0.5 text-[13px] font-semibold text-[#854f0f] shadow-sm"
-            >
-              <AlertTriangle size={13} />
-              <span className="tabular-nums">发现 {hud.diagnostics.length} 项城市问题</span>
-            </button>
-          )}
-        </div>
+        {/* Center spacer keeps left & right HUD clusters single-line with generous breathing room */}
+        <div className="flex-1" />
 
         {/* Right: Mode buttons + Treasury + Time Control + Utility */}
         <div className="pointer-events-auto flex items-center gap-2">
@@ -212,9 +180,9 @@ export function TopHud() {
               type="button"
               onClick={() => gameController.enterFirstPersonCity()}
               title="以第一人称步入你建设的城市街道"
-              className="lc-btn flex h-8 items-center gap-1 rounded-xl px-2.5 text-[13px] font-semibold text-[var(--lc-ink)] hover:bg-[var(--lc-accent-soft)] hover:text-[var(--lc-accent)]"
+              className="lc-btn flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-[13px] font-semibold text-[var(--lc-ink)] hover:bg-[var(--lc-accent-soft)] hover:text-[var(--lc-accent)]"
             >
-              <Footprints size={14} />
+              <Footprints size={14} className="shrink-0" />
               <span className="hidden lg:inline">漫游</span>
             </button>
             {hud.hasCathedral && (
@@ -234,9 +202,9 @@ export function TopHud() {
             type="button"
             onClick={() => setShowPropertyModal(true, 'ledger')}
             title="打开个人账户、公共财政与房产对比账本"
-            className="lc-btn lc-panel flex items-center gap-2 rounded-2xl px-2.5 py-1.5 hover:border-[var(--lc-accent)]"
+            className="lc-btn lc-panel flex shrink-0 items-center gap-2 whitespace-nowrap rounded-2xl px-2.5 py-1.5 hover:border-[var(--lc-accent)]"
           >
-            <Home size={15} className="text-[var(--lc-accent)]" />
+            <Home size={15} className="shrink-0 text-[var(--lc-accent)]" />
             <div className="text-right leading-tight">
               <div className="tabular-nums text-[14px] font-bold text-[var(--lc-accent)]">
                 ${Math.floor(hud.playerCash).toLocaleString()}
@@ -251,9 +219,9 @@ export function TopHud() {
             type="button"
             onClick={() => setShowPropertyModal(true, 'ledger')}
             title="公共财政与四账户守恒账本"
-            className="lc-btn lc-panel flex items-center gap-2.5 rounded-2xl px-3 py-1.5 hover:border-[var(--lc-accent)]"
+            className="lc-btn lc-panel flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-2xl px-3 py-1.5 hover:border-[var(--lc-accent)]"
           >
-            <Wallet size={16} className="text-[var(--lc-amber)]" />
+            <Wallet size={16} className="shrink-0 text-[var(--lc-amber)]" />
             <div className="text-right leading-tight">
               <div className="tabular-nums text-[15px] font-bold text-[var(--lc-ink)]">
                 ${Math.floor(hud.treasury).toLocaleString()}
@@ -558,6 +526,46 @@ export function TopHud() {
         </div>
       )}
 
+      {/* Floating single-line Onboarding Pill & Diagnostics just below the top bar */}
+      {((showGuide && nextStep) || hud.diagnostics.length > 0) && (
+        <div className="pointer-events-none fixed left-1/2 top-[70px] z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          {showGuide && nextStep && (
+            <div className="lc-panel-sm pointer-events-auto flex items-center gap-2.5 whitespace-nowrap rounded-full px-3.5 py-1">
+              <span className="h-2 w-2 rounded-full bg-[var(--lc-accent)] shrink-0" />
+              <span className="text-[13px] font-semibold text-[var(--lc-ink)]">下一步：{nextStep.title}</span>
+              {(nextStep.id === 'lodging' || nextStep.id === 'home') && (
+                <button
+                  type="button"
+                  onClick={() => gameController.focusStarterRoad()}
+                  className="lc-btn shrink-0 whitespace-nowrap rounded-full bg-[var(--lc-accent-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--lc-accent)]"
+                >
+                  定位起点
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                className="lc-btn shrink-0 rounded-full p-0.5 text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]"
+                aria-label="隐藏引导"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {hud.diagnostics.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics(!showDiagnostics)}
+              className="lc-btn pointer-events-auto flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[rgba(184,115,32,0.4)] bg-[rgba(255,244,224,0.95)] px-3 py-0.5 text-[13px] font-semibold text-[#854f0f] shadow-sm"
+            >
+              <AlertTriangle size={13} className="shrink-0" />
+              <span className="tabular-nums">发现 {hud.diagnostics.length} 项城市问题</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Travelers & Long-stay Applications Popover */}
       {showTravelers && (
         <div
@@ -583,11 +591,38 @@ export function TopHud() {
             </button>
           </div>
 
-          {travelers.length === 0 ? (
-            <div className="mt-3 rounded-xl bg-[var(--lc-surface-soft)] px-3 py-4 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">
-              建造青年旅社、精品旅馆或将独栋/自建住宅设为短租民宿即可迎接外来旅人。
-            </div>
-          ) : (
+          {travelers.length === 0 ? (() => {
+            const diag = hud.travelerDiagnosis;
+            const waitToWindow = !diag.isDaytimeWindow
+              ? (hud.hour >= 17 ? 24 - hud.hour + 8 : 8 - hud.hour)
+              : 0;
+            const hours = Math.max(1, Math.ceil(diag.nextArrivalInHours + waitToWindow));
+            return (
+              <div className="mt-3 space-y-2 rounded-xl bg-[var(--lc-surface-soft)] px-3 py-3 text-[13px] leading-relaxed">
+                <p className="text-[var(--lc-ink-muted)]">
+                  旅人只会入住联网开放的青年旅社、精品旅馆或短租民宿，并因开放景点而到访。
+                </p>
+                {diag.ready ? (
+                  <div className="rounded-lg border border-[var(--lc-accent)]/40 bg-[var(--lc-accent-soft)] px-2.5 py-2 text-[var(--lc-accent)]">
+                    条件已就绪，{!diag.isDaytimeWindow
+                      ? `每日 08:00–17:00 从城外出发，当前为夜间暂不发客，预计约 ${hours} 小时内迎来新旅人`
+                      : diag.nextArrivalInHours > 0
+                        ? `预计约 ${hours} 小时内迎来新旅人`
+                        : '正在等待新旅人从城外出发'}
+                  </div>
+                ) : (
+                  <ul className="space-y-1 rounded-lg border border-[var(--lc-amber)] bg-[var(--lc-amber-soft)]/70 px-2.5 py-2 text-[#7d4e12]">
+                    {diag.blockers.map((reason) => (
+                      <li key={reason}>· {reason}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="text-[12px] text-[var(--lc-ink-muted)]">
+                  联网开放床位 {diag.openBeds} · 可到访景点 {diag.visitableAttractions.length > 0 ? diag.visitableAttractions.join('、') : '暂无'}
+                </div>
+              </div>
+            );
+          })() : (
             <div className="mt-3 space-y-3">
               <section aria-label="待审批长居申请" className="space-y-2">
                 <div className="flex items-center justify-between">

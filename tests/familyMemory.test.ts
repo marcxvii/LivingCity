@@ -9,6 +9,7 @@ import {
   deriveHouseholdWish,
   planResidentFurniturePurchase,
 } from '../src/simulation/familyMemory';
+import { admitResidents } from './helpers/admitResidents';
 
 function setupTwoTwinHouses() {
   const sim = CitySimulation.createNew('记忆测试城', 20261229, 'life_economy');
@@ -29,6 +30,7 @@ function setupTwoTwinHouses() {
   const w1 = sim.placeBuilding('work_workshop', 16, 30, 0, { autoRoad: true });
   const c1 = sim.placeBuilding('mixed_shophouse', 10, 32, 0, { autoRoad: true });
   expect({ ok: h1.ok && h2.ok && w1.ok && c1.ok, c1Msg: c1.message }).toMatchObject({ ok: true });
+  admitResidents(sim, 3);
   return { sim, id1: h1.placedIds![0]!, id2: h2.placedIds![0]! };
 }
 

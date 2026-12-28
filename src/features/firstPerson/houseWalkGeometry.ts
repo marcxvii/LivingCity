@@ -23,6 +23,11 @@ import {
   sampleStairSurfaceY,
 } from '../../house/houseLevels';
 import { createDefaultCustomHouseDesign } from '../../house/housePresets';
+import {
+  getBayWindowColliderSegments,
+  getBayWindowWallCutoutOpenings,
+  resolveBayWindowGeometry,
+} from '../../house/houseShapes';
 import { HOUSE_LIMITS, type HouseDesign } from '../../house/houseTypes';
 import {
   getFurnitureOrientedRect,
@@ -224,11 +229,43 @@ export function resolveSafeHouseLocalPoint(
   return { x, z };
 }
 
+function pointInConvexPolygon2D(pts: ReadonlyArray<{ x: number; z: number }>, px: number, pz: number): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i]!;
+    const b = pts[j]!;
+    if ((a.z > pz) !== (b.z > pz) && px < ((b.x - a.x) * (pz - a.z)) / (b.z - a.z) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function distToSeg2D(px: number, pz: number, x1: number, z1: number, x2: number, z2: number): number {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-8) return Math.hypot(px - x1, pz - z1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (pz - z1) * dz) / len2));
+  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+}
+
 export function isLocalPointInsideHouse(design: HouseDesign, lx: number, lz: number, margin = 0): boolean {
   const poly = getHouseFootprint(design);
   if (isPointInFootprint(poly, lx, lz, margin)) return true;
   if (isPointInUpperSlab(design, lx, lz, margin)) return true;
   if (isPointInAnyBalcony(design, lx, lz, -0.05)) return true;
+  // Recessed bay window alcoves are part of the interior living space.
+  for (const bay of design.bayWindows ?? []) {
+    const geom = resolveBayWindowGeometry(design, bay);
+    if (!geom.onEdge) continue;
+    if (!pointInConvexPolygon2D(geom.floorPolygon, lx, lz)) continue;
+    const safeMargin = Math.max(0, margin);
+    const boundaryClear = geom.facets.every(
+      (f) => distToSeg2D(lx, lz, f.x1, f.z1, f.x2, f.z2) >= safeMargin * 0.6,
+    );
+    if (boundaryClear) return true;
+  }
   return false;
 }
 
@@ -398,6 +435,29 @@ export function buildHouseWallSegments(design: HouseDesign): WallSegment2D[] {
   const halfExt = tExt * 0.5;
   const h = design.wallHeightM;
   const doorRes = resolveOpeningOnFootprint(design, design.frontDoor);
+  const edgeGaps = new Map<number, Array<{ min: number; max: number }>>();
+  const addGap = (edgeIndex: number, min: number, max: number) => {
+    const list = edgeGaps.get(edgeIndex) ?? [];
+    list.push({ min, max });
+    edgeGaps.set(edgeIndex, list);
+  };
+  if (doorRes.onEdge) {
+    const edge = edges[doorRes.edge.index];
+    if (edge) {
+      const dAlong = edge.length * 0.5 + doorRes.distFromMid;
+      const dHalf = design.frontDoor.widthM * 0.5 - 0.04;
+      addGap(edge.index, Math.max(0, dAlong - dHalf), Math.min(edge.length, dAlong + dHalf));
+    }
+  }
+  for (const bayOpening of getBayWindowWallCutoutOpenings(design)) {
+    const res = resolveOpeningOnFootprint(design, bayOpening);
+    if (!res.onEdge) continue;
+    const edge = edges[res.edge.index];
+    if (!edge) continue;
+    const dAlong = edge.length * 0.5 + res.distFromMid;
+    const dHalf = bayOpening.widthM * 0.5;
+    addGap(edge.index, Math.max(0, dAlong - dHalf), Math.min(edge.length, dAlong + dHalf));
+  }
 
   for (const edge of edges) {
     // Shift centerline inward by halfExt to match `HouseMeshBuilder` exterior face flush on polygon boundary
@@ -427,18 +487,30 @@ export function buildHouseWallSegments(design: HouseDesign): WallSegment2D[] {
       });
     };
 
-    if (doorRes.edge.index !== edge.index) {
+    const gaps = (edgeGaps.get(edge.index) ?? []).sort((a, b) => a.min - b.min);
+    if (gaps.length === 0) {
       pushSeg(0, edge.length);
       continue;
     }
+    let cursor = 0;
+    for (const gap of gaps) {
+      if (gap.min > cursor) pushSeg(cursor, gap.min);
+      cursor = Math.max(cursor, gap.max);
+    }
+    if (cursor < edge.length) pushSeg(cursor, edge.length);
+  }
 
-    // Leave the full front door clear opening so capsule (r=0.28m) walks straight through.
-    const dAlong = edge.length * 0.5 + doorRes.distFromMid;
-    const dHalf = design.frontDoor.widthM * 0.5 - 0.04;
-    const gapMin = Math.max(0, dAlong - dHalf);
-    const gapMax = Math.min(edge.length, dAlong + dHalf);
-    pushSeg(0, gapMin);
-    pushSeg(gapMax, edge.length);
+  // Bay-window outer facets close the recessed alcove seamlessly so players cannot walk out through glass.
+  for (const baySeg of getBayWindowColliderSegments(design)) {
+    segs.push({
+      x1: baySeg.x1,
+      z1: baySeg.z1,
+      x2: baySeg.x2,
+      z2: baySeg.z2,
+      thickness: baySeg.thickness,
+      height: baySeg.height,
+      kind: 'exterior',
+    });
   }
 
   const tInt = HOUSE_LIMITS.interiorWallThicknessM;

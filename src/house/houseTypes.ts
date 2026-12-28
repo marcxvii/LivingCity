@@ -113,6 +113,34 @@ export interface FurnitureItem {
   memoryNote?: string;
 }
 
+export type BayWindowStyle = 'trapezoid' | 'box';
+
+export interface HouseBayWindow {
+  id: string;
+  wall: WallSide;
+  /** Offset along the wall from its center in meters (legacy & fallback). */
+  offsetM: number;
+  widthM: number;
+  depthM: number;
+  sillM: number;
+  heightM: number;
+  style?: BayWindowStyle;
+  seatBench?: boolean;
+  seatColor?: 'cream' | 'sage';
+  /** Optional local-meter anchor for uniquely resolving bays on stepped/wing walls. */
+  localX?: number;
+  localZ?: number;
+}
+
+export interface AsymmetricRoofConfig {
+  ridgeBias?: number;
+  ridgeAxis?: 'auto' | 'x' | 'z';
+  overhangShortM?: number;
+  overhangLongM?: number;
+  clerestoryDropM?: number;
+  ridgeHeightScale?: number;
+}
+
 export interface HouseDesign {
   version: 1;
   widthM: number;
@@ -147,6 +175,10 @@ export interface HouseDesign {
   porchStyle?: PorchStyle;
   /** Optional front yard style (`02-17`); undefined on legacy saves falls back to 'meadow'. */
   yardStyle?: YardStyle;
+  /** Optional featured bay windows / 飘窗 (`02-20`). Undefined on legacy saves. */
+  bayWindows?: HouseBayWindow[];
+  /** Optional asymmetric roof tuning (`02-20`). Undefined on legacy saves. */
+  roofConfig?: AsymmetricRoofConfig;
   /** Style label when preset-decorated (pure metadata). */
   stylePreset?: string;
 }

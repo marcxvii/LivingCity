@@ -141,9 +141,11 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
       ? 55
       : b.customDesign.roofStyle === 'hip'
         ? 38
-        : b.customDesign.roofStyle === 'gable'
-          ? 24
-          : 15
+        : b.customDesign.roofStyle === 'asymmetric'
+          ? 48
+          : b.customDesign.roofStyle === 'gable'
+            ? 24
+            : 15
     : 20;
   const structureValue = designEval
     ? Math.round(areaM2 * 2.2 + bedroomCount * 48 + bedCapacity * 24 + roofBonus)

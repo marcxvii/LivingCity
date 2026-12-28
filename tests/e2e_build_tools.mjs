@@ -261,9 +261,9 @@ try {
   const boxMaxX = Math.max(spotA.lx, spotB.lx) + 0.45;
   const boxMinZ = Math.min(spotA.lz, spotB.lz) - 0.45;
   const boxMaxZ = Math.max(spotA.lz, spotB.lz) + 0.45;
-  // Start from the far bottom-right blank corner (away from the partition door handle at x≈0.6, z≈0.9)
-  const start = await localToClient(page, boxMaxX + 0.35, boxMaxZ + 0.35);
-  const end = await localToClient(page, boxMinX, boxMinZ);
+  // Sweep strictly between the partition wall (x=0.6) and the bed (x>=1.9), avoiding desk (z>=2.62).
+  const start = await localToClient(page, boxMaxX + 0.02, Math.min(boxMaxZ - 0.1, 2.2));
+  const end = await localToClient(page, Math.max(boxMinX, 0.72), Math.max(boxMinZ, -0.75));
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   for (let i = 1; i <= 8; i += 1) {

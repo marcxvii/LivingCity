@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { cafeApproach, cafePoint, shopSeats } from '../src/simulation/cafe';
+import { admitResidents } from './helpers/admitResidents';
 
 function street() {
   const sim = CitySimulation.createNew('咖啡街',20261227,'creative');
@@ -8,6 +9,9 @@ function street() {
   sim.placeBuilding('apartment_small',21,32,2);
   sim.placeBuilding('shop_cafe',25,30,0);
   sim.placeBuilding('work_workshop',28,32,2);
+  sim.placeBuilding('work_workshop',30,34,0,{ autoRoad: true });
+  sim.placeBuilding('work_workshop',33,34,0,{ autoRoad: true });
+  admitResidents(sim, 12);
   sim.advanceHours(36);
   const state = sim.getState();
   const shop = state.buildings.find(b => b.defId === 'shop_cafe')!;
@@ -77,6 +81,8 @@ it('never manufactures a franchise grant after a week without a buyer',()=>{
   sim.placeBuilding('work_workshop',32,32,2);
   sim.placeBuilding('shop_convenience',21,30,0);
   sim.placeBuilding('park_small',19,30,0);
+  admitResidents(sim, 12);
+  expect(state.residents.length).toBeGreaterThanOrEqual(12);
   sim.advanceHours(24);
   sim.setEntrepreneurshipEnabled(false);
   shop.ownerResidentId=null;
@@ -84,7 +90,6 @@ it('never manufactures a franchise grant after a week without a buyer',()=>{
   shop.businessStatus='suspended';
   const capital=state.totals.startupCapital;
   sim.advanceHours(24*8);
-  expect(state.residents.length).toBeGreaterThanOrEqual(12);
   expect(shop.businessStatus).toBe('suspended');
   expect(state.totals.startupCapital).toBe(capital);
   const cash=state.playerCash!;

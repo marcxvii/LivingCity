@@ -16,6 +16,7 @@ import type { CommercialDesign } from '../content/commercial';
 import type { FurnitureDefId } from '../content/furniture';
 import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
 import type { RngState } from './rng';
+import type { TravelerArrivalDiagnosis } from './travelers';
 
 export type SimSpeed = 0 | 1 | 2 | 4 | 20;
 
@@ -644,6 +645,7 @@ export interface BusinessSummary {
 
 export interface HudSnapshot {
   travelers: (Omit<Traveler, 'path'> & { housing?: string })[];
+  travelerDiagnosis: TravelerArrivalDiagnosis;
   cityName: string;
   gameMode: GameMode;
   entrepreneurshipEnabled: boolean;

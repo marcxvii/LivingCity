@@ -1,4 +1,4 @@
-import type { BuildingDefId } from '../content/buildings';
+import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import {
   HAIR_COLORS,
   OUTFIT_PALETTES,
@@ -13,6 +13,103 @@ export function lodging(b: BuildingInstance) {
   if (b.defId === 'lodging_hotel') return { beds: 3, rate: 32 };
   if (b.property?.mode === 'short_stay') return { beds: 1, rate: 16 };
   return null;
+}
+
+export const TRAVELER_DESTINATIONS: BuildingDefId[] = [
+  'shop_bookstore', 'shop_cafe', 'park_small', 'landmark_cathedral',
+  'project_concert_hall', 'shop_restaurant', 'plaza_fountain',
+  'civic_library', 'project_museum',
+];
+
+export interface TravelerArrivalDiagnosis {
+  lodgingCount: number;
+  connectedLodgingCount: number;
+  pausedLodgingCount: number;
+  openBeds: number;
+  visitableAttractions: string[];
+  unstaffedShops: string[];
+  isDaytimeWindow: boolean;
+  nextArrivalInHours: number;
+  ready: boolean;
+  blockers: string[];
+}
+
+export function diagnoseTravelerArrival(input: {
+  buildings: BuildingInstance[];
+  travelers: Traveler[];
+  hour: number;
+  totalHours: number;
+  nextArrivalAt?: number;
+  canVisit: (b: BuildingInstance) => boolean;
+}): TravelerArrivalDiagnosis {
+  const { buildings, travelers, hour, totalHours, nextArrivalAt, canVisit } = input;
+  const lodgings = buildings.filter((b) => lodging(b) !== null);
+  const connectedLodgings = lodgings.filter((b) => b.roadConnected && b.accessCell);
+  const pausedLodgingCount = connectedLodgings.filter((b) => b.bookingsPaused).length;
+  const activeGuests = travelers.filter((t) => t.stage !== 'leaving');
+  let openBeds = 0;
+  for (const b of connectedLodgings) {
+    if (b.bookingsPaused) continue;
+    const room = lodging(b)!;
+    const occupied = activeGuests.filter((t) => t.lodgingId === b.id).length;
+    openBeds += Math.max(0, room.beds - occupied);
+  }
+
+  const isDestination = (defId: BuildingDefId) => TRAVELER_DESTINATIONS.includes(defId);
+  const visitableAttractions = [
+    ...new Set(
+      buildings
+        .filter((b) => isDestination(b.defId) && isNetworked(b) && canVisit(b))
+        .map((b) => BUILDING_DEFS[b.defId].name),
+    ),
+  ];
+  const shopDefIds: BuildingDefId[] = ['shop_cafe', 'shop_bookstore', 'shop_restaurant'];
+  const unstaffedShops = buildings
+    .filter((b) =>
+      shopDefIds.includes(b.defId) && isNetworked(b) && b.workerIds.length === 0 && !canVisit(b))
+    .map((b) => BUILDING_DEFS[b.defId].name);
+
+  const isDaytimeWindow = hour >= 8 && hour < 17;
+  const nextArrivalInHours = Math.max(0, (nextArrivalAt ?? 0) - totalHours);
+
+  const blockers: string[] = [];
+  if (lodgings.length === 0) {
+    blockers.push('尚未建造旅社、精品旅馆或短租民宿');
+  } else if (connectedLodgings.length === 0) {
+    blockers.push('旅宿尚未接通进城道路');
+  } else if (pausedLodgingCount === connectedLodgings.length) {
+    blockers.push('全部旅宿已暂停接单');
+  } else if (openBeds === 0) {
+    blockers.push('当前客房已全部住满，等待退房或增建客房');
+  }
+  if (visitableAttractions.length === 0) {
+    blockers.push(
+      unstaffedShops.length > 0
+        ? `「${unstaffedShops.join('、')}」暂无员工未营业，暂时无法吸引旅人；第 1 天可直接建「街心公园」($260)`
+        : '缺少可到访景点（第 1 天可先建「街心公园」$260，解锁后也可配营业中的咖啡馆/书店/教堂/音乐厅）',
+    );
+  }
+  const ready = blockers.length === 0;
+  if (!ready && !isDaytimeWindow) {
+    blockers.push('当前非发客时段（旅人仅在每日 08:00–17:00 从城外出发，稍候或加速即可）');
+  }
+
+  return {
+    lodgingCount: lodgings.length,
+    connectedLodgingCount: connectedLodgings.length,
+    pausedLodgingCount,
+    openBeds,
+    visitableAttractions,
+    unstaffedShops,
+    isDaytimeWindow,
+    nextArrivalInHours,
+    ready,
+    blockers,
+  };
+}
+
+function isNetworked(b: BuildingInstance): boolean {
+  return b.roadConnected && b.accessCell !== null;
 }
 
 export const stages = {

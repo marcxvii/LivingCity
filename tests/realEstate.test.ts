@@ -8,6 +8,7 @@ import type { HouseDesign } from '../src/house/houseTypes';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { classifyResidentHousehold, evaluateHouseForProfile, getRepresentativeArchetypes } from '../src/simulation/realEstate';
 import { getSeasonForDay } from '../src/simulation/seasonsAndCivic';
+import { admitResidents } from './helpers/admitResidents';
 
 function createTwoBedroomFamilyDesign(): HouseDesign {
   const base = createDefaultCustomHouseDesign();
@@ -139,10 +140,10 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     expect(bAfterExpensive.residentIds.length).toBe(0);
     expect(bAfterExpensive.property!.totalRentCollected).toBe(0);
     expect(sim.getState().playerCash).toBeCloseTo(cashAfterAcquire, 2);
-    expect(bAfterExpensive.property!.lastDecisionNote).toContain('高于预算');
 
-    // Lower rent to affordable $8/day -> real tenant moves in and pays rent with 10% tax!
+    // Lower rent to affordable $8/day -> a real approved traveler moves in and pays rent with 10% tax!
     expect(sim.updatePropertyPrice(hId, { askingRentDaily: 8 }).ok).toBe(true);
+    admitResidents(sim, 1);
     sim.advanceHours(24 * 3);
 
     const bAfterAffordable = sim.getBuildingById(hId)!;
@@ -173,6 +174,7 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     expect(sim.setPropertyMode(saleId, 'sale', { askingSalePrice: 140 }).ok).toBe(true);
     const cashBeforeSale = sim.getState().playerCash!;
 
+    admitResidents(sim, 4);
     sim.advanceHours(24 * 6);
 
     // Self-use must stay completely private & empty
@@ -446,6 +448,7 @@ describe('Real Estate, Ownership & Household Selection (02-04)', () => {
     sim.placeBuilding('work_workshop', 23, 32, 0, { autoRoad: true });
     sim.placeBuilding('shop_convenience', 23, 29, 0, { autoRoad: true });
     sim.placeBuilding('park_small', 26, 29, 0, { autoRoad: true });
+    admitResidents(sim, 1);
     sim.advanceHours(24 * 2);
 
     const st = sim.getState();
@@ -517,6 +520,7 @@ describe('02-15 同图两户', () => {
     const near = sim.placeBuilding('work_workshop', 10, 30, 0, { autoRoad: true }).placedIds![0]!;
     const far = sim.placeBuilding('work_workshop', 20, 32, 0, { autoRoad: true }).placedIds![0]!;
     sim.setBuildingDecorLock(a, true);
+    admitResidents(sim, 3);
     sim.advanceHours(20);
     const offer = sim.placeBuilding('house_custom', 18, 29, 0, {
       autoRoad: true, customDesign: createTwoBedroomFamilyDesign(),

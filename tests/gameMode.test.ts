@@ -3,6 +3,7 @@ import { BUILDING_DEFS, ECONOMY_CONFIG } from '../src/content/buildings';
 import { createDefaultCustomHouseDesign } from '../src/house/housePresets';
 import { createBlueprintFromDesign } from '../src/house/houseTransforms';
 import { CitySimulation } from '../src/simulation/cityEngine';
+import { admitResidents } from './helpers/admitResidents';
 
 describe('Creative Mode & Life Economy Mode (02-06)', () => {
   it('creative mode unlocks all buildings from day 1 and waives construction cost without touching treasury', () => {
@@ -87,6 +88,8 @@ describe('Creative Mode & Life Economy Mode (02-06)', () => {
     sim.placeBuilding('house_detached', 23, 29, 0, { autoRoad: true });
     sim.placeBuilding('work_workshop', 20, 32, 0, { autoRoad: true });
     sim.placeBuilding('shop_convenience', 23, 32, 0, { autoRoad: true });
+    sim.placeBuilding('work_workshop', 26, 29, 0, { autoRoad: true });
+    admitResidents(sim, 6);
 
     const startPlayerCash = sim.getState().playerCash ?? 0;
     const beforeWaived = sim.getState().totals.creativeWaivedConstruction ?? 0;

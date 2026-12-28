@@ -307,5 +307,13 @@ export function resetDesignToRectangle(design: HouseDesign): HouseDesign {
     depthM: Math.max(4.5, b.depthM),
     frontDoor: clearOpening(design.frontDoor),
     windows: design.windows.map(clearOpening),
+    ...(design.bayWindows
+      ? {
+          bayWindows: design.bayWindows.map((bay) => {
+            const { localX: _lx, localZ: _lz, ...rest } = bay;
+            return rest;
+          }),
+        }
+      : {}),
   });
 }

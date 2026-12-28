@@ -45,7 +45,16 @@ import {
   type HouseStaircase,
   type WallOpening,
 } from '../house/houseTypes';
-import { getFurnitureOrientedRect, getInteriorWallSolidSegments, getOpeningWorldPos } from '../house/houseValidation';
+import {
+  getFurnitureOrientedRect,
+  getInteriorWallSolidSegments,
+  getOpeningWorldPos,
+} from '../house/houseValidation';
+import {
+  resolveBayWindowGeometry,
+  type ResolvedBayWindowGeometry,
+} from '../house/houseShapes';
+import { buildAsymmetricRoofMesh, buildBayWindowMesh } from './houseShapeBuilders';
 import {
   buildFrontPorch,
   buildHouseYard,
@@ -210,6 +219,10 @@ function buildExteriorEdgeWithOpenings(
   shutterMat: THREE.Material,
   trackGeo: THREE.BufferGeometry[],
   trackMat: THREE.Material[],
+  bayWindows: ResolvedBayWindowGeometry[] = [],
+  roofMat?: THREE.Material,
+  selectedItemId?: string | null,
+  conflictItemIds?: ReadonlySet<string>,
 ): THREE.Group | null {
   const wallLen = edge.length;
   let capturedDoorLeaf: THREE.Group | null = null;
@@ -232,13 +245,28 @@ function buildExteriorEdgeWithOpenings(
     return (res.x - edge.midX) * rightX + (res.z - edge.midZ) * rightZ;
   };
 
-  const sorted = openings
-    .map((o) => {
+  type SortedOpening = {
+    o: WallOpening;
+    lx: number;
+    minX: number;
+    maxX: number;
+    bay?: ResolvedBayWindowGeometry;
+  };
+  const sorted: SortedOpening[] = [
+    ...openings.map((o) => {
       const lx = toLocalX(o);
       const minX = Math.max(-wallLen * 0.5 + 0.14, lx - o.widthM * 0.5);
       const maxX = Math.min(wallLen * 0.5 - 0.14, lx + o.widthM * 0.5);
       return { o, lx, minX, maxX };
-    })
+    }),
+    ...bayWindows.map((geom) => {
+      const o = geom.opening;
+      const lx = geom.distFromMid;
+      const minX = Math.max(-wallLen * 0.5 + 0.14, lx - o.widthM * 0.5);
+      const maxX = Math.min(wallLen * 0.5 - 0.14, lx + o.widthM * 0.5);
+      return { o, lx, minX, maxX, bay: geom };
+    }),
+  ]
     .filter((s) => s.maxX - s.minX > 0.25)
     .sort((a, b) => a.minX - b.minX);
 
@@ -272,6 +300,31 @@ function buildExteriorEdgeWithOpenings(
     const oh = top - sill;
     const ox = (s.minX + s.maxX) * 0.5;
     const oy = (sill + top) * 0.5;
+
+    if (s.bay) {
+      // Featured bay window replaces the plain flat window frame; never captures the front door leaf.
+      buildBayWindowMesh({
+        parent: wg,
+        bay: s.bay.bay,
+        resolved: s.bay,
+        ox: s.lx,
+        halfT,
+        extMat,
+        intMat,
+        trimMat,
+        glassMat,
+        roofMat: roofMat ?? trimMat,
+        stoneMat,
+        doorWoodMat,
+        brassMat,
+        isSelected: selectedItemId === s.bay.bay.id,
+        isConflict: conflictItemIds?.has(s.bay.bay.id) ?? false,
+        trackGeo,
+        trackMat,
+      });
+      cursor = s.maxX;
+      continue;
+    }
 
     // Frame trim (tucked slightly down to seal top jamb tightly against door/window head)
     const ft = 0.085;
@@ -368,6 +421,9 @@ function buildExteriorEdgeWithOpenings(
           brassMat,
           trackGeo,
           trackMat,
+          edgeLen: wallLen,
+          doorDistFromMid: ox,
+          roofMat,
         });
       }
     }
@@ -529,6 +585,20 @@ function buildRoof(
     ? makeStd(getSwatchById(ROOF_MATERIALS, design.roofMat).color, 0.7, 0, { transparent: true, opacity: 0.24 })
     : roofMat;
   if (isCutaway) trackMat.push(mat);
+
+  if (design.roofStyle === 'asymmetric') {
+    buildAsymmetricRoofMesh({
+      group,
+      design,
+      roofMat: mat,
+      trimMat,
+      isCutaway,
+      trackGeo,
+      trackMat,
+      baseY: design.wallHeightM,
+    });
+    return group;
+  }
 
   const poly = getHouseFootprint(design);
   const edges = getFootprintEdges(poly);
@@ -933,6 +1003,14 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   };
   registerOpening(design.frontDoor);
   for (const win of design.windows) registerOpening(win);
+  const baysByEdge = new Map<number, ResolvedBayWindowGeometry[]>();
+  for (const bay of design.bayWindows ?? []) {
+    const geom = resolveBayWindowGeometry(design, bay);
+    if (!geom.onEdge) continue;
+    const list = baysByEdge.get(geom.edge.index) ?? [];
+    list.push(geom);
+    baysByEdge.set(geom.edge.index, list);
+  }
 
   let doorLeafRef: THREE.Group | null = null;
   for (const edge of edges) {
@@ -955,6 +1033,10 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       shutterMat,
       trackGeo,
       trackMat,
+      baysByEdge.get(edge.index) ?? [],
+      roofMat,
+      opts.selectedItemId,
+      opts.conflictItemIds,
     );
     if (leaf) doorLeafRef = leaf;
   }
@@ -1332,6 +1414,10 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
           shutterMat,
           trackGeo,
           trackMat,
+          [],
+          roofMat,
+          opts.selectedItemId,
+          opts.conflictItemIds,
         );
         // Keep balcony doors swung gently open so players immediately see out onto the balcony!
         if (leaf) leaf.rotation.y = Math.PI * 0.44;

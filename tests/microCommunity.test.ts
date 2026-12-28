@@ -9,6 +9,7 @@ import {
 } from '../src/content/residents';
 import { CitySimulation, getEffectiveHousingCap } from '../src/simulation/cityEngine';
 import { getFamilySurname } from '../src/simulation/familyMemory';
+import { admitResidents } from './helpers/admitResidents';
 
 describe('Micro-community Step 1: facade-matched capacities, milestones & multinational names', () => {
   it('matches residential capacities to visible front windows/units and uses micro-community soft cap', () => {
@@ -122,7 +123,8 @@ describe('Micro-community Step 1: facade-matched capacities, milestones & multin
     expect(sim.placeBuilding('apartment_small', 23, 29, 0).ok).toBe(true);
     expect(sim.placeBuilding('apartment_highrise', 29, 29, 0).ok).toBe(true);
     expect(sim.placeBuilding('apartment_highrise', 19, 25, 0).ok).toBe(true);
-    expect(sim.placeBuilding('work_office', 25, 25, 0).ok).toBe(true);
+    expect(sim.placeBuilding('work_office', 25, 25, 0, { autoRoad: true }).ok).toBe(true);
+    admitResidents(sim, 3);
 
     sim.advanceHours(24 * 12);
     const st = sim.getState();

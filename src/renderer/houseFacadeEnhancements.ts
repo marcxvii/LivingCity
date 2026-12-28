@@ -9,8 +9,15 @@ import {
   type YardStyle,
 } from '../content/furniture';
 import { HOUSE_LIMITS, type HouseDesign, type FootprintPoint } from '../house/houseTypes';
-import { computeFootprintBounds, getHouseFootprint, isPointInFootprint } from '../house/houseFootprint';
+import {
+  computeFootprintBounds,
+  getHouseFootprint,
+  isPointInFootprint,
+  resolveOpeningOnFootprint,
+} from '../house/houseFootprint';
+import { computePorchGeometry, type PorchGeometryPlan } from '../house/houseShapes';
 import { getOpeningWorldPos } from '../house/houseValidation';
+import { buildArchedPorchMesh } from './houseShapeBuilders';
 
 export interface PorchBuildParams {
   parent: THREE.Group;
@@ -28,6 +35,9 @@ export interface PorchBuildParams {
   brassMat: THREE.Material;
   trackGeo: THREE.BufferGeometry[];
   trackMat: THREE.Material[];
+  edgeLen?: number;
+  doorDistFromMid?: number;
+  roofMat?: THREE.Material;
 }
 
 export interface YardBuildParams {
@@ -642,15 +652,16 @@ function addPorchSteps(
   }
 }
 
-function buildAwningPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material): void {
+function buildAwningPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material, plan: PorchGeometryPlan): void {
   const { parent, ox, ow, top, halfT, trimMat, stoneMat, doorWoodMat, brassMat, trackGeo, trackMat } = p;
   const slabH = HOUSE_LIMITS.floorSlabHeightM;
-  const width = Math.max(ow + 1.15, p.sMaxX - p.sMinX + 0.7);
+  const width = Math.min(Math.max(ow + 1.15, p.sMaxX - p.sMinX + 0.7), plan.widthM);
   const stripeTex = getUtilityTexture('awning');
   const stripeMat = nodeMat(trackMat, { color: 0xffffff, roughness: 0.88, map: stripeTex });
   const creamMat = nodeMat(trackMat, { color: '#efe7d6', roughness: 0.86 });
   const sageMat = nodeMat(trackMat, { color: '#83a291', roughness: 0.86 });
-  const canopyY = top + 0.28;
+  // Raised canopy keeps the lowest scalloped valance strictly above the door head.
+  const canopyY = top + 0.42;
   const canopyDepth = 1.12;
   const centerZ = halfT + 0.53;
   addBox(parent, stripeMat, width, 0.055, canopyDepth, ox, canopyY, centerZ, trackGeo, 0.25);
@@ -660,8 +671,8 @@ function buildAwningPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat:
   for (let i = 0; i < segments; i++) {
     const x = ox - width * 0.5 + segW * (i + 0.5);
     const mat = i % 2 === 0 ? sageMat : creamMat;
-    addBox(parent, mat, segW - 0.008, 0.16, 0.025, x, canopyY - 0.24, halfT + 1.085, trackGeo);
-    addBlob(parent, mat, segW * 0.52, 1, 0.52, 0.32, x, canopyY - 0.32, halfT + 1.087, trackGeo, 1, i);
+    addBox(parent, mat, segW - 0.008, 0.16, 0.025, x, canopyY - 0.2, halfT + 1.085, trackGeo);
+    addBlob(parent, mat, segW * 0.52, 1, 0.52, 0.32, x, canopyY - 0.27, halfT + 1.087, trackGeo, 1, i);
   }
   addBox(parent, trimMat, width + 0.05, 0.065, 0.055, ox, top + 0.43, halfT + 0.02, trackGeo);
   for (const side of [-1, 1]) {
@@ -684,10 +695,10 @@ function buildAwningPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat:
   addBox(parent, doorWoodMat, 0.32, 0.06, 0.18, ox - ow * 0.5 - 0.23, 0.58, halfT + 0.13, trackGeo);
 }
 
-function buildGabledPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material): void {
+function buildGabledPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material, plan: PorchGeometryPlan): void {
   const { parent, ox, ow, top, halfT, trimMat, stoneMat, doorWoodMat, brassMat, trackGeo, trackMat } = p;
   const slabH = HOUSE_LIMITS.floorSlabHeightM;
-  const width = Math.max(ow + 1.5, 2.9);
+  const width = Math.min(Math.max(ow + 1.5, 2.9), plan.widthM);
   const depth = 1.72;
   const roofMat = nodeMat(trackMat, { color: 0xffffff, roughness: 0.79, map: getRoofTexture('terracotta') });
   const soffitMat = nodeMat(trackMat, { color: '#6e4f38', roughness: 0.82 });
@@ -753,12 +764,12 @@ function buildGabledPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat:
   void gable;
 }
 
-function buildPergolaPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material): void {
+function buildPergolaPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material, plan: PorchGeometryPlan): void {
   void ironMat;
   void glowMat;
   const { parent, ox, ow, top, halfT, stoneMat, doorWoodMat, trackGeo, trackMat } = p;
   const slabH = HOUSE_LIMITS.floorSlabHeightM;
-  const width = Math.max(ow + 1.35, 2.75);
+  const width = Math.min(Math.max(ow + 1.35, 2.75), plan.widthM);
   const frontZ = halfT + 1.52;
   const beamY = Math.max(2.42, top + 0.27);
   addPorchSteps(parent, ox, halfT, width + 0.25, 1.92, slabH, stoneMat, trackGeo, 1);
@@ -820,10 +831,10 @@ function buildPergolaPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat
   }
 }
 
-function buildStoopPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material): void {
+function buildStoopPorch(p: PorchBuildParams, ironMat: THREE.Material, glowMat: THREE.Material, plan: PorchGeometryPlan): void {
   const { parent, ox, ow, top, halfT, stoneMat, brassMat, trimMat, trackGeo, trackMat } = p;
   const slabH = HOUSE_LIMITS.floorSlabHeightM;
-  const width = Math.max(ow + 1.65, 3.15);
+  const width = Math.min(Math.max(ow + 1.65, 3.15), plan.widthM);
   const platformDepth = 1.15;
   addBox(parent, stoneMat, width, slabH, platformDepth, ox, -slabH * 0.5, halfT + platformDepth * 0.5, trackGeo);
   addBox(parent, trimMat, width + 0.1, 0.055, platformDepth + 0.06, ox, -0.012, halfT + platformDepth * 0.5, trackGeo);
@@ -886,19 +897,50 @@ export function buildFrontPorch(params: PorchBuildParams): void {
     emissive: '#ffd58a',
     emissiveIntensity: 0.86,
   });
-  switch (params.porchStyle) {
+  const wallLen =
+    params.edgeLen ?? Math.max(params.ow + 1.0, params.sMaxX - params.sMinX + 2.4, 3.0);
+  const doorCenterX = params.doorDistFromMid ?? params.ox;
+  const plan = computePorchGeometry(
+    params.porchStyle,
+    wallLen,
+    doorCenterX,
+    params.ow,
+    params.top,
+    params.halfT,
+  );
+  const fitted: PorchBuildParams = { ...params, ox: plan.centerX, edgeLen: wallLen, doorDistFromMid: doorCenterX };
+  switch (fitted.porchStyle) {
     case 'awning':
-      buildAwningPorch(params, ironMat, glowMat);
+      buildAwningPorch(fitted, ironMat, glowMat, plan);
       break;
     case 'gabled':
-      buildGabledPorch(params, ironMat, glowMat);
+      buildGabledPorch(fitted, ironMat, glowMat, plan);
       break;
     case 'pergola':
-      buildPergolaPorch(params, ironMat, glowMat);
+      buildPergolaPorch(fitted, ironMat, glowMat, plan);
       break;
     case 'stoop':
-      buildStoopPorch(params, ironMat, glowMat);
+      buildStoopPorch(fitted, ironMat, glowMat, plan);
       break;
+    case 'arched': {
+      const roofMat =
+        fitted.roofMat ??
+        nodeMat(fitted.trackMat, { color: 0xffffff, roughness: 0.78, map: getRoofTexture('terracotta') });
+      buildArchedPorchMesh({
+        parent: fitted.parent,
+        plan,
+        halfT: fitted.halfT,
+        trimMat: fitted.trimMat,
+        stoneMat: fitted.stoneMat,
+        doorWoodMat: fitted.doorWoodMat,
+        shutterMat: fitted.shutterMat,
+        brassMat: fitted.brassMat,
+        roofMat,
+        trackGeo: fitted.trackGeo,
+        trackMat: fitted.trackMat,
+      });
+      break;
+    }
   }
 }
 
@@ -1189,40 +1231,13 @@ function getDoorFrame(design: HouseDesign): {
   dirX: number;
   dirZ: number;
 } {
-  const opening = design.frontDoor;
-  const halfW = design.widthM * 0.5;
-  const halfD = design.depthM * 0.5;
-  let x = opening.localX ?? opening.offsetM;
-  let z = opening.localZ ?? opening.offsetM;
-  let dirX = 0;
-  let dirZ = 1;
-  switch (opening.wall) {
-    case 'south':
-      x = opening.localX ?? opening.offsetM;
-      z = opening.localZ ?? halfD;
-      dirX = 0;
-      dirZ = 1;
-      break;
-    case 'north':
-      x = opening.localX ?? opening.offsetM;
-      z = opening.localZ ?? -halfD;
-      dirX = 0;
-      dirZ = -1;
-      break;
-    case 'east':
-      x = opening.localX ?? halfW;
-      z = opening.localZ ?? opening.offsetM;
-      dirX = 1;
-      dirZ = 0;
-      break;
-    case 'west':
-      x = opening.localX ?? -halfW;
-      z = opening.localZ ?? opening.offsetM;
-      dirX = -1;
-      dirZ = 0;
-      break;
-  }
-  return { x, z, dirX, dirZ };
+  const res = resolveOpeningOnFootprint(design, design.frontDoor);
+  return {
+    x: res.x,
+    z: res.z,
+    dirX: res.outNx === 0 ? 0 : res.outNx,
+    dirZ: res.outNz === 0 ? 0 : res.outNz,
+  };
 }
 
 export function buildHouseYard(params: YardBuildParams): void {

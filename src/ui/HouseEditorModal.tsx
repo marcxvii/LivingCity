@@ -37,6 +37,7 @@ import {
 import {
   classifyFootprintShape,
   computeFootprintBounds,
+  computeRoofWingRects,
   extrudeFootprintEdgeSegment,
   getFootprintEdges,
   getHouseFootprint,
@@ -59,6 +60,14 @@ import {
   resetDesignToRectangle,
 } from '../house/housePresets';
 import { mirrorHouseDesign } from '../house/houseTransforms';
+import {
+  BAY_WINDOW_LIMITS,
+  computeAsymmetricRoofGeometry,
+  createDefaultBayWindowForEdge,
+  moveBayWindowsWithDraggedWall,
+  normalizeAsymmetricRoofConfig,
+  resolveBayWindowGeometry,
+} from '../house/houseShapes';
 import { HouseToolsBar, HouseToolsSelectionBar } from './HouseToolsBar';
 import {
   DEFAULT_SNAP_CONFIG,
@@ -91,6 +100,7 @@ import {
   HOUSE_LIMITS,
   type FootprintPoint,
   type HouseBalcony,
+  type HouseBayWindow,
   type HouseDesign,
   type HouseStaircase,
   type InteriorWall,
@@ -636,6 +646,10 @@ export function HouseEditorModal() {
       movedEdge && Math.abs(deltaM) > 1e-4
         ? moveOpeningWithDraggedWall(basePoly, nextPoly, o, movedEdge, deltaM, splitRange)
         : o;
+    const nextBayWindows =
+      movedEdge && Math.abs(deltaM) > 1e-4
+        ? moveBayWindowsWithDraggedWall(basePoly, nextPoly, snapshot.bayWindows, movedEdge, deltaM, splitRange)
+        : snapshot.bayWindows;
     const nextDesign: HouseDesign = {
       ...snapshot,
       footprint: nextPoly.length > 4 ? nextPoly : undefined,
@@ -643,6 +657,7 @@ export function HouseEditorModal() {
       depthM: b.depthM,
       frontDoor: applyOpeningMove(snapshot.frontDoor),
       windows: snapshot.windows.map(applyOpeningMove),
+      ...(nextBayWindows !== undefined ? { bayWindows: nextBayWindows } : {}),
     };
     const nextEv = validateHouseDesign(nextDesign);
     const firstErr = nextEv.issues.find((i) => i.severity === 'error');
@@ -1126,6 +1141,25 @@ export function HouseEditorModal() {
   const entryZoneCx = doorPos.x + doorPos.nx * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
   const entryZoneCz = doorPos.z + doorPos.nz * (HOUSE_LIMITS.exteriorWallThicknessM + 0.55);
   const selectedEdge = selectedEdgeIndex !== null ? footprintEdges[selectedEdgeIndex] ?? null : null;
+  const asymCfg = normalizeAsymmetricRoofConfig(design.roofConfig);
+  const updateBayWindow = (bayId: string, patch: Partial<HouseBayWindow>, pushUndo = true) => {
+    applyChange(
+      {
+        ...design,
+        bayWindows: (design.bayWindows ?? []).map((bay) => (bay.id === bayId ? { ...bay, ...patch } : bay)),
+      },
+      pushUndo,
+    );
+  };
+  const updateRoofConfig = (
+    patch: Partial<NonNullable<HouseDesign['roofConfig']>>,
+    pushUndo = false,
+  ) => {
+    applyChange(
+      { ...design, roofConfig: { ...normalizeAsymmetricRoofConfig(design.roofConfig), ...patch } },
+      pushUndo,
+    );
+  };
   const displayFurnitureList = groupPreview
     ? getFloorFurniture(groupPreview.previewDesign, effectiveFloor)
     : activeFurnitureList;
@@ -1581,6 +1615,7 @@ export function HouseEditorModal() {
                       <button
                         key={rs.id}
                         type="button"
+                        data-testid={`roof-style-${rs.id}`}
                         onClick={() => applyChange({ ...design, roofStyle: rs.id })}
                         className={`lc-btn rounded-xl border px-2.5 py-2 text-left ${
                           design.roofStyle === rs.id
@@ -1593,6 +1628,82 @@ export function HouseEditorModal() {
                       </button>
                     ))}
                   </div>
+                  {design.roofStyle === 'asymmetric' && (
+                    <div className="mt-2 space-y-1.5 rounded-lg bg-[var(--lc-surface-soft)] p-2">
+                      <label className="block">
+                        <div className="flex justify-between text-[11px] font-semibold">
+                          <span>脊线偏移</span>
+                          <span className="tabular-nums font-bold">{asymCfg.ridgeBias.toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="asymmetric-bias-slider"
+                          min={0.22}
+                          max={0.78}
+                          step={0.02}
+                          value={asymCfg.ridgeBias}
+                          onChange={(e) => updateRoofConfig({ ridgeBias: Number(e.target.value) })}
+                          className="w-full accent-[var(--lc-accent)]"
+                        />
+                      </label>
+                      <div>
+                        <div className="mb-1 text-[11px] font-semibold">脊线方向</div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {([
+                            { id: 'auto', label: '自动' },
+                            { id: 'x', label: '东西' },
+                            { id: 'z', label: '南北' },
+                          ] as const).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-testid={`asymmetric-axis-${opt.id}`}
+                              onClick={() => updateRoofConfig({ ridgeAxis: opt.id }, true)}
+                              className={`lc-btn rounded-md py-0.5 text-[11px] font-semibold ${
+                                asymCfg.ridgeAxis === opt.id
+                                  ? 'bg-[var(--lc-accent)] text-white'
+                                  : 'bg-white text-[var(--lc-ink)]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <label className="block">
+                        <div className="flex justify-between text-[11px] font-semibold">
+                          <span>采光高窗落差</span>
+                          <span className="tabular-nums font-bold">{asymCfg.clerestoryDropM.toFixed(2)} m</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="asymmetric-clerestory-slider"
+                          min={0}
+                          max={0.85}
+                          step={0.05}
+                          value={asymCfg.clerestoryDropM}
+                          onChange={(e) => updateRoofConfig({ clerestoryDropM: Number(e.target.value) })}
+                          className="w-full accent-[var(--lc-accent)]"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="flex justify-between text-[11px] font-semibold">
+                          <span>屋脊高度倍率</span>
+                          <span className="tabular-nums font-bold">{asymCfg.ridgeHeightScale.toFixed(2)}×</span>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="asymmetric-height-slider"
+                          min={0.8}
+                          max={1.3}
+                          step={0.05}
+                          value={asymCfg.ridgeHeightScale}
+                          onChange={(e) => updateRoofConfig({ ridgeHeightScale: Number(e.target.value) })}
+                          className="w-full accent-[var(--lc-accent)]"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1615,6 +1726,184 @@ export function HouseEditorModal() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-[var(--lc-border)] bg-white/80 p-2.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-[var(--lc-ink)]">特色凸窗（飘窗）</span>
+                    <button
+                      type="button"
+                      data-testid="add-bay-window-btn"
+                      onClick={() => {
+                        const bay = createDefaultBayWindowForEdge(
+                          design,
+                          selectedEdgeIndex ?? undefined,
+                          makeHouseItemId('bay'),
+                        );
+                        if (bay) applyChange({ ...design, bayWindows: [...(design.bayWindows ?? []), bay] });
+                      }}
+                      className="lc-btn shrink-0 rounded-lg bg-[var(--lc-accent)] px-2 py-0.5 text-[11px] font-bold text-white"
+                    >
+                      + 添加凸窗
+                    </button>
+                  </div>
+                  {(design.bayWindows ?? []).length === 0 ? (
+                    <div className="text-[11px] leading-snug text-[var(--lc-ink-muted)]">
+                      在墙段上加一扇带坐垫的梯形或方盒凸窗，增加室内采光与立面个性。
+                    </div>
+                  ) : (
+                    (design.bayWindows ?? []).map((bay, idx) => {
+                      const geom = resolveBayWindowGeometry(design, bay);
+                      const edge = geom.edge;
+                      const maxOff = Math.max(0, edge.length * 0.5 - bay.widthM * 0.5 - 0.12);
+                      const clampedDist = Math.max(-maxOff, Math.min(maxOff, geom.distFromMid));
+                      const isConf = conflictSet.has(bay.id);
+                      const rightX = edge.outNz;
+                      const rightZ = -edge.outNx;
+                      return (
+                        <div
+                          key={bay.id}
+                          className={`space-y-1.5 rounded-lg p-2 ${isConf ? 'bg-[var(--lc-danger-soft)]' : 'bg-[var(--lc-surface-soft)]'}`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-[11px] font-bold">
+                              凸窗#{idx + 1} · {WALL_LABELS.find((l) => l.id === bay.wall)?.label ?? bay.wall}
+                              {isConf ? ' · 冲突' : ''}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                data-testid={`bay-style-trapezoid-${idx}`}
+                                onClick={() => updateBayWindow(bay.id, { style: 'trapezoid' })}
+                                className={`lc-btn rounded border px-1 py-0.5 text-[10px] font-semibold ${
+                                  (bay.style ?? 'trapezoid') === 'trapezoid'
+                                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                                    : 'border-[var(--lc-border)] bg-white'
+                                }`}
+                              >
+                                梯形
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`bay-style-box-${idx}`}
+                                onClick={() => updateBayWindow(bay.id, { style: 'box' })}
+                                className={`lc-btn rounded border px-1 py-0.5 text-[10px] font-semibold ${
+                                  bay.style === 'box'
+                                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                                    : 'border-[var(--lc-border)] bg-white'
+                                }`}
+                              >
+                                方盒
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`bay-seat-${idx}`}
+                                onClick={() => updateBayWindow(bay.id, { seatBench: !bay.seatBench })}
+                                className={`lc-btn rounded border px-1 py-0.5 text-[10px] font-semibold ${
+                                  bay.seatBench
+                                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                                    : 'border-[var(--lc-border)] bg-white'
+                                }`}
+                              >
+                                坐垫
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`bay-move-wall-${idx}`}
+                              onClick={() => {
+                                const order: WallSide[] = ['south', 'east', 'north', 'west'];
+                                const nextSide = order[(order.indexOf(bay.wall) + 1) % order.length]!;
+                                const nextEdge =
+                                  footprintEdges.find((e) => e.side === nextSide) ?? footprintEdges[0]!;
+                                updateBayWindow(bay.id, {
+                                  wall: nextSide,
+                                  offsetM: 0,
+                                  localX: nextEdge.midX,
+                                  localZ: nextEdge.midZ,
+                                });
+                              }}
+                              className="lc-btn flex-1 rounded border border-[var(--lc-border)] bg-white px-1.5 py-0.5 text-[10px] font-semibold"
+                            >
+                              换边
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`bay-delete-${idx}`}
+                              onClick={() =>
+                                applyChange({
+                                  ...design,
+                                  bayWindows: (design.bayWindows ?? []).filter((b) => b.id !== bay.id),
+                                })
+                              }
+                              className="lc-btn rounded px-1.5 py-0.5 text-[var(--lc-danger)] hover:bg-white/70"
+                              title="删除凸窗"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                          <label className="block text-[11px]">
+                            <div className="flex justify-between">
+                              <span>面宽</span>
+                              <span className="tabular-nums font-bold">{bay.widthM.toFixed(2)} m</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={BAY_WINDOW_LIMITS.minWidthM}
+                              max={BAY_WINDOW_LIMITS.maxWidthM}
+                              step={0.05}
+                              value={Math.max(BAY_WINDOW_LIMITS.minWidthM, Math.min(BAY_WINDOW_LIMITS.maxWidthM, bay.widthM))}
+                              onChange={(e) => updateBayWindow(bay.id, { widthM: Number(e.target.value) }, false)}
+                              className="w-full accent-[var(--lc-accent)]"
+                            />
+                          </label>
+                          <label className="block text-[11px]">
+                            <div className="flex justify-between">
+                              <span>出挑深度</span>
+                              <span className="tabular-nums font-bold">{bay.depthM.toFixed(2)} m</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={BAY_WINDOW_LIMITS.minDepthM}
+                              max={BAY_WINDOW_LIMITS.maxDepthM}
+                              step={0.02}
+                              value={Math.max(BAY_WINDOW_LIMITS.minDepthM, Math.min(BAY_WINDOW_LIMITS.maxDepthM, bay.depthM))}
+                              onChange={(e) => updateBayWindow(bay.id, { depthM: Number(e.target.value) }, false)}
+                              className="w-full accent-[var(--lc-accent)]"
+                            />
+                          </label>
+                          <label className="block text-[11px]">
+                            <div className="flex justify-between">
+                              <span>沿墙位置</span>
+                              <span className="tabular-nums font-bold">{clampedDist.toFixed(1)} m</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-maxOff}
+                              max={maxOff}
+                              step={0.05}
+                              value={clampedDist}
+                              onChange={(e) => {
+                                const dist = Number(e.target.value);
+                                updateBayWindow(
+                                  bay.id,
+                                  {
+                                    offsetM: Math.round(dist * 1000) / 1000,
+                                    localX: Math.round((edge.midX + rightX * dist) * 1000) / 1000,
+                                    localZ: Math.round((edge.midZ + rightZ * dist) * 1000) / 1000,
+                                  },
+                                  false,
+                                );
+                              }}
+                              className="w-full accent-[var(--lc-accent)]"
+                            />
+                          </label>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
 
                 <div>
@@ -2121,47 +2410,6 @@ export function HouseEditorModal() {
               </div>
             )}
 
-            {groupPreview && !groupPreview.ok && (
-              <div
-                data-testid="group-conflict-banner"
-                role="alert"
-                className="mb-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
-              >
-                {groupConflictMsg ?? groupPreview.reason ?? '组内家具有冲突，松手将整组取消'} · 红色幽灵仅预览，松手整组取消
-              </div>
-            )}
-            {furnPreview && !furnPreview.ok && toolMode === 'continuous_furniture' && (
-              <div
-                data-testid="furn-preview-warn"
-                className="mb-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
-              >
-                {furnPreview.reason ?? '此处无法放置该家具'}
-              </div>
-            )}
-
-            {dragPreview && (
-              <div
-                className={`mb-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
-                  dragPreview.ok
-                    ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
-                    : 'bg-[var(--lc-danger-soft)] text-[var(--lc-danger)]'
-                }`}
-              >
-                <span>
-                  {dragPreview.ok
-                    ? `预览：面积 ${dragPreview.areaDeltaM2 >= 0 ? '+' : ''}${dragPreview.areaDeltaM2}㎡ · 差价 ${dragPreview.costDelta >= 0 ? '+' : ''}$${dragPreview.costDelta} · 入口${dragPreview.entranceClear ? '✓' : '阻'}`
-                    : dragPreview.error ?? '位置冲突'}
-                </span>
-                <span className="opacity-80">Esc取消</span>
-              </div>
-            )}
-            {!dragPreview && dragNotice && !(groupConflictMsg && selectionSummary.count > 0 && dragNotice === groupConflictMsg) && (
-              <div className="mb-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg bg-[#fdf3de] px-2 py-1 text-[11px] font-semibold text-[#8a5210]">
-                <span className="min-w-0 flex-1 break-words">{dragNotice}</span>
-                <button type="button" onClick={() => setDragNotice(null)} className="ml-1 opacity-70 hover:opacity-100">×</button>
-              </div>
-            )}
-
             <svg
               ref={svgRef}
               data-testid="house-plan-svg"
@@ -2241,6 +2489,56 @@ export function HouseEditorModal() {
                 strokeDasharray={effectiveFloor === 2 ? '4 3' : undefined}
                 strokeLinejoin="miter"
               />
+              {design.roofStyle === 'asymmetric' && (() => {
+                const wingRects = computeRoofWingRects(footprint);
+                const mainRect = wingRects[0];
+                if (!mainRect) return null;
+                const roofGeom = computeAsymmetricRoofGeometry(mainRect, 0, design.roofConfig);
+                const r = roofGeom.ridgeAxisWorld;
+                return (
+                  <line
+                    data-testid="plan-asym-ridge"
+                    x1={toSvgX(r.x1)}
+                    y1={toSvgY(r.z1)}
+                    x2={toSvgX(r.x2)}
+                    y2={toSvgY(r.z2)}
+                    stroke="#8a5210"
+                    strokeWidth={1.8}
+                    strokeDasharray="5 3"
+                    pointerEvents="none"
+                  />
+                );
+              })()}
+              {(design.bayWindows ?? []).map((bay, idx) => {
+                const geom = resolveBayWindowGeometry(design, bay);
+                const pts = geom.floorPolygon.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ');
+                const isConf = conflictSet.has(bay.id);
+                const isSel = selectedItemId === bay.id;
+                return (
+                  <polygon
+                    key={`bay_svg_${bay.id}`}
+                    data-testid={`bay-plan-${idx}`}
+                    points={pts}
+                    fill={
+                      isConf
+                        ? 'rgba(217,75,69,0.4)'
+                        : isSel
+                          ? 'rgba(44,158,130,0.35)'
+                          : 'rgba(143,199,224,0.42)'
+                    }
+                    stroke={isConf ? '#d94b45' : isSel ? '#1c6d59' : '#4b5a63'}
+                    strokeWidth={isSel || isConf ? 2 : 1.2}
+                    strokeLinejoin="round"
+                    style={{ cursor: toolMode === 'select' ? 'pointer' : 'default' }}
+                    onPointerDown={(e) => {
+                      if (toolMode !== 'select') return;
+                      e.stopPropagation();
+                      setSelectedItemId(bay.id);
+                      setTab('shell');
+                    }}
+                  />
+                );
+              })}
 
               {/* Upper floor reference / active slab overlay + stairwell hole + balconies (`02-13`) */}
               {design.upperFloor && (
@@ -2309,6 +2607,7 @@ export function HouseEditorModal() {
                 return (
                   <line
                     key={`edge_hit_${edge.index}`}
+                    data-testid={`wall-edge-${edge.index}`}
                     x1={toSvgX(edge.x1)} y1={toSvgY(edge.z1)}
                     x2={toSvgX(edge.x2)} y2={toSvgY(edge.z2)}
                     stroke={isSelEdge ? '#2c9e82' : 'transparent'}
@@ -2337,6 +2636,29 @@ export function HouseEditorModal() {
                 strokeDasharray="3 2"
                 strokeWidth={1.5}
               />
+              {design.porchStyle === 'arched' && (() => {
+                const dr = resolveOpeningOnFootprint(design, design.frontDoor);
+                const halfW = design.frontDoor.widthM * 0.5 + 0.22;
+                const txA = dr.outNz;
+                const tzA = -dr.outNx;
+                const p1x = dr.x - txA * halfW;
+                const p1z = dr.z - tzA * halfW;
+                const p2x = dr.x + txA * halfW;
+                const p2z = dr.z + tzA * halfW;
+                const cxp = dr.x + dr.outNx * 0.6;
+                const czp = dr.z + dr.outNz * 0.6;
+                return (
+                  <path
+                    data-testid="plan-arched-porch"
+                    d={`M ${toSvgX(p1x)} ${toSvgY(p1z)} Q ${toSvgX(cxp)} ${toSvgY(czp)} ${toSvgX(p2x)} ${toSvgY(p2z)}`}
+                    fill="none"
+                    stroke="#2c9e82"
+                    strokeWidth={2}
+                    strokeDasharray="4 2"
+                    pointerEvents="none"
+                  />
+                );
+              })()}
 
               {/* Room labels (filtered cleanly to active floor!) */}
               {evaluation.rooms
@@ -2829,6 +3151,46 @@ export function HouseEditorModal() {
                 <circle cx={toSvgX(drawWallStart.x)} cy={toSvgY(drawWallStart.z)} r={5} fill="#e39b2e" stroke="#fff" strokeWidth={1.5} />
               )}
             </svg>
+            {/* Status & drag banners live below the SVG so the interactive floorplan never jumps mid-drag! */}
+            {groupPreview && !groupPreview.ok && (
+              <div
+                data-testid="group-conflict-banner"
+                role="alert"
+                className="mt-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
+              >
+                {groupConflictMsg ?? groupPreview.reason ?? '组内家具有冲突，松手将整组取消'} · 红色幽灵仅预览，松手整组取消
+              </div>
+            )}
+            {furnPreview && !furnPreview.ok && toolMode === 'continuous_furniture' && (
+              <div
+                data-testid="furn-preview-warn"
+                className="mt-1.5 min-w-0 break-words rounded-lg bg-[var(--lc-danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--lc-danger)]"
+              >
+                {furnPreview.reason ?? '此处无法放置该家具'}
+              </div>
+            )}
+            {dragPreview && (
+              <div
+                className={`mt-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+                  dragPreview.ok
+                    ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                    : 'bg-[var(--lc-danger-soft)] text-[var(--lc-danger)]'
+                }`}
+              >
+                <span>
+                  {dragPreview.ok
+                    ? `预览：面积 ${dragPreview.areaDeltaM2 >= 0 ? '+' : ''}${dragPreview.areaDeltaM2}㎡ · 差价 ${dragPreview.costDelta >= 0 ? '+' : ''}$${dragPreview.costDelta} · 入口${dragPreview.entranceClear ? '✓' : '阻'}`
+                    : dragPreview.error ?? '位置冲突'}
+                </span>
+                <span className="opacity-80">Esc取消</span>
+              </div>
+            )}
+            {!dragPreview && dragNotice && !(groupConflictMsg && selectionSummary.count > 0 && dragNotice === groupConflictMsg) && (
+              <div className="mt-1.5 flex min-w-0 items-start justify-between gap-1 rounded-lg bg-[#fdf3de] px-2 py-1 text-[11px] font-semibold text-[#8a5210]">
+                <span className="min-w-0 flex-1 break-words">{dragNotice}</span>
+                <button type="button" onClick={() => setDragNotice(null)} className="ml-1 opacity-70 hover:opacity-100">×</button>
+              </div>
+            )}
             {selectionSummary.count > 0 && (
               <div className="mt-1.5 w-full min-w-0">
                 <HouseToolsSelectionBar

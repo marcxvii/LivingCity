@@ -120,19 +120,19 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
   // === Residential (5) ===
   house_detached: {
     ...baseDef,
-    id: 'house_detached', name: '独栋住宅', shortDesc: '阳光陶土瓦小院（正面 3 窗），容 3 人，高舒适度；可进入装修并微调朝向',
+    id: 'house_detached', name: '独栋住宅', shortDesc: '阳光陶土瓦小院（正面 3 窗），容 3 人；仅接待经你审批长居的旅人或新生家庭。',
     category: 'residential', width: 1, depth: 1, cost: 220, dailyUpkeep: 2, requiresRoad: true, unlockMilestone: 0,
     housingCapacity: 3, comfort: 82, modelKey: 'house_detached', swatchColor: '#f0d8be', accentColor: '#c96b4b',
   },
   house_custom: {
     ...baseDef,
-    id: 'house_custom', name: '自建住宅', shortDesc: '可自由拉墙、换屋顶、分隔卧室并布置室内家具（按床位计容），支持任意朝向摆放',
+    id: 'house_custom', name: '自建住宅', shortDesc: '可自由拉墙、换屋顶、分隔卧室并布置室内家具（按床位计容），仅入住获批居民或新生家庭。',
     category: 'residential', width: 2, depth: 2, cost: 360, dailyUpkeep: 3, requiresRoad: true, unlockMilestone: 0,
     housingCapacity: 2, comfort: 86, modelKey: 'house_custom', swatchColor: '#f1e8d6', accentColor: '#be6446',
   },
   house_townhouse: {
     ...baseDef,
-    id: 'house_townhouse', name: '联排住宅', shortDesc: '温馨 3 户错层街屋，容 6 人，街区氛围浓郁',
+    id: 'house_townhouse', name: '联排住宅', shortDesc: '温馨 3 户错层街屋，容 6 人；仅入住获批居民或新生家庭。',
     category: 'residential', width: 2, depth: 1, cost: 460, dailyUpkeep: 4, requiresRoad: true, unlockMilestone: 0,
     housingCapacity: 6, comfort: 68, modelKey: 'house_townhouse', swatchColor: '#e5c3ba', accentColor: '#5e738c',
   },
@@ -157,13 +157,13 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
   },
   lodging_hostel: {
     ...baseDef,
-    id: 'lodging_hostel', name: '青年旅社', shortDesc: '4 个床位，每晚 $8。学生和背包客喜欢书店和咖啡馆。',
+    id: 'lodging_hostel', name: '青年旅社', shortDesc: '4 个床位，每晚 $8。配「街心公园」（第 1 天可用）或营业中的书店/咖啡馆即可迎来旅人。',
     category: 'residential', width: 2, depth: 1, cost: 480, dailyUpkeep: 4, requiresRoad: true, unlockMilestone: 0,
     modelKey: 'house_townhouse', swatchColor: '#ead7ae', accentColor: '#528876',
   },
   lodging_hotel: {
     ...baseDef,
-    id: 'lodging_hotel', name: '精品旅馆', shortDesc: '3 间客房，每晚 $32。公园、教堂和音乐厅能吸引客人。',
+    id: 'lodging_hotel', name: '精品旅馆', shortDesc: '3 间客房，每晚 $32。配公园、教堂、音乐厅或美术馆即可吸引高预算旅人。',
     category: 'residential', width: 2, depth: 2, cost: 1480, dailyUpkeep: 12, requiresRoad: true, unlockMilestone: 2,
     modelKey: 'house_luxury', swatchColor: '#f5efe2', accentColor: '#4d9988',
   },

@@ -274,9 +274,27 @@ export function InspectorDrawer() {
                     onClick={() => gameController.setBookingsPaused(b.id, !b.bookingsPaused)}>
                     {b.bookingsPaused ? '恢复接单' : '暂停接单'}
                   </button>
-                  {b.bookingsPaused ? <p>已暂停接受新预订</p> : !guests.length && <p>{!b.roadConnected ? '先接通进城的路。' :
-                    b.defId === 'lodging_hotel' ? '城里有公园、教堂或音乐厅才会有旅人预订。' :
-                    '旅人会为公园、地标和开门营业的咖啡馆或书店而来。'}</p>}
+                  {b.bookingsPaused ? <p>已暂停接受新预订</p> : !guests.length && (() => {
+                    const diag = hud.travelerDiagnosis;
+                    if (diag.ready) {
+                      const waitToWindow = !diag.isDaytimeWindow
+                        ? (hud.hour >= 17 ? 24 - hud.hour + 8 : 8 - hud.hour)
+                        : 0;
+                      const hours = Math.max(1, Math.ceil(diag.nextArrivalInHours + waitToWindow));
+                      return (
+                        <p className="rounded-lg border border-[var(--lc-accent)]/40 bg-[var(--lc-accent-soft)] px-2 py-1.5 text-[13px] text-[var(--lc-accent)]">
+                          条件已就绪，预计约 {hours} 小时内迎来首位旅人
+                        </p>
+                      );
+                    }
+                    return (
+                      <ul className="space-y-1 rounded-lg border border-[var(--lc-amber)] bg-[var(--lc-amber-soft)]/70 px-2 py-1.5 text-[13px] leading-5 text-[#7d4e12]">
+                        {diag.blockers.map((reason) => (
+                          <li key={reason}>· {reason}</li>
+                        ))}
+                      </ul>
+                    );
+                  })()}
                   {guests.map(t => (
                     <div key={t.id} className="border-t border-[var(--lc-border)] pt-2 text-[13px] leading-5">
                       <strong className="text-[15px]">{t.name}</strong>　{NATIONALITY_LABELS[t.nationality]} · {t.vocation}

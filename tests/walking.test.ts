@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { ECONOMY_CONFIG } from '../src/content/buildings';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { gridToWorldCenter } from '../src/world/mapConfig';
+import { admitResidents } from './helpers/admitResidents';
 
 function commute() {
   const sim = CitySimulation.createNew('步行测试', 20261227);
@@ -9,10 +10,14 @@ function commute() {
   expect(sim.placeRoadLine(27, 31, 27, 35).ok).toBe(true);
   expect(sim.placeBuilding('house_detached', 20, 30, 0).ok).toBe(true);
   expect(sim.placeBuilding('work_workshop', 28, 34, 0).ok).toBe(true);
-  sim.advanceHours(3);
-  const person = sim.getState().residents.find(r => r.activity === 'commuting_work')!;
+  admitResidents(sim, 1);
+  let person = sim.getState().residents.find(r => r.activity === 'commuting_work');
+  for (let i = 0; i < 24 * 4 && !person; i++) {
+    sim.advanceHours(0.25);
+    person = sim.getState().residents.find(r => r.activity === 'commuting_work');
+  }
   expect(person).toBeDefined();
-  return { sim, person };
+  return { sim, person: person! };
 }
 
 it('walks continuously across waypoints and resumes a partial tick from a save', () => {
@@ -48,7 +53,7 @@ it('uses the sidewalk around a corner and returns from the actual workplace entr
   sim.advanceHours(5);
   expect(person.activity).toBe('working');
   const oldX = person.x, oldZ = person.z;
-  sim.advanceHours(1.5);
+  for (let i = 0; i < 16 && person.activity === 'working'; i++) sim.advanceHours(0.25);
   expect(person.activity).toBe('commuting_home');
   expect(person.path.length).toBeGreaterThan(8);
   expect(Math.hypot(person.path[0]!.x - oldX, person.path[0]!.z - oldZ)).toBeLessThan(16);

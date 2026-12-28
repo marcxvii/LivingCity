@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILDING_DEFS } from '../src/content/buildings';
 import { CitySimulation } from '../src/simulation/cityEngine';
 import { cellKey } from '../src/world/roadNetwork';
+import { admitResidents } from './helpers/admitResidents';
 
 describe('02-01 Auto-Road Placement, Free Move & Road Protection', () => {
   it('places a house without selecting road tool, auto-connects for free, and allows residents to move in', () => {
@@ -23,6 +24,7 @@ describe('02-01 Auto-Road Placement, Free Move & Road Protection', () => {
     const house = sim.getBuildingById(res.placedIds![0]!)!;
     expect(house.roadConnected).toBe(true);
 
+    admitResidents(sim, 1);
     sim.advanceHours(24);
     expect(sim.getState().residents.length).toBeGreaterThan(0);
     expect(sim.checkMoneyConservation().diff).toBeLessThan(0.05);
@@ -36,6 +38,7 @@ describe('02-01 Auto-Road Placement, Free Move & Road Protection', () => {
 
     // Also add a workplace near the main avenue so a resident commutes.
     sim.placeBuilding('work_workshop', 14, 32, 0, { autoRoad: true });
+    admitResidents(sim, 1);
     sim.advanceHours(20);
 
     const beforeMoveHouse = sim.getBuildingById(houseId)!;

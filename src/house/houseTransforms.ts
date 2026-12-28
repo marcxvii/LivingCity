@@ -19,10 +19,17 @@ import {
 } from './housePresets';
 import {
   computeFootprintBounds,
+  computeRoofWingRects,
   getHouseFootprint,
   normalizeFootprint,
   resolveOpeningOnFootprint,
 } from './houseFootprint';
+import {
+  computeAsymmetricRoofGeometry,
+  mirrorAsymmetricRoofConfig,
+  mirrorBayWindow,
+  resolveBayWindowGeometry,
+} from './houseShapes';
 import { getBalconyGeometry, getStairGeometry, mirrorStairDir } from './houseLevels';
 import {
   HOUSE_LIMITS,
@@ -141,6 +148,13 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
         furniture: cloned.upperFloor.furniture.map((f) => mirrorFurnitureItem(f, axis)),
       }
     : undefined;
+  const mirroredBays = cloned.bayWindows
+    ? cloned.bayWindows.map((b) => mirrorBayWindow(b, axis))
+    : undefined;
+  const mirroredRoofConfig =
+    cloned.roofStyle === 'asymmetric'
+      ? mirrorAsymmetricRoofConfig(cloned.roofConfig, cloned, axis)
+      : undefined;
   return {
     ...cloned,
     footprint: mirroredFootprint && mirroredFootprint.length > 4 ? mirroredFootprint : undefined,
@@ -151,6 +165,10 @@ export function mirrorHouseDesign(design: HouseDesign, axis: 'x' | 'z' = 'x'): H
     ...(mirroredUpper ? { upperFloor: mirroredUpper } : {}),
     ...(cloned.stairs ? { stairs: cloned.stairs.map((s) => mirrorStair(s, axis)) } : {}),
     ...(cloned.balconies ? { balconies: cloned.balconies.map((b) => mirrorBalcony(b, axis)) } : {}),
+    ...(mirroredBays ? { bayWindows: mirroredBays } : {}),
+    ...(cloned.roofStyle === 'asymmetric' && mirroredRoofConfig
+      ? { roofConfig: mirroredRoofConfig }
+      : {}),
   };
 }
 
@@ -262,6 +280,37 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
       return `<rect x="${tx(g.deckRect.x0)}" y="${tz(g.deckRect.z0)}" width="${Math.max(2, (g.deckRect.x1 - g.deckRect.x0) * scale).toFixed(1)}" height="${Math.max(2, (g.deckRect.z1 - g.deckRect.z0) * scale).toFixed(1)}" fill="#d8e9ef" fill-opacity="0.7" stroke="#2c7a9b" stroke-width="1.4"/>`;
     })
     .join('');
+  const baysSvg = (design.bayWindows ?? [])
+    .map((bay) => {
+      const geom = resolveBayWindowGeometry(design, bay);
+      const pts = geom.floorPolygon.map((p) => `${tx(p.x)},${tz(p.z)}`).join(' ');
+      return `<polygon points="${pts}" fill="#9ecbe0" fill-opacity="0.55" stroke="#4a555c" stroke-width="1.2" stroke-linejoin="round"/>`;
+    })
+    .join('');
+  let asymRoofSvg = '';
+  if (design.roofStyle === 'asymmetric') {
+    const wingRects = computeRoofWingRects(poly);
+    const mainRect = wingRects[0];
+    if (mainRect) {
+      const roofGeom = computeAsymmetricRoofGeometry(mainRect, 0, design.roofConfig);
+      const r = roofGeom.ridgeAxisWorld;
+      asymRoofSvg = `<line x1="${tx(r.x1)}" y1="${tz(r.z1)}" x2="${tx(r.x2)}" y2="${tz(r.z2)}" stroke="#8a5210" stroke-width="1.6" stroke-dasharray="5,3" stroke-linecap="round"/>`;
+    }
+  }
+  let archedPorchSvg = '';
+  if (design.porchStyle === 'arched') {
+    const res = resolveOpeningOnFootprint(design, design.frontDoor);
+    const halfW = design.frontDoor.widthM * 0.5 + 0.18;
+    const txAxis = res.outNz;
+    const tzAxis = -res.outNx;
+    const x1 = res.x - txAxis * halfW;
+    const z1 = res.z - tzAxis * halfW;
+    const x2 = res.x + txAxis * halfW;
+    const z2 = res.z + tzAxis * halfW;
+    const cx = res.x + res.outNx * 0.62;
+    const cz = res.z + res.outNz * 0.62;
+    archedPorchSvg = `<path d="M ${tx(x1)} ${tz(z1)} Q ${tx(cx)} ${tz(cz)} ${tx(x2)} ${tz(z2)}" fill="none" stroke="#2c8a66" stroke-width="1.5" stroke-linecap="round"/>`;
+  }
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">`,
@@ -273,8 +322,11 @@ export function generateBlueprintThumbnail(design: HouseDesign): string {
     stairsSvg,
     balcSvg,
     upperSvg,
+    baysSvg,
+    asymRoofSvg,
     windowsSvg,
     doorSvg,
+    archedPorchSvg,
     `</svg>`,
   ].join('');
 
