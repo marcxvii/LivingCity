@@ -60,7 +60,7 @@ export default function App() {
           </div>
 
           <div className="pointer-events-auto flex flex-col items-center gap-3">
-            <div className="lc-panel grid grid-cols-3 gap-1 rounded-2xl p-1" role="group" aria-label="选择地貌">
+            <div className="lc-panel grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-2xl p-1" role="group" aria-label="选择地貌">
               {landscapes.map(([id, label]) => (
                 <button key={id} aria-pressed={id === landscape} onClick={() => {
                   chooseLandscape(id);

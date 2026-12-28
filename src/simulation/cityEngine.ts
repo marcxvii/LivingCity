@@ -324,7 +324,7 @@ export class CitySimulation {
   static fromState(raw: CitySimState): CitySimulation {
     const cloned = structuredClone(raw) as CitySimState;
     cloned.schemaVersion = 2;
-    if (!landscapes.some(([id]) => id === cloned.landscape)) cloned.landscape = 'valley';
+    if (cloned.landscape !== 'peaks' && !landscapes.some(([id]) => id === cloned.landscape)) cloned.landscape = 'valley';
     cloned.activePolicies = cloned.activePolicies ?? [];
     cloned.arrivalCooldownHours = cloned.arrivalCooldownHours ?? 0;
     cloned.nextFamilyId = cloned.nextFamilyId ?? (cloned.residents.length + 1);

@@ -22,11 +22,12 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await button('花湖草甸');
   await shot('lake');
-  await button('群峰山潭');
-  await shot('peaks');
+  const choices = page.getByRole('group', { name: '选择地貌' });
+  assert.equal(await choices.getByRole('button').count(), 8);
+  assert.equal(await choices.getByText('群峰山潭').count(), 0);
   await button('自由创造');
   await button('开始建城');
-  await page.waitForFunction(() => window.__livingCity.getGeometry().landscape === 'peaks');
+  await page.waitForFunction(() => window.__livingCity.getGeometry().landscape === 'lake');
   await page.keyboard.press('Escape');
   await page.evaluate(() => {
     const a = window.__livingCity;
@@ -81,7 +82,7 @@ try {
   await page.reload();
   await page.getByText('开始建城').waitFor();
   await page.evaluate(() => window.__livingCity.loadSlot('slot_1'));
-  await page.waitForFunction(() => window.__livingCity.getGeometry().landscape === 'peaks');
+  await page.waitForFunction(() => window.__livingCity.getGeometry().landscape === 'lake');
   assert.deepEqual(await page.evaluate(() => window.__livingCity.getGeometry().connectedRoads), roads);
   assert.deepEqual(errors, []);
   console.log('PASS: landscapes, weather, avenue, walk, jump, pointer lock, exit, reload',

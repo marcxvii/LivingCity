@@ -71,7 +71,7 @@ describe('avenue frontage', () => {
       }
 });
 
-for (const [id] of landscapes.slice(3)) {
+for (const [id] of landscapes.filter(([key]) => key !== 'valley' && key !== 'lake')) {
   it(`${id} reserves relief, preserves all starter roads and restores a playable copy`, () => {
     const sim = CitySimulation.createNew(id, 123, 'creative', id);
     for (const k of sim.getState().roads) expect(isTerrainBlocked(k % 64, k >> 6, id)).toBe(false);

@@ -5,7 +5,18 @@ import { cellKey } from '../world/roadNetwork';
 
 // Batch by primitive, but clear a whole tree or ruin together when its site is built on.
 export function landmarks(l: Landscape, rand: () => number) {
+  // Wedge edges meet on radial lines without overlapping coplanar faces.
+  const count = 13;
+  const halfAngle = Math.PI / (2 * count);
+  const wedge = new THREE.BoxGeometry();
+  const vertices = wedge.getAttribute('position');
+  for (let i = 0; i < vertices.count; i++) {
+    const radius = vertices.getX(i) > 0 ? 4 : 3;
+    vertices.setXY(i, radius * Math.cos(halfAngle), Math.sign(vertices.getY(i)) * radius * Math.sin(halfAngle));
+  }
+  wedge.computeVertexNormals();
   const shapes = {
+    wedge,
     rock: new THREE.DodecahedronGeometry(1),
     crown: new THREE.IcosahedronGeometry(1, 1),
     pillar: new THREE.CylinderGeometry(0.77, 1, 1, 8),
@@ -50,26 +61,15 @@ export function landmarks(l: Landscape, rand: () => number) {
     site(x + 4 * n, z, 4 * n + 2);
     for (let i = 0; i <= n; i++) {
       const u = x + i * 8;
-      add('block', stone, u, y + 3, z, 2, 6.4, 2);
+      add('block', stone, u, y + 2.5, z, 2, 5.8, 2);
       for (const v of [0.45, 5.8]) add('block', 0xcfc3a2, u, y + v, z, 2.6, 0.8, 2.6);
       if (i === n) break;
-      for (let j = 0; j < 13; j++) {
-        const a = ((j + 0.5) * Math.PI) / 13;
-        add(
-          'block',
-          j % 3 ? stone : 0xb8ac92,
-          u + 4 + 3.53 * Math.cos(a),
-          y + 6 + 3.53 * Math.sin(a),
-          z,
-          1.18,
-          1,
-          2,
-          0,
-          a,
-        );
+      for (let j = 0; j < count; j++) {
+        const angle = (2 * j + 1) * halfAngle;
+        add('wedge', j % 3 ? stone : 0xb8ac92, u + 4, y + 6.2, z, 1, 1, 2, 0, angle);
       }
       add('block', stone, u + 4, y + 10.3, z, 8, 0.78, 2.6);
-      add('block', 0x839843, u + 4, y + 10.84, z, 8, 0.35, 2.55);
+      add('block', 0x839843, u + 4, y + 10.865, z, 8, 0.35, 2.55);
     }
   }
   function palm(x: number, z: number) {
@@ -77,7 +77,6 @@ export function landmarks(l: Landscape, rand: () => number) {
       y = height(x, z);
     site(x, z, 3);
     add('pillar', 0x89532b, x, y + h / 2, z, 0.28, h, 0.28, 0, 0.12);
-    add('block', 0xb9783e, -113, 1, -160, 39, 9, 39);
     for (let k = 0; k < 14; k++) {
       const a = k * 2.4,
         r = 1.45 + rand();
@@ -136,7 +135,8 @@ export function landmarks(l: Landscape, rand: () => number) {
     }
   }
   if (l === 'desert') {
-    add('block', 0xb9783e, -113, 1, -160, 39, 9, 39);
+    // Meet the underside of the first step without overlapping its sides.
+    add('block', 0xb9783e, -113, 0.7, -160, 39, 8.4, 39);
     for (let k = 0; k < 14; k++) {
       const w = 39 - k * 2.6;
       add('block', k % 2 ? 0xd79a53 : 0xe0a356, -113, 6 + k * 2, -160, w, 2.2, w);

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { landmarks } from '../src/renderer/Landmarks';
 import * as THREE from 'three/webgpu';
 import { BRIDGE_Z, riverbankScenery, valleyGeometry } from '../src/renderer/Riverbank';
 import { getRiverCenterX, getTerrainHeight, isWaterCell, MAP_CONFIG, worldToGrid } from '../src/world/mapConfig';
@@ -37,5 +38,30 @@ it('keeps all riverbank instances clear of the bridge and buildable land', () =>
         }
       }
     }
+  }
+});
+
+it.each(['coast', 'desert'] as const)('keeps the pyramid base independent of palms in %s', (id) => {
+  let seed = 24937;
+  const sites = landmarks(id, () => (seed = (seed * 16807) % 2147483647) / 2147483647);
+  sites.update(new Set());
+  expect(sites.meshes.some(m => m.geometry.type === 'OctahedronGeometry' && m.count > 0)).toBe(true);
+  const matrix = new THREE.Matrix4();
+  const layers: THREE.Box3[] = [];
+  for (const mesh of sites.meshes) {
+    const bounds = new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      if (matrix.elements[12] === -113 && matrix.elements[14] === -160) {
+        layers.push(bounds.clone().applyMatrix4(matrix));
+      }
+    }
+  }
+  if (id === 'coast') expect(layers).toHaveLength(0);
+  else {
+    const bases = layers.filter(b => b.min.y < 0);
+    expect(bases).toHaveLength(1);
+    const firstStep = Math.min(...layers.filter(b => b.min.y >= 0).map(b => b.min.y));
+    expect(bases[0]!.max.y).toBeCloseTo(firstStep, 5);
   }
 });

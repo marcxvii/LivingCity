@@ -3329,11 +3329,10 @@ export class CityRenderer {
         if (this.titleOrbit) {
           this.camYawDesired = -0.52 + Math.sin(this.elapsedSec * 0.14) * 0.14;
           const lake = this.landscape === 'lake';
-          const peaks = this.landscape === 'peaks';
-          this.camTargetDesired.set(lake ? -55 : peaks ? -123 : -72, 0, lake ? -52 : peaks ? 51 : -4);
-          this.camDistanceDesired = peaks ? 156 : 122;
-          this.camPitchDesired = peaks ? 0.36 : 0.50;
-          if (!lake && !peaks && this.landscape !== 'valley') {
+          this.camTargetDesired.set(lake ? -55 : -72, 0, lake ? -52 : -4);
+          this.camDistanceDesired = 122;
+          this.camPitchDesired = 0.50;
+          if (!lake && this.landscape !== 'valley') {
             this.camTargetDesired.set(-81, 0, -65);
             this.camDistanceDesired = this.landscape === 'forest' ? 96 : 136;
             this.camPitchDesired = this.landscape === 'coast' ? 0.57 : 0.42;

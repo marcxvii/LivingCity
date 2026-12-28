@@ -3,11 +3,12 @@
  * Pure TypeScript — imported by both simulation worker and Three.js renderer for exact alignment!
  */
 export const landscapes = [
-  ['valley', '晴岚河谷'], ['lake', '花湖草甸'], ['peaks', '群峰山潭'],
+  ['valley', '晴岚河谷'], ['lake', '花湖草甸'],
   ['forest', '远古秘林'], ['desert', '黄金沙漠与遗迹'], ['glacier', '极地冰川雪峰'],
   ['volcano', '熔岩火山荒'], ['sky', '云海浮空岛屿'], ['coast', '黄金海岸'],
 ] as const;
-export type Landscape = typeof landscapes[number][0];
+// Retain the original shoreline and slopes for saved mountain towns.
+export type Landscape = typeof landscapes[number][0] | 'peaks';
 
 export function barren(l: Landscape) {
   return l === 'desert' || l === 'volcano' || l === 'glacier';
