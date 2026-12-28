@@ -12,6 +12,7 @@ import {
 } from '../../house/houseLevels';
 import { HOUSE_LIMITS } from '../../house/houseTypes';
 import type { WorldGeometrySnapshot } from '../../workers/protocol';
+import { getLandscapeWalkSurface } from '../../renderer/waterfrontEnhancements';
 import { getFootprintSize, gridToWorldCenter, MAP_CONFIG } from '../../world/mapConfig';
 import {
   buildBalconyRailingSegments,
@@ -156,14 +157,23 @@ export class CityWalkPhysics {
 
     for (const b of geo.buildings) {
       const def = BUILDING_DEFS[b.defId];
+      // Enhanced landscape tiles: walkable deck/paver top surface + solid obstacle boxes (SSOT with renderer!)
+      const walkSurface = getLandscapeWalkSurface(b.defId, b.gx * 73 + b.gz * 31);
+      if (walkSurface) {
+        const { cx, cz, yawRad } = getBuildingCenterAndYaw(b);
+        const surfaceY = walkSurface.surfaceY;
+        this.createRotatedBox(cx, surfaceY * 0.5, cz, 4.0, surfaceY * 0.5, 4.0, yawRad);
+        for (const ob of walkSurface.obstacles) {
+          const pos = houseLocalToWorld(ob.cx, ob.cz, cx, cz, yawRad);
+          const h = Math.max(0.12, ob.height);
+          this.createRotatedBox(pos.x, surfaceY + h * 0.5, pos.z, ob.hx, h * 0.5, ob.hz, yawRad);
+        }
+        continue;
+      }
       if (
         def.id === 'park_small' ||
         def.id === 'plaza_fountain' ||
         def.id === 'decor_tree' ||
-        def.id === 'plaza_paver' ||
-        def.id === 'garden_bed' ||
-        def.id === 'waterfront_deck' ||
-        def.id === 'courtyard_hedge' ||
         def.id === 'civic_sports' ||
         def.id === 'transit_stop'
       ) {

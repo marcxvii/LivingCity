@@ -211,6 +211,7 @@ function buildOrthogonalFrontages(
 }
 
 const BRIDGEABLE_STYLES = new Set<RoadStyleId>(['modern', 'avenue', 'cobble', 'pedestrian', 'park_path']);
+const PEDESTRIAN_FAMILY = new Set<RoadStyleId>(['pedestrian', 'cobble', 'boardwalk', 'park_path']);
 
 /**
  * Resolve surface styles for the entire road network in one coherent pass:
@@ -380,6 +381,7 @@ export function resolveAllRoadStyles(
     const queue: Array<{ k: number; dist: number }> = [{ k: startKey, dist: 0 }];
     const visited = new Set<number>([startKey]);
     const foundCounts = new Map<RoadStyleId, number>();
+    const pedFamilyAnchors: RoadStyleId[] = [];
     let nearestUrban: RoadStyleId | null = null;
     let nearestAnyDist = Infinity;
     let head = 0;
@@ -398,8 +400,9 @@ export function resolveAllRoadStyles(
         const nd = cur.dist + 1;
         const st = intrinsic.get(nk);
         if (st) {
-          if (nd <= 5 && BRIDGEABLE_STYLES.has(st)) {
-            foundCounts.set(st, (foundCounts.get(st) ?? 0) + 1);
+          if (nd <= 5) {
+            if (BRIDGEABLE_STYLES.has(st)) foundCounts.set(st, (foundCounts.get(st) ?? 0) + 1);
+            if (PEDESTRIAN_FAMILY.has(st)) pedFamilyAnchors.push(st);
           }
           if (BRIDGEABLE_STYLES.has(st) && nd < nearestAnyDist) {
             nearestAnyDist = nd;
@@ -413,10 +416,34 @@ export function resolveAllRoadStyles(
     }
 
     let bridged: RoadStyleId | null = null;
-    for (const [st, count] of foundCounts) {
-      if (st !== 'modern' && count >= 2) {
-        bridged = st;
-        break;
+    // Seamlessly continue pedestrian/waterfront family strips (even across different styles,
+    // e.g. commercial pedestrian promenade meeting riverside boardwalk) instead of inserting asphalt!
+    if (pedFamilyAnchors.length >= 2) {
+      const { x: gx, z: gz } = keyToCell(startKey);
+      const [wx, wz] = gridToWorldCenter(gx, gz);
+      const distToShore = Math.abs(wx - getRiverCenterX(wz)) - getRiverHalfWidth(wz);
+      const hasBoardwalk = pedFamilyAnchors.includes('boardwalk');
+      if (distToShore <= 24 && hasBoardwalk) {
+        bridged = 'boardwalk';
+      } else {
+        let best: RoadStyleId | null = null;
+        let bestCount = 0;
+        for (const st of ['pedestrian', 'cobble', 'park_path'] as const) {
+          const count = pedFamilyAnchors.filter((a) => a === st).length;
+          if (count > bestCount) {
+            best = st;
+            bestCount = count;
+          }
+        }
+        bridged = best ?? (hasBoardwalk ? 'boardwalk' : null);
+      }
+    }
+    if (!bridged) {
+      for (const [st, count] of foundCounts) {
+        if (st !== 'modern' && count >= 2) {
+          bridged = st;
+          break;
+        }
       }
     }
 

@@ -2,6 +2,26 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-28　第二阶段 02-17　一段能认出家的滨水街
+
+**可见变化与修复**
+- 新增 `src/renderer/houseFacadeEnhancements.ts`（Kimi K3.2 Flash Max 直出 + 精修）：提供带模块级缓存的程序化 `CanvasTexture`（5 款外墙：暖白/鼠尾草灰泥、错缝赤陶红砖、砂岩条石、横向护墙板；4 款屋顶：柔和陶土筒瓦、青灰石板瓦、雪松木瓦、立边彩钢），以及 4 套前门门廊（`awning` 法式条纹雨棚 / `gabled` 双坡山花木廊 / `pergola` 花藤木廊架 / `stoop` 古典双级石阶与铸铁扶手）和 4 套庭院主题（`meadow` 花境草坪 / `courtyard_stone` 石砖前庭 / `hedge_garden` 黄杨花篱 / `timber_terrace` 防腐木露台）；同步在 `src/content/furniture.ts`、`src/house/houseTypes.ts`（可选字段零迁移兼容旧档）、`src/house/houseValidation.ts`（轻度可解释成本差额）和 `src/ui/HouseEditorModal.tsx` 接入编辑器选择。
+- 新增 `src/renderer/waterfrontEnhancements.ts` 并在 `src/renderer/LandscapeMeshBuilder.ts`、`src/renderer/CityRenderer.ts`、`src/features/firstPerson/CityWalkPhysics.ts` 统一消费：升级暖米工字石砖 `plaza_paver`（去除重复刺眼大红菱形，按确定性种子稀疏点缀遮阳伞双人茶桌与双层陶土花钵）、带深扎河岸防腐木支撑桩与铜帽柱灯的 `waterfront_deck`、层次化多色花坛与铸铁长椅 `garden_bed`、保持 `2.16m` 净宽 `2.55m` 净高的可穿行拱门 `courtyard_hedge`；新增无 DOM 副作用的 `getLandscapeWalkSurface(defId, seed?)` 使 Rapier 物理精确贴合 `0.14m` 广场与 `0.22m` 木栈道顶面及障碍盒。
+- 修复基线原图抓到的 `src/world/roadStyles.ts` 硬伤：跨类型步行/滨水家族（如 `pedestrian` ↔ 2 格空白 ↔ `boardwalk`）不再退化为双黄线 `modern` 黑柏油夹心斑块，并优化 `CityRenderer.ts` 商业街花箱靠铺面侧克制摆放。
+- 高清原图终审精修：`HouseMeshBuilder.ts` 为 `mansard` 法式折坡顶增加匹配瓦色立体顶盖并压实门窗楣消除顶部微缝；柔和化 `drawTerracottaRoof` 瓦槽对比度使其更贴近参考图 1/2 的温润色调。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm test` 通过（20 文件 / **110 项**，新增 `tests/houseFacade.test.ts` 4 项覆盖旧档兼容、4×4 外观校验估值、物理走面单源与步行街↔栈道桥接）。`npm run build`（`tsc --noEmit && vite build`）通过（1.20s，保留 Vite 大分块提示）。
+- 后台外部 Chrome（NVIDIA WebGPU）三套实机回归全通过，零控制台/页面/请求错误：
+  - `node tests/e2e_waterfront_street.mjs`：同蓝图建三栋不同屋顶/门廊/材质/庭院住宅 + 三家商铺 + 滨水栈道 + 锁路；桥接 `c42/c43 = 'pedestrian'` 无柏油斑块；第一人称步行踏上 `plaza_paver`（`1.636 → 1.79m`）和 `waterfront_deck`（`1.65 → 1.87m`）；移动中间一栋免费自动接路 `3` 段，锁路/共用段/手工花坛绿篱/邻居连通全部保留，`conservationDiff = 0`；40 帧真实 RAF 采样 **`median 16.7 ms / P99 16.8 ms / max 16.8 ms`**（`WebGPU · nvidia`）；存读档完整保留全部外观字段。
+  - `node tests/e2e_street_landscape.mjs`：24 栋 / 16 人 / 33 段材质 / `conservationDiff = 0`；实机帧率与改动前基线持平（`sl_02/03/04` 画面 `42/45/48 FPS` vs 基线 `44/46/48 FPS`；脚本重载瞬间读数 `7 FPS`，基线为 `9 FPS`）。
+  - `node tests/e2e_house_editor.mjs`：编辑器门廊/庭院按钮选中、保存、重载完整保留（`56 FPS / median 16.7 ms / JS heap 84.5 MB`）。
+- 逐张复核 5 张精修高清原图：`wf_01_aerial.png`（俯视无网格）、`wf_02_street.png`（三栋可辨认住宅与法式折坡顶盖）、`wf_03_waterfront.png`（木栈道/灯柱/花箱/石拱桥）、`wf_04_window_view.png`（室内客厅南窗望见庭院橄榄树/茶桌/街道/远山阳光）、`wf_05_moved_middle.png`（移房自动改路保留锁路，52 FPS / 19.1 ms）。
+
+**剩余限制与待办**
+- 岸线木栈道的 8 根支撑桩基扎根在陆地边缘下，当前 `wf_03_waterfront.png` 从岸上角度拍摄仅见栈板与护栏，后续若允许木栈道进一步探入水线以上可从低角度水景展示完整桩基倒影。
+- `02-11` 仍待连续 20～30 分钟真人手玩记录。下一项推进 `02-18`（不再扩城，也有下一次回来的理由）。
+
 ## 2026-12-27　第二阶段 02-16　从家门走到咖啡馆
 
 - 点住宅从街边出发，或点咖啡馆去店门口。玩家在柜台按 E 点单，X 取消，Enter 支付，按 E 起身。居民到店走到柜台再结算，按实际目的地分座，坐满可在柜台消费。店铺可查最近 100 笔收据、最近投资人、资金和附近可达且有消费能力的人数。取消停业六天后自动注入加盟资金的规则。

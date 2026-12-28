@@ -1731,10 +1731,10 @@ export class CityRenderer {
     const disconnected: Array<{ wx: number; wz: number }> = [];
     const locked: Array<{ wx: number; wz: number }> = [];
     const boardwalkEdges: Array<{ wx: number; wz: number; side: 'e' | 'w' | 'n' | 's' }> = [];
-    const commercialProps: Array<{ wx: number; wz: number; gx: number; gz: number; mask: number }> = [];
+    const commercialProps: Array<{ wx: number; wz: number; gx: number; gz: number; sideDx: number; sideDz: number }> = [];
 
     const deckOrPlazaCells = new Set<number>();
-    const commercialAdj = new Set<number>();
+    const commercialSide = new Map<number, { dx: number; dz: number }>();
     for (const b of this.geometry.buildings) {
       if (b.defId === 'waterfront_deck' || b.defId === 'plaza_paver') {
         deckOrPlazaCells.add(cellKey(b.gx, b.gz));
@@ -1742,13 +1742,18 @@ export class CityRenderer {
       if (!isCommercialDef(b.defId)) continue;
       const def = BUILDING_DEFS[b.defId];
       const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
+      const registerSide = (gx: number, gz: number, dx: number, dz: number) => {
+        const k = cellKey(gx, gz);
+        if (!commercialSide.has(k)) commercialSide.set(k, { dx, dz });
+      };
+      // Direction from the road cell toward the shopfront it serves.
       for (let dx = 0; dx < w; dx++) {
-        commercialAdj.add(cellKey(b.gx + dx, b.gz - 1));
-        commercialAdj.add(cellKey(b.gx + dx, b.gz + d));
+        registerSide(b.gx + dx, b.gz - 1, 0, 1);
+        registerSide(b.gx + dx, b.gz + d, 0, -1);
       }
       for (let dz = 0; dz < d; dz++) {
-        commercialAdj.add(cellKey(b.gx - 1, b.gz + dz));
-        commercialAdj.add(cellKey(b.gx + w, b.gz + dz));
+        registerSide(b.gx - 1, b.gz + dz, 1, 0);
+        registerSide(b.gx + w, b.gz + dz, -1, 0);
       }
     }
 
@@ -1802,8 +1807,9 @@ export class CityRenderer {
           boardwalkEdges.push({ wx, wz, side: 'w' });
         }
       }
-      if ((style === 'pedestrian' || style === 'cobble' || style === 'boardwalk') && commercialAdj.has(rk)) {
-        commercialProps.push({ wx, wz, gx, gz, mask });
+      const side = commercialSide.get(rk);
+      if (side && (style === 'pedestrian' || style === 'cobble' || style === 'boardwalk')) {
+        commercialProps.push({ wx, wz, gx, gz, sideDx: side.dx, sideDz: side.dz });
       }
     }
 
@@ -1899,10 +1905,11 @@ export class CityRenderer {
       const placements: Array<{ px: number; pz: number; rotY: number }> = [];
       for (const cp of commercialProps) {
         if ((cp.gx + cp.gz) % 2 !== 0) continue;
-        // Put planters tucked onto corner sidewalks away from traffic lanes
-        const offX = (cp.mask & 2) ? -3.15 : 3.15;
-        const offZ = (cp.mask & 4) ? -3.15 : 3.15;
-        placements.push({ px: cp.wx + offX, pz: cp.wz + offZ, rotY: ((cp.gx * 13 + cp.gz * 7) % 4) * Math.PI * 0.5 });
+        // Tuck restrained planters onto the shopfront-side edge, away from the street centerline.
+        const corner = ((cp.gx * 13 + cp.gz * 7) % 4) < 2 ? -3.15 : 3.15;
+        const px = cp.wx + cp.sideDx * 3.35 + (cp.sideDx === 0 ? corner : 0);
+        const pz = cp.wz + cp.sideDz * 3.35 + (cp.sideDz === 0 ? corner : 0);
+        placements.push({ px, pz, rotY: ((cp.gx * 13 + cp.gz * 7) % 4) * Math.PI * 0.5 });
       }
       if (placements.length > 0) {
         const boxInst = new THREE.InstancedMesh(boxGeo, boxMat, placements.length);
@@ -2037,7 +2044,7 @@ export class CityRenderer {
         } else if (b.defId === 'mixed_shophouse') {
           root.add(buildMixedShophouseMesh(b, isNightNow));
         } else if (isProceduralLandscapeDef(b.defId)) {
-          root.add(buildLandscapeMesh(b.defId));
+          root.add(buildLandscapeMesh(b.defId, b.gx * 73 + b.gz * 31));
         } else if (isMajorProjectDef(b.defId)) {
           root.add(buildMajorProjectMesh(b.defId, isNightNow));
         } else {
@@ -2443,7 +2450,7 @@ export class CityRenderer {
           false,
         );
       } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
-        tmpl = buildLandscapeMesh(def.id);
+        tmpl = buildLandscapeMesh(def.id, 0);
       }
       if (tmpl) {
         const ghost = tmpl.clone(true);
@@ -2675,7 +2682,7 @@ export class CityRenderer {
           false,
         );
       } else if (!tmpl && isProceduralLandscapeDef(def.id)) {
-        tmpl = buildLandscapeMesh(def.id);
+        tmpl = buildLandscapeMesh(def.id, 0);
       }
     }
     if (tmpl) {

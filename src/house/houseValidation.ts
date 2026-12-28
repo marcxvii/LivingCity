@@ -867,13 +867,20 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
 
   const stairCost = stairCount * 180;
   const balconyCost = Math.round(balconyCount * 140 + balconyAreaM2 * 18);
+  const porchStyle = design.porchStyle ?? 'awning';
+  const yardStyle = design.yardStyle ?? 'meadow';
+  const porchCost = porchStyle === 'stoop' ? 85 : porchStyle === 'gabled' ? 65 : porchStyle === 'pergola' ? 45 : 0;
+  const yardCost =
+    yardStyle === 'courtyard_stone' ? 70 : yardStyle === 'timber_terrace' ? 55 : yardStyle === 'hedge_garden' ? 35 : 0;
+  const porchYardCost = porchCost + yardCost;
   const shellCost = Math.round(
     groundAreaM2 * 4.2 +
       upperAreaM2 * 5.0 +
       (design.interiorWalls.length + upperWallCount) * 35 +
       (design.windows.length + upperWindowCount) * 25 +
       stairCost +
-      balconyCost,
+      balconyCost +
+      porchYardCost,
   );
   const totalDesignCost = shellCost + furnitureCost;
   const areaValue = Math.round(groundAreaM2 * 11);
@@ -882,7 +889,8 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
   const bedValue = bedroomCount * 140 + effectiveBeds * 65;
   const decorValue = Math.round(furnitureCost * 0.85 + windowBonus * 12);
   const roofValue = design.roofStyle === 'mansard' ? 120 : design.roofStyle === 'hip' ? 85 : design.roofStyle === 'gable' ? 60 : 40;
-  const estimatedValue = areaValue + upperValue + stairBalcValue + bedValue + decorValue + roofValue;
+  const porchYardValue = Math.round(porchYardCost * 1.2);
+  const estimatedValue = areaValue + upperValue + stairBalcValue + bedValue + decorValue + roofValue + porchYardValue;
 
   const valueBreakdown: Array<{ label: string; value: number }> = [
     { label: `一层面积 (${groundAreaM2}㎡)`, value: areaValue },
@@ -893,6 +901,7 @@ export function validateHouseDesign(design: HouseDesign): HouseEvaluation {
     { label: `卧室与床位 (${bedroomCount}室 / ${effectiveBeds}床)`, value: bedValue },
     { label: `软装与采光 (${design.furniture.length + upperFurnitureCount}件 / ${design.windows.length + upperWindowCount}窗)`, value: decorValue },
     { label: '屋顶与立面造型', value: roofValue },
+    ...(porchYardCost > 0 ? [{ label: '门廊与前庭定制', value: porchYardValue }] : []),
   ];
   void upperFurnitureCost;
   void upperFurnitureComfort;

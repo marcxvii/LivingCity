@@ -9,9 +9,11 @@ import type {
   FloorMaterialId,
   FurnitureDefId,
   InteriorWallMaterialId,
+  PorchStyle,
   RoofMaterialId,
   RoofStyle,
   WallMaterialId,
+  YardStyle,
 } from '../content/furniture';
 
 export type WallSide = 'north' | 'south' | 'east' | 'west';
@@ -141,6 +143,10 @@ export interface HouseDesign {
   stairs?: HouseStaircase[];
   /** Optional upper-floor balconies with doors, continuous railings, and supports (`02-13`). */
   balconies?: HouseBalcony[];
+  /** Optional front porch style (`02-17`); undefined on legacy saves falls back to 'awning'. */
+  porchStyle?: PorchStyle;
+  /** Optional front yard style (`02-17`); undefined on legacy saves falls back to 'meadow'. */
+  yardStyle?: YardStyle;
   /** Style label when preset-decorated (pure metadata). */
   stylePreset?: string;
 }

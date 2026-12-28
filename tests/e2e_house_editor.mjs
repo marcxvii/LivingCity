@@ -97,6 +97,15 @@ try {
 
   // 3. Edit roof -> 法式折坡, pull width wider, switch style -> 法式乡村, switch tab -> 房间门窗 & partition extra bedroom!
   await page.click('button:has-text("法式折坡")');
+  await page.click('[data-testid="porch-style-gabled"]');
+  await page.click('[data-testid="yard-style-hedge_garden"]');
+  const styleButtons = await page.evaluate(() => ({
+    porchSelected: (document.querySelector('[data-testid="porch-style-gabled"]')?.className || '').includes('lc-accent'),
+    yardSelected: (document.querySelector('[data-testid="yard-style-hedge_garden"]')?.className || '').includes('lc-accent'),
+  }));
+  if (!styleButtons.porchSelected || !styleButtons.yardSelected) {
+    throw new Error(`New porch/yard style buttons did not select: ${JSON.stringify(styleButtons)}`);
+  }
   await page.click('button:has-text("法式乡村")');
   await page.click('button:has-text("房间门窗")');
   await page.click('button:has-text("快速隔出卧室")');
@@ -138,6 +147,8 @@ try {
     next.widthM = 10.5;
     next.exteriorWallMat = 'stucco_sage';
     next.roofMat = 'slate_blue';
+    next.porchStyle = 'stoop';
+    next.yardStyle = 'courtyard_stone';
     next.furniture.push({ id: 'e2e_extra_bed', defId: 'bed_single', x: 4.4, z: -1.5, rotDeg: 0 });
     window.__livingCity.saveHouseDesign(b.id, next, 48);
   });
@@ -160,6 +171,8 @@ try {
     return {
       yawDeg: b.yawDeg,
       roofStyle: b.customDesign.roofStyle,
+      porchStyle: b.customDesign.porchStyle,
+      yardStyle: b.customDesign.yardStyle,
       widthM: b.customDesign.widthM,
       furnCount: b.customDesign.furniture.length,
       housingCap: window.__livingCity.getHud().housingCapacity,
@@ -171,7 +184,13 @@ try {
   await wait(900);
   await page.screenshot({ path: path.join(SHOT_DIR, 'house_05_reloaded_mansard.png'), timeout: 15000 });
 
-  if (persisted.yawDeg !== 48 || persisted.widthM !== 10.5 || persisted.housingCap !== 3) {
+  if (
+    persisted.yawDeg !== 48 ||
+    persisted.widthM !== 10.5 ||
+    persisted.housingCap !== 3 ||
+    persisted.porchStyle !== 'stoop' ||
+    persisted.yardStyle !== 'courtyard_stone'
+  ) {
     throw new Error(`Persistence mismatch: ${JSON.stringify(persisted)}`);
   }
 

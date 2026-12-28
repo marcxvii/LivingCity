@@ -6,6 +6,9 @@
 
 export type RoofStyle = 'gable' | 'hip' | 'flat' | 'mansard';
 
+export type PorchStyle = 'awning' | 'gabled' | 'pergola' | 'stoop';
+export type YardStyle = 'meadow' | 'courtyard_stone' | 'hedge_garden' | 'timber_terrace';
+
 export type WallMaterialId = 'stucco_cream' | 'stucco_sage' | 'brick_warm' | 'stone_sand' | 'timber_white';
 export type RoofMaterialId = 'terracotta' | 'slate_blue' | 'cedar_brown' | 'sage_metal';
 export type FloorMaterialId = 'oak_wood' | 'warm_tile' | 'terracotta_tile' | 'marble_light' | 'soft_carpet';
@@ -24,6 +27,20 @@ export const ROOF_STYLES: ReadonlyArray<{ id: RoofStyle; name: string; desc: str
   { id: 'hip', name: '四坡屋顶', desc: '稳重四面坡顶' },
   { id: 'flat', name: '现代平顶', desc: '现代简洁平顶' },
   { id: 'mansard', name: '法式折坡', desc: '法式双折坡顶' },
+];
+
+export const PORCH_STYLES: ReadonlyArray<{ id: PorchStyle; name: string; desc: string }> = [
+  { id: 'awning', name: '法式遮阳雨棚', desc: '条纹雨棚与暖光壁灯' },
+  { id: 'gabled', name: '双坡山花门廊', desc: '陶瓦山花门廊与石柱' },
+  { id: 'pergola', name: '花藤木廊架', desc: '花藤木梁与陶盆绿植' },
+  { id: 'stoop', name: '古典石阶门廊', desc: '石阶平台与铁艺扶手' },
+];
+
+export const YARD_STYLES: ReadonlyArray<{ id: YardStyle; name: string; desc: string }> = [
+  { id: 'meadow', name: '花境草坪', desc: '花径、木栅栏与邮筒' },
+  { id: 'courtyard_stone', name: '石砖前庭', desc: '石砖铺地与橄榄盆栽' },
+  { id: 'hedge_garden', name: '黄杨花篱', desc: '花篱拱门与绣球长椅' },
+  { id: 'timber_terrace', name: '防腐木露台', desc: '木平台、花箱与户外椅' },
 ];
 
 export const EXTERIOR_WALL_MATERIALS: ReadonlyArray<MaterialSwatch<WallMaterialId>> = [

@@ -27,8 +27,10 @@ import {
   FURNITURE_DEFS,
   FURNITURE_LIST,
   INTERIOR_WALL_MATERIALS,
+  PORCH_STYLES,
   ROOF_MATERIALS,
   ROOF_STYLES,
+  YARD_STYLES,
   type FurnitureCategory,
   type FurnitureDefId,
 } from '../content/furniture';
@@ -1051,6 +1053,50 @@ export function HouseEditorModal() {
                       >
                         <div className="font-bold">{rs.name}</div>
                         <div className="text-[11px] opacity-80">{rs.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 font-bold">门廊造型</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PORCH_STYLES.map((ps) => (
+                      <button
+                        key={ps.id}
+                        type="button"
+                        data-testid={`porch-style-${ps.id}`}
+                        onClick={() => applyChange({ ...design, porchStyle: ps.id })}
+                        className={`lc-btn rounded-xl border px-2.5 py-2 text-left ${
+                          (design.porchStyle ?? 'awning') === ps.id
+                            ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                            : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)]'
+                        }`}
+                      >
+                        <div className="font-bold">{ps.name}</div>
+                        <div className="text-[11px] opacity-80">{ps.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 font-bold">前庭风格</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {YARD_STYLES.map((ys) => (
+                      <button
+                        key={ys.id}
+                        type="button"
+                        data-testid={`yard-style-${ys.id}`}
+                        onClick={() => applyChange({ ...design, yardStyle: ys.id })}
+                        className={`lc-btn rounded-xl border px-2.5 py-2 text-left ${
+                          (design.yardStyle ?? 'meadow') === ys.id
+                            ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                            : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)]'
+                        }`}
+                      >
+                        <div className="font-bold">{ys.name}</div>
+                        <div className="text-[11px] opacity-80">{ys.desc}</div>
                       </button>
                     ))}
                   </div>

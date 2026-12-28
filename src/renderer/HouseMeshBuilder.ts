@@ -46,6 +46,12 @@ import {
   type WallOpening,
 } from '../house/houseTypes';
 import { getFurnitureOrientedRect, getInteriorWallSolidSegments, getOpeningWorldPos } from '../house/houseValidation';
+import {
+  buildFrontPorch,
+  buildHouseYard,
+  getExteriorWallTexture,
+  getRoofTexture,
+} from './houseFacadeEnhancements';
 
 export type RoofDisplayMode = 'show' | 'cutaway' | 'hide';
 
@@ -199,6 +205,7 @@ function buildExteriorEdgeWithOpenings(
   trimMat: THREE.Material,
   glassMat: THREE.Material,
   doorWoodMat: THREE.Material,
+  stoneMat: THREE.Material,
   brassMat: THREE.Material,
   shutterMat: THREE.Material,
   trackGeo: THREE.BufferGeometry[],
@@ -266,9 +273,9 @@ function buildExteriorEdgeWithOpenings(
     const ox = (s.minX + s.maxX) * 0.5;
     const oy = (sill + top) * 0.5;
 
-    // Frame trim
-    const ft = 0.07;
-    addBox(wg, ow + 0.08, ft, t + 0.04, ox, top - ft * 0.35, 0, trimMat, trackGeo);
+    // Frame trim (tucked slightly down to seal top jamb tightly against door/window head)
+    const ft = 0.085;
+    addBox(wg, ow + 0.1, ft, t + 0.05, ox, top - ft * 0.45, 0, trimMat, trackGeo);
     addBox(wg, ft, oh, t + 0.04, s.minX + ft * 0.35, oy, 0, trimMat, trackGeo);
     addBox(wg, ft, oh, t + 0.04, s.maxX - ft * 0.35, oy, 0, trimMat, trackGeo);
 
@@ -344,18 +351,24 @@ function buildExteriorEdgeWithOpenings(
         doorLeaf.add(winMesh);
         wg.add(doorLeaf);
 
-        // Grounded stone stoop resting flush from y = 0.00m ground up to y = slabH finished floor!
-        const slabH = HOUSE_LIMITS.floorSlabHeightM;
-        addBox(wg, ow + 0.65, slabH, 0.95, ox, -slabH * 0.5, halfT + 0.46, trimMat, trackGeo, false, true);
-        // Porch canopy outside front door
-        addBox(wg, ow + 0.85, 0.12, 0.82, ox, top + 0.16, halfT + 0.36, shutterMat, trackGeo, true, false);
-        const lampMat = makeStd('#fff2cc', 0.3, 0, { emissive: '#ffcf78', emissiveIntensity: 1.1 });
-        trackMat.push(lampMat);
-        const globeGeo = new THREE.SphereGeometry(0.09, 10, 10);
-        trackGeo.push(globeGeo);
-        const globe = new THREE.Mesh(globeGeo, lampMat);
-        globe.position.set(s.maxX + 0.22, top - 0.3, halfT + 0.14);
-        wg.add(globe);
+        // Styled front porch (awning / gabled / pergola / stoop) replacing the plain slab canopy
+        buildFrontPorch({
+          parent: wg,
+          porchStyle: design.porchStyle ?? 'awning',
+          ox,
+          sMinX: s.minX,
+          sMaxX: s.maxX,
+          ow,
+          top,
+          halfT,
+          trimMat,
+          stoneMat,
+          doorWoodMat,
+          shutterMat,
+          brassMat,
+          trackGeo,
+          trackMat,
+        });
       }
     }
 
@@ -492,7 +505,11 @@ function buildRoofVolumeForRect(
     const mMesh = new THREE.Mesh(mGeo, mat);
     mMesh.castShadow = !isCutaway;
     wingGroup.add(mMesh);
-    addBox(wingGroup, w * 0.78 + 0.25, 0.16, d * 0.78 + 0.25, 0, h + skirtH + 0.08, 0, trimMat, trackGeo, !isCutaway);
+    const capW = w * 0.78 + 0.22;
+    const capD = d * 0.78 + 0.22;
+    // Slight crown rim + recessed dark-slate / matching roof cap so mansard tops look sculpted, not flat white
+    addBox(wingGroup, capW + 0.12, 0.1, capD + 0.12, 0, h + skirtH + 0.05, 0, trimMat, trackGeo, !isCutaway);
+    addBox(wingGroup, capW - 0.16, 0.08, capD - 0.16, 0, h + skirtH + 0.12, 0, mat, trackGeo, !isCutaway);
   }
 }
 
@@ -509,7 +526,7 @@ function buildRoof(
   const group = new THREE.Group();
   const isCutaway = roofMode === 'cutaway';
   const mat = isCutaway
-    ? makeStd((roofMat as THREE.MeshStandardNodeMaterial).color.getHex(), 0.7, 0, { transparent: true, opacity: 0.24 })
+    ? makeStd(getSwatchById(ROOF_MATERIALS, design.roofMat).color, 0.7, 0, { transparent: true, opacity: 0.24 })
     : roofMat;
   if (isCutaway) trackMat.push(mat);
 
@@ -811,9 +828,20 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   const roofSwatch = getSwatchById(ROOF_MATERIALS, design.roofMat);
   const floorSwatch = getSwatchById(FLOOR_MATERIALS, design.floorMat);
 
-  const extMat = makeStd(extSwatch.color, extSwatch.roughness, 0.02);
+  // Procedural facade & roof color textures: white base color so the swatch color inside the texture is not squared/darkened.
+  const extMat = new THREE.MeshStandardNodeMaterial({
+    color: 0xffffff,
+    map: getExteriorWallTexture(design.exteriorWallMat),
+    roughness: extSwatch.roughness,
+    metalness: 0.02,
+  });
   const intMat = makeStd(intSwatch.color, intSwatch.roughness, 0.02);
-  const roofMat = makeStd(roofSwatch.color, roofSwatch.roughness, 0.05);
+  const roofMat = new THREE.MeshStandardNodeMaterial({
+    color: 0xffffff,
+    map: getRoofTexture(design.roofMat),
+    roughness: roofSwatch.roughness,
+    metalness: 0.05,
+  });
   const trimMat = makeStd('#ece4d4', 0.65, 0.02);
   const stoneMat = makeStd('#c7bfb0', 0.88, 0.02);
   const doorWoodMat = makeStd('#7d5538', 0.58, 0.04);
@@ -840,41 +868,17 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
   const centerZ = (bounds.minZ + bounds.maxZ) * 0.5;
 
   if (showYardBase) {
-    const yardW = Math.max(bounds.widthM + 3.2, 13.6);
-    const yardD = Math.max(bounds.depthM + 3.2, 13.6);
-    const lawnMat = makeStd('#8bb46f', 0.94, 0);
-    trackMat.push(lawnMat);
-    addBox(root, Math.min(15.2, yardW), 0.05, Math.min(15.2, yardD), centerX * 0.5, 0.025, centerZ * 0.5, lawnMat, trackGeo, false, true);
-
-    // Stepping stone path leading from front door straight outward
-    const fp = getOpeningWorldPos(design, design.frontDoor);
-    for (let i = 1; i <= 2; i++) {
-      const sx = fp.x - fp.nx * (0.95 + i * 1.15);
-      const sz = fp.z - fp.nz * (0.95 + i * 1.15);
-      if (Math.abs(sx) < 7.2 && Math.abs(sz) < 7.2) {
-        addBox(root, 0.9, 0.07, 0.62, sx, 0.035, sz, stoneMat, trackGeo, false, true);
-      }
-    }
-
-    // Subtle sunlit garden shrubs around bounding box outside the footprint
-    const bushMat = makeStd('#669454', 0.88, 0);
-    trackMat.push(bushMat);
-    for (const [bx, bz] of [
-      [bounds.minX - 1.1, bounds.maxZ + 0.5],
-      [bounds.maxX + 1.1, bounds.maxZ + 0.5],
-      [bounds.minX - 1.0, bounds.minZ - 0.8],
-      [bounds.maxX + 1.0, bounds.minZ - 0.8],
-    ] as Array<[number, number]>) {
-      if (Math.abs(bx) > 7.2 || Math.abs(bz) > 7.2) continue;
-      if (isPointInFootprint(poly, bx, bz, -0.5)) continue;
-      const bGeo = new THREE.DodecahedronGeometry(0.68, 0);
-      trackGeo.push(bGeo);
-      const bm = new THREE.Mesh(bGeo, bushMat);
-      bm.position.set(bx, 0.55, bz);
-      bm.castShadow = true;
-      bm.receiveShadow = true;
-      root.add(bm);
-    }
+    buildHouseYard({
+      parent: root,
+      design,
+      yardStyle: design.yardStyle ?? 'meadow',
+      poly,
+      stoneMat,
+      trimMat,
+      doorWoodMat,
+      trackGeo,
+      trackMat,
+    });
   }
 
   // Interior root sits on top of foundation slab (Y = slabH)
@@ -946,6 +950,7 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
       trimMat,
       glassMat,
       doorWoodMat,
+      stoneMat,
       brassMat,
       shutterMat,
       trackGeo,
@@ -1322,6 +1327,7 @@ export function buildHouseMesh(design: HouseDesign, opts: HouseBuildOptions = {}
           trimMat,
           glassMat,
           doorWoodMat,
+          stoneMat,
           brassMat,
           shutterMat,
           trackGeo,
