@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { attribute, color, uniform } from 'three/tsl';
+import { uniform } from 'three/tsl';
+import { createHomeWindowMaterial, ensurePaneBoxUvs } from './windowGlassEnhancer';
 
 interface Pane {
   light: THREE.BufferAttribute;
@@ -14,25 +15,35 @@ export function bindHomeWindows(root: THREE.Group, capacity: number) {
   const panes: Pane[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const strength = uniform(0.6);
-  const material = new THREE.MeshStandardNodeMaterial({ color: 0x526f86, roughness: 0.24, metalness: 0.16 });
-  material.emissiveNode = color(0xffb45a).mul(attribute('homeLight', 'float')).mul(strength);
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert();
+  const candidates: THREE.Mesh[] = [];
   root.traverse(obj => {
     if (!(obj instanceof THREE.Mesh)) return;
     const procedural = obj.userData.homePane;
     if (!procedural && !obj.material.name?.includes('LC_Glass_')) return;
+    candidates.push(obj);
+  });
+  let transparent = false;
+  let opacity = 1;
+  for (const obj of candidates) {
+    const source = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (source?.transparent) {
+      transparent = true;
+      opacity = source.opacity;
+      break;
+    }
+  }
+  const material = createHomeWindowMaterial(
+    strength,
+    transparent ? { transparent: true, opacity } : undefined,
+  );
+  for (const obj of candidates) {
     const geometry: THREE.BufferGeometry = obj.geometry.clone();
     const positions = geometry.getAttribute('position');
     if (positions.count % 24 !== 0) {
       geometry.dispose();
-      return;
-    }
-    if (obj.material.transparent) {
-      material.transparent = true;
-      material.opacity = obj.material.opacity;
-      material.depthWrite = false;
-      material.side = THREE.DoubleSide;
+      continue;
     }
     obj.geometry = geometry;
     obj.material = material;
@@ -47,9 +58,10 @@ export function bindHomeWindows(root: THREE.Group, capacity: number) {
       }
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
+      ensurePaneBoxUvs(geometry, start);
       panes.push({ light, start, center, front: center.z > 0 && size.x > size.z });
     }
-  });
+  }
   panes.sort((a, b) => Number(b.front) - Number(a.front)
     || Math.round(a.center.y * 10) - Math.round(b.center.y * 10) || a.center.x - b.center.x);
   const frontCount = panes.filter(p => p.front).length;

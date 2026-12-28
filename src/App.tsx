@@ -142,7 +142,7 @@ export default function App() {
           viewMode === 'house_editor'
             ? 'bottom-4 left-1/2 -translate-x-1/2 items-center'
             : activeCategory
-              ? 'bottom-[296px] left-3.5'
+              ? 'bottom-[268px] left-3.5'
               : 'bottom-[152px] left-3.5'
         }`}
       >

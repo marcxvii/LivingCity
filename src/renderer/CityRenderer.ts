@@ -67,8 +67,9 @@ import {
 } from './SeasonVisuals';
 import { createAllRoadTextures, createContactShadowTexture, type AllRoadTextures, type RoadShapeKey } from './textures';
 import { buildLandscapeMesh, isProceduralLandscapeDef } from './LandscapeMeshBuilder';
+import { buildLodgingMesh, disposeLodgingGroup, isLodgingDef } from './LodgingMeshBuilder';
+import { lodging } from '../simulation/travelers';
 import {
-  buildLodgingSign,
   buildCommercialPatioAddon,
   buildMixedShophouseMesh,
   computePatioSeatsWorld,
@@ -1149,6 +1150,19 @@ export class CityRenderer {
     if (dist !== undefined) this.camDistanceDesired = dist;
   }
 
+  public focusOnBuilding(buildingId: number, dist = 64): void {
+    const b = this.geometry.buildings.find((entry) => entry.id === buildingId);
+    if (!b) return;
+    const def = BUILDING_DEFS[b.defId];
+    const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
+    const [x0, z0] = gridToWorldCenter(b.gx, b.gz);
+    this.focusOnWorld(
+      x0 + (w - 1) * MAP_CONFIG.cellSize * 0.5,
+      z0 + (d - 1) * MAP_CONFIG.cellSize * 0.5,
+      dist,
+    );
+  }
+
   public setEconomyContext(
     treasury: number,
     unlockedIds: number[],
@@ -2097,6 +2111,7 @@ export class CityRenderer {
         if (vis.houseHandle) vis.houseHandle.dispose();
         if (vis.patioAddon) this.disposePatio(vis.patioAddon);
         vis.windows?.dispose();
+        if (isLodgingDef(vis.instance.defId)) disposeLodgingGroup(vis.root);
         this.buildingGroup.remove(vis.root);
         this.buildingVisuals.delete(id);
       }
@@ -2132,6 +2147,8 @@ export class CityRenderer {
           root.add(patioAddon);
         } else if (b.defId === 'mixed_shophouse') {
           root.add(buildMixedShophouseMesh(b, isNightNow));
+        } else if (isLodgingDef(b.defId)) {
+          root.add(buildLodgingMesh(b, isNightNow));
         } else if (isProceduralLandscapeDef(b.defId)) {
           root.add(buildLandscapeMesh(b.defId, b.gx * 73 + b.gz * 31));
         } else if (isMajorProjectDef(b.defId)) {
@@ -2145,10 +2162,7 @@ export class CityRenderer {
             fb.position.y = 2.5;
             root.add(fb);
           }
-          if (b.defId === 'lodging_hostel' || b.defId === 'lodging_hotel') {
-            patioAddon = buildLodgingSign(b);
-            root.add(patioAddon);
-          } else if (isCommercialCustom) {
+          if (isCommercialCustom) {
             patioAddon = buildCommercialPatioAddon(b, isNightNow);
             root.add(patioAddon);
           }
@@ -2205,7 +2219,11 @@ export class CityRenderer {
         }
         if (vis.spawnProgress >= 1) vis.root.scale.set(1, tierY, 1);
       }
-      if (def.housingCapacity > 0) vis.windows ??= bindHomeWindows(vis.root, def.housingCapacity);
+      {
+        const room = lodging(b);
+        const cap = room ? room.beds : def.housingCapacity;
+        if (cap > 0) vis.windows ??= bindHomeWindows(vis.root, cap);
+      }
       vis.root.visible = this.viewMode !== 'house_editor' || this.editorBuildingId !== b.id;
 
       // Autonomous residential upgrade golden roof jewel!
@@ -3709,6 +3727,7 @@ export class CityRenderer {
       vis.windows?.dispose();
       vis.houseHandle?.dispose();
       if (vis.patioAddon) this.disposePatio(vis.patioAddon);
+      if (isLodgingDef(vis.instance.defId)) disposeLodgingGroup(vis.root);
     }
     if (this.festivalDecorHandle) {
       this.festivalDecorHandle.dispose();

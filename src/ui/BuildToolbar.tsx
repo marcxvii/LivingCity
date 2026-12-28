@@ -267,7 +267,7 @@ export function BuildToolbar() {
 
       {/* Expandable Building Palette above Category Dock */}
       {itemsInCategory.length > 0 && (
-        <div className="lc-panel lc-scroll pointer-events-auto flex flex-wrap justify-center gap-2 rounded-2xl p-2.5 max-w-[1320px] max-h-[260px] overflow-y-auto">
+        <div className="lc-panel lc-scroll pointer-events-auto flex flex-nowrap items-stretch justify-start gap-2 rounded-2xl p-2.5 max-w-[min(1360px,calc(100vw-32px))] overflow-x-auto overflow-y-hidden">
           {itemsInCategory.map((def) => {
             const isLocked = !isCreative && def.unlockMilestone > 0 && !unlocked.has(def.unlockMilestone);
             const canAfford = isCreative || treasury >= def.cost;
@@ -278,7 +278,7 @@ export function BuildToolbar() {
                 type="button"
                 disabled={isLocked}
                 onClick={() => setTool({ kind: 'build', defId: def.id, rotation: 0 })}
-                className={`lc-btn flex w-[166px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                className={`lc-btn flex w-[166px] shrink-0 flex-col items-start rounded-xl border p-2.5 text-left ${
                   selected
                     ? 'border-[var(--lc-accent)] bg-[var(--lc-accent-soft)]'
                     : isLocked
@@ -325,7 +325,7 @@ export function BuildToolbar() {
             <button
               type="button"
               onClick={() => setShowBlueprints(true)}
-              className="lc-btn flex w-[166px] flex-col items-start rounded-xl border border-dashed border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] p-2.5 text-left hover:bg-[#dceee5]"
+              className="lc-btn flex w-[166px] shrink-0 flex-col items-start rounded-xl border border-dashed border-[var(--lc-accent)] bg-[var(--lc-accent-soft)] p-2.5 text-left hover:bg-[#dceee5]"
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -346,7 +346,7 @@ export function BuildToolbar() {
               <button
                 type="button"
                 onClick={() => setTool(tool.kind === 'lock_road' ? { kind: 'build', defId: 'road', rotation: 0 } : { kind: 'lock_road' })}
-                className={`lc-btn flex w-[176px] flex-col items-start rounded-xl border p-2.5 text-left ${
+                className={`lc-btn flex w-[176px] shrink-0 flex-col items-start rounded-xl border p-2.5 text-left ${
                   tool.kind === 'lock_road'
                     ? 'border-[#c98b24] bg-[var(--lc-amber-soft)]'
                     : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] hover:border-[var(--lc-border-strong)]'
@@ -363,8 +363,8 @@ export function BuildToolbar() {
                   点击道路格保护或解锁，自动改路不会删除已锁定道路
                 </div>
               </button>
-              <div className="w-full basis-full flex flex-wrap items-center justify-center gap-1.5 border-t border-[var(--lc-border)] pt-2">
-                <span className="mr-1 text-[12px] font-semibold text-[var(--lc-ink-muted)]">路面材质：</span>
+              <div className="flex shrink-0 items-center gap-1.5 border-l border-[var(--lc-border)] pl-2">
+                <span className="mr-1 shrink-0 text-[12px] font-semibold text-[var(--lc-ink-muted)]">路面材质：</span>
                 {ROAD_STYLE_LIST.map((st) => {
                   const active = roadStyleSelection === st.id;
                   return (
@@ -373,7 +373,7 @@ export function BuildToolbar() {
                       type="button"
                       title={st.shortDesc}
                       onClick={() => setRoadStyleSelection(st.id)}
-                      className={`lc-btn flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold ${
+                      className={`lc-btn flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold ${
                         active
                           ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-white'
                           : 'border-[var(--lc-border)] bg-[var(--lc-surface-strong)] text-[var(--lc-ink)] hover:border-[var(--lc-border-strong)]'

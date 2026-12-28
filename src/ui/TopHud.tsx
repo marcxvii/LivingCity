@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   Award,
   BookHeart,
   BookMarked,
+  Briefcase,
   FastForward,
   FolderOpen,
   Footprints,
@@ -19,10 +21,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { BUILDING_DEFS } from '../content/buildings';
 import { POLICIES } from '../content/policies';
-import { EDUCATION_LABELS, LIFE_STAGE_LABELS, PERSONALITIES } from '../content/residents';
+import { EDUCATION_LABELS, LIFE_STAGE_LABELS, NATIONALITY_LABELS, PERSONALITIES } from '../content/residents';
 import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
+import { stages } from '../simulation/travelers';
 import type { SimSpeed } from '../simulation/types';
 
 function formatClock(hour: number): string {
@@ -55,6 +59,7 @@ export function TopHud() {
   const setShowSettings = useGameStore((s) => s.setShowSettings);
   const setShowSaves = useGameStore((s) => s.setShowSaves);
   const setShowPropertyModal = useGameStore((s) => s.setShowPropertyModal);
+  const [showTravelers, setShowTravelers] = useState(false);
 
   if (!hud) return null;
 
@@ -68,6 +73,12 @@ export function TopHud() {
     { s: 4, label: '4×', icon: <span className="text-[13px] font-semibold">4×</span> },
     { s: 20, label: '20× 快进', icon: <span className="text-[13px] font-semibold">20×</span> },
   ];
+
+  const travelers = hud.travelers;
+  const applications = travelers.filter((t) => t.application);
+  const pendingApplications = applications.length;
+  const persistentPending = applications.some((t) => t.application?.persistent);
+  const otherTravelers = travelers.filter((t) => !t.application);
 
   const rep = hud.milestone.reputation;
   const metCount = hud.milestone.requirements.filter((r) => r.met).length;
@@ -318,6 +329,38 @@ export function TopHud() {
             </button>
             <button
               type="button"
+              onClick={() => setShowTravelers((v) => {
+                const next = !v;
+                if (next) gameController.selectBuilding(null);
+                return next;
+              })}
+              title="外来旅人与长居审批"
+              className={`lc-btn relative flex h-8 min-w-8 items-center justify-center gap-1 rounded-xl px-1.5 ${
+                pendingApplications > 0
+                  ? 'bg-[var(--lc-amber-soft)] text-[#8a5210]'
+                  : showTravelers || travelers.length > 0
+                    ? 'bg-[var(--lc-accent-soft)] text-[var(--lc-accent)]'
+                    : 'text-[var(--lc-ink-muted)] hover:bg-[var(--lc-surface-soft)]'
+              }`}
+            >
+              <Briefcase size={15} />
+              {travelers.length > 0 && (
+                <span
+                  className={`flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums ${
+                    pendingApplications > 0
+                      ? 'bg-[#d98b22] text-white'
+                      : 'bg-[var(--lc-accent)] text-white'
+                  }`}
+                >
+                  {pendingApplications > 0 ? pendingApplications : travelers.length}
+                </span>
+              )}
+              {pendingApplications > 0 && persistentPending && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#e07a32]" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowSeasonModal(!showSeasonModal)}
               title="四季、公共活动与城市特色 (V)"
               className={`lc-btn relative flex h-8 w-8 items-center justify-center rounded-xl ${
@@ -349,10 +392,10 @@ export function TopHud() {
 
       {/* Milestone Popover */}
       {showMilestones && (
-        <div className="fixed left-3 top-[74px] z-30 w-[356px] max-h-[calc(100vh-96px)] overflow-y-auto lc-scroll lc-panel rounded-2xl p-4">
+        <div className="fixed left-3 top-[74px] z-30 w-[356px] max-h-[calc(100vh-260px)] overflow-y-auto lc-scroll lc-panel rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[16px] font-bold">发展里程碑（已达成 {hud.milestone.unlockedIds.length}/6）</h2>
-            <button type="button" onClick={() => setShowMilestones(false)} className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
+            <button type="button" onClick={() => setShowMilestones(false)} aria-label="关闭发展里程碑" className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]">
               <X size={16} />
             </button>
           </div>
@@ -512,6 +555,160 @@ export function TopHud() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Travelers & Long-stay Applications Popover */}
+      {showTravelers && (
+        <div
+          role="dialog"
+          aria-label="旅人与长居审批"
+          className="lc-scroll fixed right-3 top-[74px] z-30 w-[348px] max-h-[calc(100vh-220px)] overflow-y-auto lc-panel rounded-2xl p-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-[16px] font-bold">
+              <Briefcase size={16} className="text-[var(--lc-accent)]" />
+              旅人与长居审批
+              {travelers.length > 0 && (
+                <span className="text-[13px] font-semibold text-[var(--lc-ink-muted)]">（{travelers.length} 位在城）</span>
+              )}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowTravelers(false)}
+              className="lc-btn rounded-lg p-1 hover:bg-[var(--lc-surface-soft)]"
+              aria-label="关闭旅人审批"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {travelers.length === 0 ? (
+            <div className="mt-3 rounded-xl bg-[var(--lc-surface-soft)] px-3 py-4 text-[13px] leading-relaxed text-[var(--lc-ink-muted)]">
+              建造青年旅社、精品旅馆或将独栋/自建住宅设为短租民宿即可迎接外来旅人。
+            </div>
+          ) : (
+            <div className="mt-3 space-y-3">
+              <section aria-label="待审批长居申请" className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[14px] font-bold">待审批长居申请</h3>
+                  {pendingApplications > 0 && (
+                    <span className="rounded-full bg-[var(--lc-amber-soft)] px-2 py-0.5 text-[11px] font-bold text-[#8a5210] tabular-nums">
+                      {pendingApplications} 份待答复
+                    </span>
+                  )}
+                </div>
+                {applications.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--lc-border)] px-3 py-2.5 text-[13px] text-[var(--lc-ink-muted)]">
+                    当前没有待审批的长居申请。旅人完成全部心愿并满意后，会在这里提出长居申请。
+                  </div>
+                ) : (
+                  applications.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-xl border border-[var(--lc-amber)] bg-[var(--lc-amber-soft)]/70 p-2.5 text-[13px] leading-5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[14px] font-bold text-[var(--lc-ink)]">{t.name}</span>
+                          <span className="ml-1.5 text-[12px] text-[var(--lc-ink-muted)]">
+                            {NATIONALITY_LABELS[t.nationality]} · {t.vocation}
+                          </span>
+                          <div className="text-[12px] text-[var(--lc-ink-muted)]">
+                            {PERSONALITIES[t.personality].label}，喜欢{t.hobbies.join('、')}
+                          </div>
+                        </div>
+                        {t.application?.persistent && (
+                          <span className="shrink-0 rounded-full bg-[#e07a32] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            特别想留下来
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[12px] text-[var(--lc-ink)]">
+                        满意度 <strong className="tabular-nums">{t.satisfaction}</strong>
+                        {' · '}
+                        {t.application?.persistent
+                          ? '已续住 ' + (t.application?.renewals ?? 0) + ' 晚催答复'
+                          : (t.application?.renewals ?? 0) > 0
+                            ? '已续住 ' + (t.application?.renewals ?? 0) + ' 晚'
+                            : '等待答复'}
+                      </div>
+                      <div className={`mt-0.5 text-[12px] ${t.housing ? 'text-[var(--lc-ink)]' : 'text-[#8a5210]'}`}>
+                        {t.housing ? `可入住：${t.housing}` : '暂无合适空房，可稍后再答复'}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!t.housing}
+                          onClick={() => gameController.decideStay(t.id, true)}
+                          className="lc-btn rounded-lg bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-bold text-white disabled:opacity-45"
+                        >
+                          同意
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => gameController.decideStay(t.id, false)}
+                          className="lc-btn rounded-lg border border-[var(--lc-border-strong)] bg-[var(--lc-surface-strong)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-ink)]"
+                        >
+                          婉拒
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            gameController.focusOnBuilding(t.lodgingId, 52);
+                            setShowTravelers(false);
+                          }}
+                          className="lc-btn rounded-lg border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-accent)]"
+                        >
+                          定位住处
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+
+              <section aria-label="其他在城旅人" className="space-y-1.5 border-t border-[var(--lc-border)] pt-2.5">
+                <h3 className="text-[14px] font-bold">其他在城短住旅人（{otherTravelers.length}）</h3>
+                {otherTravelers.length === 0 ? (
+                  <div className="text-[12px] text-[var(--lc-ink-muted)]">在城旅人都已提交长居申请。</div>
+                ) : (
+                  otherTravelers.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-xl border border-[var(--lc-border)] bg-[var(--lc-surface-strong)] p-2 text-[12px] leading-5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[13px] font-semibold text-[var(--lc-ink)]">{t.name}</span>
+                          <span className="ml-1 text-[var(--lc-ink-muted)]">
+                            {NATIONALITY_LABELS[t.nationality]} · {t.vocation}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            gameController.focusOnBuilding(t.lodgingId, 52);
+                            setShowTravelers(false);
+                          }}
+                          className="lc-btn shrink-0 rounded-lg bg-[var(--lc-surface-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-accent)]"
+                        >
+                          定位住处
+                        </button>
+                      </div>
+                      <div className="text-[var(--lc-ink-muted)]">
+                        {stages[t.stage]} · {t.stage === 'arriving' ? '预订' : '还剩'} {t.stayDaysLeft} 晚 · 满意度 {t.satisfaction} · 预算 ${Math.round(t.budget)}
+                      </div>
+                      <div className="text-[var(--lc-accent)]">
+                        {t.expectations.map((id) =>
+                          (t.visited.includes(id) ? '✓' : '·') + BUILDING_DEFS[id].name).join('  ')}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+            </div>
+          )}
         </div>
       )}
     </>

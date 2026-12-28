@@ -2,6 +2,28 @@
 
 [返回看板](ROADMAP.md) · [维护说明](PROGRESS_GUIDE.md)
 
+## 2026-12-28　微缩社区四步质量评测与 `/kimi-ds1214` 精修补足
+
+**评测与主要改动**
+- **Kimi K3.2 Flash `max` 直出两份核心视觉模块**：
+  - [LodgingMeshBuilder.ts](../src/renderer/LodgingMeshBuilder.ts)（1213 行）：替换旧版复用 `house_townhouse` / `house_luxury` 的占位外观，为 `青年旅社`（木构半木灰泥、陶土坡顶、条纹雨棚、露台自行车架、屋檐串灯与招牌，正面 4 扇独立 `homePane` 客房窗）和 `精品旅馆`（石灰岩基座、法式折坡顶、门廊与露台花架廊、正面 3 扇独立 `homePane` 套房阳台窗）定制微缩建筑并支持安全释放。
+  - [windowGlassEnhancer.ts](../src/renderer/windowGlassEnhancer.ts)（539 行）：用程序化晴日天空反光 + 窗棂 + 亚麻窗帘贴图与暖金室内渐变发光替换旧版死黑洞/平涂橘块窗户，并补齐 GLB 窗格 UV 缺失/坍缩修复（`ensurePaneBoxUvs`）。
+- **DS1214 Low 装配与体验缺陷修复**：
+  - [homeWindows.ts](../src/renderer/homeWindows.ts) 与 [CityRenderer.ts](../src/renderer/CityRenderer.ts)：统一接入新窗景材质，并为 `lodging_hostel` / `lodging_hotel` 绑定客房窗灯（`beds` 计容，夜晚旅人回店休息时逐扇亮灯）。
+  - [travelers.ts](../src/simulation/travelers.ts)、[types.ts](../src/simulation/types.ts)、[cityEngine.ts](../src/simulation/cityEngine.ts)：移除写死的橘衣棕发克隆人，为旅人分配独立 `outfitColor` / `hairColor` 并在长居后延续；心愿池扩展 `shop_restaurant`、`plaza_fountain`、`civic_library`、`project_museum` 并覆盖全部 6 种性格与更丰富职业；校准满意度与 `persistent` 阈值（不再走完 2 站 100% 全部变成执着留客）。
+  - [TopHud.tsx](../src/ui/TopHud.tsx)、[BuildToolbar.tsx](../src/ui/BuildToolbar.tsx)、[InspectorDrawer.tsx](../src/ui/InspectorDrawer.tsx)、[App.tsx](../src/App.tsx)：顶部新增全局「旅人与长居审批」按钮与待审/执着徽章弹窗（一键同意/婉拒/定位住处）；`BuildToolbar` 改为单行横向滚动防止 `住宅` 栏换行压屏；抬升左下 Toast 位置并限制里程碑弹窗高度消除与建造栏重叠。
+
+**实际验证（自动化 + 真实硬件 WebGPU）**
+- `npm test` 通过（26 个文件 / **187 项**）；`npm run build`（`tsc --noEmit && vite build`）通过（1.45s，保留大包警告）。
+- 隔离后台 Chrome NVIDIA WebGPU（零 console / pageerror / requestfailed）：
+  - `node tests/e2e_windows.mjs` 通过（退出码 `0`，`157 FPS / median 5.6 ms / P99 27.7 ms`）：空置 0 亮、傍晚 8 在家亮 8 窗、上班 3 在家亮 3 窗，并新增 `windows-lodging.png` 核验 `青年旅社` 夜景亮窗。
+  - `node tests/e2e_travelers.mjs` 通过（退出码 `0`，冷重载后首帧有 `1061.4 ms` 峰值，稳态 `29 FPS / 34.4 ms`）：通过顶部全局弹窗批准 `Thomas Cooper` 入住 `独栋住宅 #6`（人口 5→6），再婉拒下一位，守恒差额 `0`。
+  - 人工逐张复核 7 张 1440×900 高清原图：`travelers.png`、`settlement.png`、`windows-empty.png`、`windows-evening.png`、`windows-work.png`、`windows-lodging.png`、`windows-reputation.png`。
+
+**剩余微瑕与待办**
+- `windows-reputation.png` 中若里程碑弹窗与瞬时 Toast 同秒出现，Toast 会轻触弹窗左下角；`青年旅社` 招牌在夜间檐影下亮度略低，可后续补微背光；`travelers.png` 单行建造栏右侧 `精品旅馆` 边缘需轻微横滑可见 `个人蓝图库`；冷重载长帧与 2K 全流程长帧（前轮 P99 227.9 ms）仍待专项剖析；地标每日抽象旅游收入沿用旧规则。
+- 下一步按计划接回 `02-20`（有个性的外形）。
+
 ## 2026-12-28　微缩社区第 4 步　住宅窗灯和社区口碑
 
 - 住户回家休息时亮灯，离开熄灯。第三至六级允许口碑替代人口，其他条件保留。第 38 天 41 人已解锁第六级，少于原来的 42 人要求。

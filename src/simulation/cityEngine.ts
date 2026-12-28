@@ -114,7 +114,7 @@ import {
   pickFestivalVenue,
   recordResidentFestivalVisit,
 } from './seasonsAndCivic';
-import { lodging, planTrip } from './travelers';
+import { destinationMatchesPersonality, lodging, planTrip } from './travelers';
 import type {
   Traveler,
   BuildingInstance,
@@ -2173,8 +2173,8 @@ export class CitySimulation {
       ageDaysAccum: 0,
       lifeStage,
       personality,
-      outfitColor: pickOne(this.state.rng, OUTFIT_PALETTES),
-      hairColor: pickOne(this.state.rng, HAIR_COLORS),
+      outfitColor: guest?.outfitColor ?? pickOne(this.state.rng, OUTFIT_PALETTES),
+      hairColor: guest?.hairColor ?? pickOne(this.state.rng, HAIR_COLORS),
       familyId,
       spouseId: null,
       parentIds: birthParents ? [birthParents[0].id, birthParents[1].id] : [],
@@ -2587,7 +2587,8 @@ export class CitySimulation {
         t.activity = price ? 'shopping' : 'leisure';
         t.stage = 'visiting';
         t.visited.push(target.defId);
-        t.satisfaction = Math.min(100, t.satisfaction + 30);
+        t.satisfaction = Math.min(100, t.satisfaction + 24 +
+          (destinationMatchesPersonality(t.personality, target.defId) ? 6 : 0));
         t.nextActionAt = now + 2;
         return true;
       }
@@ -2605,9 +2606,9 @@ export class CitySimulation {
         t.nextActionAt = now + 1;
         return true;
       }
-      if (t.stayDaysLeft && !t.application && t.satisfaction >= 70 &&
+      if (t.stayDaysLeft && !t.application && t.satisfaction >= 58 &&
           t.expectations.length && t.expectations.every(goal => t.visited.includes(goal))) {
-        t.application = { renewals: 0, persistent: t.satisfaction >= 95 };
+        t.application = { renewals: 0, persistent: t.satisfaction >= 92 };
         this.pushCityEvent(`${t.name}想留下来，请到${BUILDING_DEFS[home.defId].name}查看长居申请`, 'good');
       }
       if (t.application && t.stayDaysLeft) return true;
@@ -5180,12 +5181,12 @@ export class CitySimulation {
       arr[o] = r.id;
       arr[o + 1] = r.x;
       arr[o + 2] = r.z;
-      arr[o + 3] = 'stage' in r ? 0xd98542 : r.outfitColor;
+      arr[o + 3] = r.outfitColor ?? OUTFIT_PALETTES[r.id % OUTFIT_PALETTES.length]!;
       arr[o + 4] = ACTIVITY_CODES[r.activity];
       arr[o + 12] = 'stage' in r ? r.lodgingId : r.homeBuildingId;
       arr[o + 5] = heading;
       arr[o + 6] = 'stage' in r ? r.satisfaction : r.happiness;
-      arr[o + 7] = 'stage' in r ? 0x57362d : r.hairColor;
+      arr[o + 7] = r.hairColor ?? HAIR_COLORS[r.id % HAIR_COLORS.length]!;
       arr[o + 8] = !('stage' in r) && r.lifeStage === 'child' ? 0.68 : 1.0;
       arr[o + 9] = target?.defId === 'landmark_cathedral' ? 1 : 0;
       arr[o + 10] = target?.id ?? -1;

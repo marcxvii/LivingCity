@@ -1220,6 +1220,11 @@ class GameController {
     this.renderer?.focusOnWorld(wx, wz, dist);
   }
 
+  focusOnBuilding(buildingId: number, dist = 60): void {
+    this.selectBuilding(buildingId);
+    this.renderer?.focusOnBuilding(buildingId, dist);
+  }
+
   saveSlot(slotId: string, silent = false): void {
     this.post({ type: 'REQUEST_SAVE', slotId });
     if (!silent) this.audio.playClick();

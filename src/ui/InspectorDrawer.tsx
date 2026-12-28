@@ -265,6 +265,11 @@ export function InspectorDrawer() {
                     <span>每晚 ${room.rate}</span>
                   </div>
                   <p className="text-[13px]">市政今日收到房费 ${b.todayRevenue}，昨日 ${b.lastDayRevenue}</p>
+                  {guests.length > 2 && (
+                    <p className="rounded-lg bg-[var(--lc-surface-soft)] px-2 py-1 text-[12px] text-[var(--lc-ink-muted)]">
+                      可下滑查看全部客人，或从顶部「旅人」入口集中审批。
+                    </p>
+                  )}
                   <button type="button" className="lc-btn rounded-lg border px-2 py-1 text-[13px]"
                     onClick={() => gameController.setBookingsPaused(b.id, !b.bookingsPaused)}>
                     {b.bookingsPaused ? '恢复接单' : '暂停接单'}
@@ -281,14 +286,14 @@ export function InspectorDrawer() {
                         (t.visited.includes(id) ? '已去过' : '想去') + BUILDING_DEFS[id].name).join('，')}</p>
                       <p>剩余预算 ${t.budget}　满意度 {t.satisfaction}</p>
                       {t.application && (
-                        <div className="mt-1 space-y-1">
-                          <p className="font-bold">{t.application.persistent ? '特别想留下来' : '申请长居'}
+                        <div className="mt-1.5 space-y-1 rounded-xl border border-[var(--lc-amber)] bg-[var(--lc-amber-soft)]/70 p-2">
+                          <p className="font-bold text-[#7d4e12]">{t.application.persistent ? '特别想留下来' : '申请长居'}
                             {t.application.renewals > 0 && '，已续住' + t.application.renewals + '晚，仍在等答复'}</p>
                           <p>{t.housing ? '可入住' + t.housing : '暂无合适的空房，可以稍后再答复。'}</p>
                           <div className="flex gap-2">
-                            <button className="lc-btn rounded-lg border px-3 py-1 disabled:opacity-50" disabled={!t.housing}
+                            <button className="lc-btn rounded-lg border border-[var(--lc-accent)] bg-[var(--lc-accent)] px-3 py-1 font-semibold text-white disabled:opacity-50" disabled={!t.housing}
                               onClick={() => gameController.decideStay(t.id, true)}>同意</button>
-                            <button className="lc-btn rounded-lg border px-3 py-1"
+                            <button className="lc-btn rounded-lg border border-[var(--lc-border-strong)] bg-[var(--lc-surface-strong)] px-3 py-1 font-semibold"
                               onClick={() => gameController.decideStay(t.id, false)}>婉拒</button>
                           </div>
                         </div>

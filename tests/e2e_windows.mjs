@@ -101,6 +101,28 @@ try {
   await page.getByText(/从第三级起/).waitFor();
   await capture('reputation');
   assert.ok(resting > working);
+
+  // Dedicated youth hostel at night: rooms light up for resting travelers.
+  await page.getByRole('button',{name:'关闭发展里程碑'}).click();
+  await page.evaluate(() => {
+    const api = window.__livingCity;
+    api.setSpeed(0);
+    api.placeBuilding('lodging_hostel',19,32,0,true);
+    api.placeBuilding('park_small',29,32,0,true);
+    api.focusOnWorld(-96, 4, 58);
+  });
+  await page.waitForFunction(() => window.__livingCity.getHud().buildingCount === 4);
+  let hostelResting = [];
+  for (let i = 0; i < 8; i += 1) {
+    const h = await hud();
+    hostelResting = h.travelers.filter(t => t.lodgingId === 3 && t.stage === 'resting');
+    if (hostelResting.length >= 2) break;
+    await advance(6);
+  }
+  console.log('hostel resting', hostelResting.map(t => [t.name, t.stage, t.satisfaction]));
+  assert.ok(hostelResting.length >= 2);
+  await page.waitForTimeout(1200);
+  await page.screenshot({path:'tests/screenshots/windows-lodging.png'});
   assert.deepEqual([...consoleErrors,...pageErrors,...failedRequests],[]);
 } finally {
   await browser.close();

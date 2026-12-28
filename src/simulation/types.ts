@@ -491,6 +491,8 @@ export type Traveler = Pick<Resident, 'id' | 'name' | 'personality' | 'x' | 'z' 
   'path' | 'pathIndex' | 'moveSpeed' | 'shopSeat' | 'activity'> & {
   familyName: string;
   nationality: ResidentNationality;
+  outfitColor?: number;
+  hairColor?: number;
   hobbies: string[];
   vocation: string;
   expectations: BuildingDefId[];
