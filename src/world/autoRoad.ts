@@ -1,5 +1,5 @@
 import type { Landscape } from '../world/mapConfig';
-import { getFootprintCells, getFootprintSize, isInsideGrid, isWaterCell, MAP_CONFIG } from './mapConfig';
+import { getFootprintCells, getFootprintSize, isInsideGrid, isTerrainBlocked, terrainObstacle, MAP_CONFIG } from './mapConfig';
 import { cellKey, computeConnectedRoads, keyToCell } from './roadNetwork';
 
 export type RoadSource = 'manual' | 'auto' | 'external';
@@ -153,10 +153,12 @@ function countRoadNeighbors(roadSet: ReadonlySet<number>, key: number): number {
 function describeBlocker(
   cell: { x: number; z: number } | undefined,
   kind: 'water' | 'building' | 'bounds' | 'distance' | 'none',
+  landscape?: Landscape,
 ): string {
   const pos = cell ? `（位置 ${cell.x},${cell.z}）` : '';
   if (kind === 'water') {
-    return `受晴岚河水域阻挡${pos}，无法跨水自动接路；请移到河道同一侧或等待桥梁连通`;
+    const obstacle = cell ? terrainObstacle(cell.x, cell.z, landscape) : '地形';
+    return `${obstacle}阻挡了道路${pos}，请在主路这一侧选一块平地`;
   }
   if (kind === 'building') {
     return `被现有建筑围挡${pos}，自动路径无处绕行；请换个位置、旋转朝向或手动铺路`;
@@ -186,6 +188,7 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
     movingBuilding,
   } = input;
   const maxSearchCost = input.maxSearchCost ?? 24;
+  const avenue = MAP_CONFIG.externalEntryCell.z;
 
   const movingId = movingBuilding?.id ?? null;
   const targetSize = getFootprintSize(target.width, target.depth, target.rotation);
@@ -341,7 +344,7 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
 
       for (const p of targetPerimeter) {
         const k = cellKey(p.x, p.z);
-        if (isWaterCell(p.x, p.z, input.landscape)) {
+        if (isTerrainBlocked(p.x, p.z, input.landscape)) {
           considerBlocker(p.x, p.z, 'water');
           continue;
         }
@@ -349,7 +352,10 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
           considerBlocker(p.x, p.z, 'building');
           continue;
         }
-        const startCost = (roads.has(k) && !ephemeralAuto.has(k) ? 0.15 : ephemeralAuto.has(k) ? 0.85 : 1.0) + (p.side === frontSide ? 0 : 0.08);
+        // Prefer a straight avenue over an equally short spur occupying the next lot.
+        const towardAvenue = (p.side === 2 && p.z === avenue - 1) || (p.side === 0 && p.z === avenue + 1);
+        const avenueBias = p.z === avenue || towardAvenue ? -0.12 : 0;
+        const startCost = avenueBias + (roads.has(k) && !ephemeralAuto.has(k) ? 0.15 : ephemeralAuto.has(k) ? 0.85 : 1.0) + (p.side === frontSide ? 0 : 0.08);
         if (startCost < (dist.get(k) ?? Infinity)) {
           dist.set(k, startCost);
           dirOf.set(k, -1);
@@ -403,7 +409,7 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
           }
           const nk = cellKey(nx, nz);
           if (closed.has(nk)) continue;
-          if (isWaterCell(nx, nz, input.landscape)) {
+          if (isTerrainBlocked(nx, nz, input.landscape)) {
             considerBlocker(nx, nz, 'water');
             continue;
           }
@@ -413,7 +419,10 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
           }
           const stepCost = roads.has(nk) && !ephemeralAuto.has(nk) ? 0.2 : ephemeralAuto.has(nk) ? 0.85 : 1.0;
           const turnPenalty = prevDir !== -1 && prevDir !== dIdx ? 0.14 : 0;
-          const nextCost = bestCost + stepCost + turnPenalty;
+          // For a diagonal approach to the tip, stay on the frontage until
+          // it meets the existing road. Turning a cell early boxes in later infill.
+          const earlyTurn = dz !== 0 && nz === avenue && !roads.has(nk) ? 0.05 : 0;
+          const nextCost = bestCost + stepCost + turnPenalty + earlyTurn;
           if (nextCost <= maxSearchCost + 0.5 && nextCost < (dist.get(nk) ?? Infinity)) {
             dist.set(nk, nextCost);
             cameFrom.set(nk, cur);
@@ -448,14 +457,13 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
           blockerState.kind = 'distance';
         }
         blockerCell = blockerState.cell;
-        blockerReason = describeBlocker(blockerState.cell, blockerState.kind);
+        blockerReason = describeBlocker(blockerState.cell, blockerState.kind, input.landscape);
       }
     }
   }
 
   // Close a short gap along the entrance avenue when a rear lot would otherwise
   // send all traffic around the block. Never extend past the street serving this lot.
-  const avenue = MAP_CONFIG.externalEntryCell.z;
   if (connected && entryCell && entryCell.x > MAP_CONFIG.starterRoadEndX &&
       stableConnected.has(cellKey(MAP_CONFIG.starterRoadEndX, avenue))) {
     const work = new Set([...roads, ...added]);
@@ -473,10 +481,13 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
         }
         break;
       }
-      if (gap.length >= 10 || added.length + gap.length >= maxSearchCost ||
-          occupied.has(key) || isWaterCell(x, avenue, input.landscape) ||
-          (work.has(cellKey(x, avenue - 1)) && work.has(cellKey(x + 1, avenue - 1))) ||
-          (work.has(cellKey(x, avenue + 1)) && work.has(cellKey(x + 1, avenue + 1)))) break;
+      // Also check the previous column at the existing tip.
+      const doubleWidth = [-1, 1].some(dz =>
+        work.has(cellKey(x, avenue + dz)) &&
+        (work.has(cellKey(x - 1, avenue + dz)) ||
+          (x + 1 < MAP_CONFIG.gridSize && work.has(cellKey(x + 1, avenue + dz)))));
+      if (doubleWidth || gap.length >= 10 || added.length + gap.length >= maxSearchCost ||
+          occupied.has(key) || isTerrainBlocked(x, avenue, input.landscape)) break;
       gap.push(key);
     }
   }

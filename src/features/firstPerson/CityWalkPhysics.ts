@@ -13,7 +13,7 @@ import {
 import { HOUSE_LIMITS } from '../../house/houseTypes';
 import type { WorldGeometrySnapshot } from '../../workers/protocol';
 import { getLandscapeWalkSurface } from '../../renderer/waterfrontEnhancements';
-import { getFootprintSize, gridToWorldCenter, lakeDistance, MAP_CONFIG, type Landscape } from '../../world/mapConfig';
+import { getFootprintSize, gridToWorldCenter, terrainClearance, MAP_CONFIG, type Landscape } from '../../world/mapConfig';
 import {
   buildBalconyRailingSegments,
   buildHouseWallSegments,
@@ -453,7 +453,7 @@ export class CityWalkPhysics {
     // The valley floor collider extends below the lake. Stop at the sand,
     // sliding along the shore instead of letting a walker hover over water.
     const pos = this.body.translation();
-    const shore = (x: number, z: number) => lakeDistance(x, z, this.landscape);
+    const shore = (x: number, z: number) => terrainClearance(x, z, this.landscape);
     if (shore(pos.x + dx, pos.z + dz) < 1.5) {
       if (shore(pos.x + dx, pos.z) < 1.5) dx = 0;
       if (shore(pos.x + dx, pos.z + dz) < 1.5) dz = 0;

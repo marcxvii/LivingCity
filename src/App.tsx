@@ -1,4 +1,4 @@
-import type { Landscape } from './world/mapConfig';
+import { landscapes, type Landscape } from './world/mapConfig';
 import { useEffect, useRef, useState } from 'react';
 import { gameController } from './game/GameController';
 import { useGameStore } from './game/useGameStore';
@@ -50,8 +50,8 @@ export default function App() {
       )}
 
       {!loading && !started && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-between py-16">
-          <div className="flex flex-col items-center text-center drop-shadow-[0_2px_18px_rgba(255,252,245,0.85)]">
+        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-between py-[min(6vh,4rem)] overflow-y-auto">
+          <div className="flex flex-col items-center text-center drop-shadow-[0_0_9px_rgba(255,252,245,1)]">
             <h1 className="text-[clamp(3.2rem,6.5vw,5.2rem)] font-bold leading-none tracking-[-0.02em] text-[#26231e]">万象之城</h1>
             <div className="mt-2 text-[18px] font-semibold tracking-[0.14em] text-[#454138]">LIVING CITY</div>
             <p className="mt-4 max-w-[600px] rounded-full bg-[rgba(251,247,238,0.86)] px-6 py-2 text-[15px] leading-relaxed text-[#332f28] shadow-sm backdrop-blur-sm">
@@ -60,8 +60,8 @@ export default function App() {
           </div>
 
           <div className="pointer-events-auto flex flex-col items-center gap-3">
-            <div className="lc-panel flex items-center gap-1 rounded-2xl p-1" role="group" aria-label="选择地貌">
-              {([['valley', '晴岚河谷'], ['lake', '花湖草甸'], ['peaks', '群峰山潭']] as const).map(([id, label]) => (
+            <div className="lc-panel grid grid-cols-3 gap-1 rounded-2xl p-1" role="group" aria-label="选择地貌">
+              {landscapes.map(([id, label]) => (
                 <button key={id} aria-pressed={id === landscape} onClick={() => {
                   chooseLandscape(id);
                   gameController.previewLandscape(id);

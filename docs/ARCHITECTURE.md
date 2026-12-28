@@ -44,7 +44,8 @@
 
 ## 3. 三重视角共享状态与教堂生命周期
 - **统一坐标**：米制 Y-up（道路表面 `Y = 0.08m`，建筑基座接地 `Y = 0.0m`）。
-- **开局地貌**：游戏开始后，Worker 将 `CitySimState.landscape` 随几何快照下发。旧城缺省为 `valley`。建造与移动、自动接路、估价、预览和地形共用地图函数。标题预览不写入模拟。天气是由日期、小时与季节计算的视觉效果，手动覆盖仅在本次会话有效。
+- **并排道路**：相邻平行路段保留两端和横街出入口。路面方向、入口连通和寻路共用 `roadNetwork.ts` 的 `canTravel`，不改存档路格和道路来源。
+- **开局地貌**：游戏开始后，Worker 将 `CitySimState.landscape` 随几何快照下发。旧城缺省为 `valley`。建造与移动、自动接路、估价、预览和地形共用地图函数。标题预览不写入模拟。`mapConfig.ts` 的 `isTerrainBlocked` 供建造、预览、移动和接路使用。估价使用 `isWaterCell`，排除陡坡、熔岩与云海。地表和水面共享三角网格，水深取水位和地表高度差。自然地标按种子生成，建筑或道路占用时整组隐藏。天气是由日期、小时与季节计算的视觉效果，手动覆盖仅在本次会话有效。
 - **视图模式**：`city`（俯视建设）↔ `first_person_city`（街道 Rapier 漫游）↔ `cathedral_interior`（独立 `THREE.Scene` 加载 `cathedral_full.glb` 与真实城市访客）。
 - **严格资源释放**：离开 `cathedral_interior` 时调用 `CathedralInteriorScene.dispose()`，按顺序释放 `audio`（AudioContext/节点）、`npcs`（`mixer.stopAllAction()` / `uncacheRoot()`，含 `visitorNPCs`）、`physics`（`world.free()`）、场景几何与材质及追踪的贴图列表。
 

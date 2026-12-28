@@ -1,6 +1,6 @@
 import type { Landscape } from '../world/mapConfig';
 import * as THREE from 'three/webgpu';
-import { getRiverCenterX, getRiverHalfWidth, getTerrainHeight, isWaterCell, MAP_CONFIG, worldToGrid } from '../world/mapConfig';
+import { lakeDistance, getRiverCenterX, getRiverHalfWidth, getTerrainHeight, isWaterCell, MAP_CONFIG, worldToGrid } from '../world/mapConfig';
 
 export const BRIDGE_Z = -36;
 
@@ -31,8 +31,46 @@ export function valleyGeometry(size: number, landscape?: Landscape) {
   }
   const geometry = new THREE.PlaneGeometry(size, size, columns.length - 1, rows);
   geometry.attributes.position!.array.set(vertices);
+  if (landscape === 'coast') {
+    const shore = columnsFor(vertices, (x, z) => lakeDistance(x, z, landscape));
+    geometry.setAttribute('shore', new THREE.Float32BufferAttribute(shore, 1));
+  }
   geometry.computeVertexNormals();
   return geometry;
+}
+
+function columnsFor(vertices: number[], sample: (x: number, z: number) => number) {
+  const values = [];
+  for (let i = 0; i < vertices.length; i += 3) values.push(sample(vertices[i]!, vertices[i + 2]!));
+  return values;
+}
+
+export function waterSurface(terrain: THREE.BufferGeometry, landscape: Landscape) {
+  const geo = new THREE.BufferGeometry();
+  const pos = terrain.getAttribute('position').clone();
+  const depth = [], flow = [], magma = [], indices = [];
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    depth.push(MAP_CONFIG.waterLevelY - pos.getY(i));
+    pos.setY(i, MAP_CONFIG.waterLevelY);
+    const river = Math.abs(x - getRiverCenterX(z)) < getRiverHalfWidth(z) + 7;
+    magma.push(!river && landscape === 'volcano' ? 1 : 0);
+    if (river) flow.push((getRiverCenterX(z + 1) - getRiverCenterX(z - 1)) * 0.45, 0.9);
+    else if (landscape === 'coast') flow.push(0.18, 0.66);
+    else flow.push(landscape === 'forest' ? 0.78 : 0.28, 0.11);
+  }
+  const src = terrain.index!.array;
+  for (let i = 0; i < src.length; i += 3) {
+    const a = src[i]!, b = src[i + 1]!, c = src[i + 2]!;
+    if (Math.max(depth[a]!, depth[b]!, depth[c]!) > 0) indices.push(a, b, c);
+  }
+  geo.setIndex(indices);
+  geo.setAttribute('position', pos);
+  geo.setAttribute('waterDepth', new THREE.Float32BufferAttribute(depth, 1));
+  geo.setAttribute('flow', new THREE.Float32BufferAttribute(flow, 2));
+  geo.setAttribute('magma', new THREE.Float32BufferAttribute(magma, 1));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 type Sample = { matrix: THREE.Matrix4; color: number };

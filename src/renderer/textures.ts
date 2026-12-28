@@ -41,7 +41,7 @@ const STYLE_PALETTES: Record<RoadStyleId, StylePalette> = {
     roadSpeckB: 'rgba(72,78,68,0.12)',
     curb: '#ece5d2',
     marking: 'rgba(246, 242, 228, 0.42)',
-    pad: 48,
+    pad: 42,
     kind: 'avenue',
   },
   pedestrian: {

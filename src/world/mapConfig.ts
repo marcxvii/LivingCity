@@ -2,11 +2,43 @@
  * Shared map geometry & river definition (512 × 512 m, 64 × 64 cells × 8 m).
  * Pure TypeScript — imported by both simulation worker and Three.js renderer for exact alignment!
  */
-export type Landscape = 'valley' | 'lake' | 'peaks';
+export const landscapes = [
+  ['valley', '晴岚河谷'], ['lake', '花湖草甸'], ['peaks', '群峰山潭'],
+  ['forest', '远古秘林'], ['desert', '黄金沙漠与遗迹'], ['glacier', '极地冰川雪峰'],
+  ['volcano', '熔岩火山荒'], ['sky', '云海浮空岛屿'], ['coast', '黄金海岸'],
+] as const;
+export type Landscape = typeof landscapes[number][0];
+
+export function barren(l: Landscape) {
+  return l === 'desert' || l === 'volcano' || l === 'glacier';
+}
+
+// Signed distance from the inner edge of non-buildable high ground.
+export function reliefDistance(x: number, z: number, l?: Landscape) {
+  if (l === 'volcano') return Math.hypot(x + 32, z + 151) - 77;
+  if (l === 'glacier') return Math.min(z + 110 + 14 * Math.sin(x / 19), 153 - z);
+  if (l === 'desert') return Math.min(z + 124 + 16 * Math.sin(x / 29), 116 - z);
+  if (l === 'forest') return z + 147 + 20 * Math.cos(x / 31);
+  return Infinity;
+}
+
+export function terrainClearance(x: number, z: number, l?: Landscape) {
+  return Math.min(lakeDistance(x, z, l), reliefDistance(x, z, l));
+}
 
 // Distance to an irregular shoreline, in metres. The old valley has no inland water.
 export function lakeDistance(x: number, z: number, landscape: Landscape = 'valley') {
   if (landscape === 'valley') return Infinity;
+  const u0 = x + 78;
+  const v0 = z + 68;
+  switch (landscape) {
+    case 'forest': return Math.abs(v0 + 16 * Math.sin(u0 / 23) + 4 * Math.sin(x / 8)) - 8 - 3 * Math.cos(x / 14);
+    case 'desert': return Math.hypot(u0 * 0.58, v0 + 7 * Math.cos(x / 22)) - 21 + 3 * Math.sin(x / 9);
+    case 'glacier': return Math.abs(v0 + 15 * Math.cos(x / 27)) - 16 - 6 * Math.sin(x / 12);
+    case 'volcano': return Math.abs(v0 + 14 * Math.cos(x / 22) + 6 * Math.sin(x / 8)) - 7 - 3 * Math.sin(x / 6);
+    case 'sky': return Math.min(z + 90 + 18 * Math.cos(x / 26), 160 - z, 80 - x, x + 282);
+    case 'coast': return z + 62 + 19 * Math.cos(u0 / 37) + 5 * Math.sin(x / 12);
+  }
   const lake = landscape === 'lake';
   const u = x + (lake ? 53 : 128);
   const v = z + (lake ? 65 : -63);
@@ -54,15 +86,34 @@ export function getRiverHalfWidth(worldZ: number): number {
 }
 
 export function isWaterAtWorld(wx: number, wz: number, landscape?: Landscape): boolean {
+  if (landscape === 'sky') return false;
   const dist = Math.abs(wx - getRiverCenterX(wz));
-  return dist < getRiverHalfWidth(wz) || lakeDistance(wx, wz, landscape) < 0;
+  return dist < getRiverHalfWidth(wz) || (landscape !== 'volcano' && lakeDistance(wx, wz, landscape) < 0);
 }
 
 export function isWaterCell(gx: number, gz: number, landscape?: Landscape): boolean {
   const [wx, wz] = gridToWorldCenter(gx, gz);
   const dist = Math.abs(wx - getRiverCenterX(wz));
   // Small safety bank margin so buildings never overhang steep bank slopes
-  return dist < getRiverHalfWidth(wz) + 5.2 || lakeDistance(wx, wz, landscape) < 10;
+  if (reliefDistance(wx, wz, landscape) < 0) return false;
+  return landscape !== 'sky' && (dist < getRiverHalfWidth(wz) + 5.2 ||
+    (landscape !== 'volcano' && lakeDistance(wx, wz, landscape) < 10));
+}
+
+export function terrainObstacle(gx: number, gz: number, landscape?: Landscape) {
+  const [x, z] = gridToWorldCenter(gx, gz);
+  if (landscape === 'sky') return '浮岛边缘';
+  if (reliefDistance(x, z, landscape) < 10) return '陡坡';
+  if (lakeDistance(x, z, landscape) >= 10) return '晴岚河及河岸';
+  if (landscape === 'volcano') return '熔岩带';
+  if (landscape === 'coast') return '海面和潮间带';
+  return '河湖及岸坡';
+}
+
+export function isTerrainBlocked(gx: number, gz: number, landscape?: Landscape) {
+  const [x, z] = gridToWorldCenter(gx, gz);
+  return terrainClearance(x, z, landscape) < 10 ||
+    (landscape !== 'sky' && Math.abs(x - getRiverCenterX(z)) < getRiverHalfWidth(z) + 5.2);
 }
 
 /** Continuous terrain height function used identically by terrain mesh & scenery placement. */
@@ -75,6 +126,30 @@ export function getTerrainHeight(wx: number, wz: number, landscape?: Landscape):
   const bed = -3.2 * (1 - smoothRamp(rw * 0.42, rw + 9, rDist));
   const edgeDist = Math.max(Math.abs(wx), Math.abs(wz));
   const bluff = smoothRamp(20, 56, wx - rc - rw) * (2.2 + Math.sin(wz * 0.025) * 0.8);
+  if (landscape && !['valley', 'lake', 'peaks'].includes(landscape)) {
+    const shore = lakeDistance(wx, wz, landscape);
+    if (landscape === 'sky') return -105 * (1 - smoothRamp(-19, 1, shore));
+    const depth = landscape === 'coast' ? 7 : 3.4;
+    const basin = -depth * (1 - smoothRamp(landscape === 'coast' ? -23 : -10, 4, shore));
+    const d = -reliefDistance(wx, wz, landscape);
+    const ripple = Math.sin(wx / 11 + wz / 18) * Math.cos(wz / 9);
+    let height = 0;
+    if (landscape === 'glacier') {
+      const ridge = Math.abs(Math.sin(wx / 34 + wz / 37) * Math.sin(wz / 31 - wx / 51));
+      height = smoothRamp(0, 100, d) * (29 + 105 * ridge + 9 * ripple)
+        + smoothRamp(0, 9, d) * (11 + 5 * ripple);
+    } else if (landscape === 'desert') {
+      const phase = wz / 14 + 1.9 * Math.sin(wx / 39) + wx / 44;
+      height = smoothRamp(0, 65, d) * (18 + 13 * Math.sin(phase) - 4 * Math.cos(phase * 2) + 2 * ripple);
+    } else if (landscape === 'volcano') {
+      height = Math.max(0, Math.min(d * 1.05, 63 - Math.max(0, d - 64) * 1.4))
+        * (1 + 0.08 * ripple + 0.045 * Math.sin(wx / 3 + wz / 5));
+    } else if (landscape === 'forest') {
+      height = smoothRamp(0, 100, d) * (36 + 15 * ripple);
+    }
+    const channel = -3.2 * (1 - smoothRamp(rw * 0.42, rw + 5, rDist));
+    return Math.min(channel, basin) + height * smoothRamp(5, 32, bank) * smoothRamp(1, 16, shore);
+  }
   if (edgeDist <= 228) {
     const shore = lakeDistance(wx, wz, landscape);
     return bed + bluff - 2.6 * (1 - smoothRamp(-8, 4, shore));

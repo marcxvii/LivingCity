@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { getTerrainHeight, lakeDistance, worldToGrid, type Landscape } from '../world/mapConfig';
+import { barren, getTerrainHeight, lakeDistance, worldToGrid, type Landscape } from '../world/mapConfig';
 import { cellKey } from '../world/roadNetwork';
 
 // Repack only when the city changes. Keep the same patch positions after undo and reload.
@@ -14,7 +14,7 @@ export function meadow(landscape: Landscape, random: () => number) {
     plant.updateMatrix();
     samples.push({ key: cellKey(cell.x, cell.z), matrix: plant.matrix.clone(), tint });
   }
-  for (let i = 0; i < 3300; i++) {
+  for (let i = 0; i < (barren(landscape) ? 0 : 3300); i++) {
     const central = i < 1200;
     const x = central ? random() * 168 - 156 : random() * 500 - 250;
     const z = (random() - 0.5) * (central ? 134 : 500);
@@ -38,7 +38,7 @@ export function meadow(landscape: Landscape, random: () => number) {
     }
   }
   // Rushes and lily pads follow the actual shore, including its small inlets.
-  if (landscape !== 'valley') {
+  if (landscape === 'lake' || landscape === 'peaks') {
     for (let i = 0; i < 3100; i++) {
       const x = (landscape === 'lake' ? -53 : -128) + random() * 134 - 67;
       const z = (landscape === 'lake' ? -65 : 63) + random() * 90 - 45;
@@ -68,7 +68,7 @@ export function meadow(landscape: Landscape, random: () => number) {
       mesh.setColorAt(mesh.count++, color.setHex(sample.tint));
     }
     mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor!.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }
   return { mesh, update };

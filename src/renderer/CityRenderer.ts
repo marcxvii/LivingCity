@@ -1,9 +1,11 @@
 import { meadow, Showers, type Weather } from './Meadow';
-import type { Landscape } from '../world/mapConfig';
+import { landmarks } from './Landmarks';
+import { selectRoadTextureAndRot } from './roadTile';
+import { barren, type Landscape } from '../world/mapConfig';
 import { atCounter, type CafeCommand, type CafeSeat } from '../simulation/cafe';
 import { getBuildingCenterAndYaw } from '../features/firstPerson/houseWalkGeometry';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BRIDGE_Z, riverbankScenery, valleyGeometry } from './Riverbank';
+import { BRIDGE_Z, riverbankScenery, valleyGeometry, waterSurface } from './Riverbank';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
@@ -18,7 +20,7 @@ import {
   gridToWorldCenter,
   isInsideGrid,
   isScenicGroveAllowed,
-  isWaterCell,
+  isTerrainBlocked,
   MAP_CONFIG,
   worldToGrid,
 } from '../world/mapConfig';
@@ -174,35 +176,8 @@ function mulberry32(seed: number) {
   };
 }
 
-function selectRoadTextureAndRot(mask: number): { key: 'straight' | 'corner' | 'tJunction' | 'cross' | 'deadEnd' | 'isolated'; rotY: number } {
-  const n = (mask & 1) !== 0;
-  const e = (mask & 2) !== 0;
-  const s = (mask & 4) !== 0;
-  const w = (mask & 8) !== 0;
-  const cnt = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
-
-  if (cnt === 4) return { key: 'cross', rotY: 0 };
-  if (cnt === 3) {
-    if (!w) return { key: 'tJunction', rotY: 0 };
-    if (!s) return { key: 'tJunction', rotY: -Math.PI * 0.5 };
-    if (!e) return { key: 'tJunction', rotY: Math.PI };
-    return { key: 'tJunction', rotY: Math.PI * 0.5 };
-  }
-  if (cnt === 2) {
-    if (n && s) return { key: 'straight', rotY: 0 };
-    if (e && w) return { key: 'straight', rotY: Math.PI * 0.5 };
-    if (n && e) return { key: 'corner', rotY: 0 };
-    if (e && s) return { key: 'corner', rotY: -Math.PI * 0.5 };
-    if (s && w) return { key: 'corner', rotY: Math.PI };
-    return { key: 'corner', rotY: Math.PI * 0.5 };
-  }
-  if (cnt === 1) {
-    if (s) return { key: 'deadEnd', rotY: 0 };
-    if (e) return { key: 'deadEnd', rotY: Math.PI * 0.5 };
-    if (n) return { key: 'deadEnd', rotY: Math.PI };
-    return { key: 'deadEnd', rotY: -Math.PI * 0.5 };
-  }
-  return { key: 'isolated', rotY: 0 };
+function needsThreshold(a: RoadStyleId, b?: RoadStyleId) {
+  return b && a !== b && ![a, b].every(s => s === 'avenue' || s === 'modern');
 }
 
 const ALL_MODEL_KEYS = [
@@ -246,8 +221,11 @@ export class CityRenderer {
   private skyUniforms!: SkyUniforms;
   private terrainUniforms!: TerrainUniforms;
   private ground!: THREE.Mesh;
-  private lake!: THREE.Mesh;
+  private water!: THREE.Mesh;
+  private banks = new THREE.Group();
+  private footbridge = new THREE.Group();
   private landscape: Landscape = 'valley';
+  private sites?: ReturnType<typeof landmarks>;
   private field?: ReturnType<typeof meadow>;
   private groves: THREE.InstancedMesh[] = [];
   private showers = new Showers();
@@ -648,22 +626,9 @@ export class CityRenderer {
     const terrain = new THREE.Mesh(geo, terrainMat.mat);
     terrain.receiveShadow = true;
     this.ground = terrain;
-    this.lake = new THREE.Mesh(new THREE.PlaneGeometry(144, 94).rotateX(-Math.PI / 2), createRiverWaterMaterial());
-    this.lake.visible = false;
-    this.scene.add(terrain, this.lake, this.showers.mesh);
-
-    const waterGeo = new THREE.PlaneGeometry(2, size, 2, 370);
-    waterGeo.rotateX(-Math.PI * 0.5);
-    const waterPos = waterGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < waterPos.count; i++) {
-      const z = waterPos.getZ(i);
-      waterPos.setX(i, getRiverCenterX(z) + waterPos.getX(i) * (getRiverHalfWidth(z) + 6));
-    }
-    waterGeo.computeVertexNormals();
-    const water = new THREE.Mesh(waterGeo, createRiverWaterMaterial());
-    water.position.y = MAP_CONFIG.waterLevelY;
-    water.receiveShadow = true;
-    this.scene.add(water);
+    this.water = new THREE.Mesh(waterSurface(geo, 'valley'), createRiverWaterMaterial());
+    this.water.receiveShadow = true;
+    this.scene.add(terrain, this.water, this.showers.mesh);
   }
 
   private buildSubtleGridOverlay(): void {
@@ -771,6 +736,7 @@ export class CityRenderer {
     const details = new THREE.Mesh(mergeGeometries(blocks), trim);
     details.castShadow = details.receiveShadow = true;
     g.add(details);
+    this.footbridge = g;
     this.scene.add(g);
   }
 
@@ -955,7 +921,8 @@ export class CityRenderer {
       placements[pick]!.push({ x: jx, y: h - 0.1, z: jz, s: 0.88 + rand() * 0.92, rot: rand() * Math.PI * 2 });
     }
 
-    this.scene.add(riverbankScenery(rand));
+    this.banks = riverbankScenery(rand);
+    this.scene.add(this.banks);
     this.buildHillsideWoods();
 
     const dummy = new THREE.Object3D();
@@ -998,12 +965,21 @@ export class CityRenderer {
 
   private refreshLandscape(landscape: Landscape = this.geometry.landscape ?? 'valley') {
     if (!this.field || this.landscape !== landscape) {
+      this.sunLight.shadow.needsUpdate = true;
       if (this.landscape !== landscape) {
         this.ground.geometry.dispose();
         this.ground.geometry = valleyGeometry(1480, landscape);
         this.landscape = landscape;
-        this.lake.visible = landscape !== 'valley';
-        this.lake.position.set(landscape === 'lake' ? -53 : -128, MAP_CONFIG.waterLevelY, landscape === 'lake' ? -65 : 63);
+        this.skyUniforms.polar.value = landscape === 'glacier' ? 1 : 0;
+        const ground = createTerrainMaterial(landscape);
+        ground.uniforms.seasonTint.value.copy(this.terrainUniforms.seasonTint.value);
+        ground.uniforms.snowCoverage.value = this.terrainUniforms.snowCoverage.value;
+        this.terrainUniforms = ground.uniforms;
+        for (const m of [this.ground.material].flat()) m.dispose();
+        this.ground.material = ground.mat;
+        this.water.geometry.dispose();
+        this.water.visible = landscape !== 'sky';
+        this.water.geometry = landscape === 'sky' ? new THREE.BufferGeometry() : waterSurface(this.ground.geometry, landscape);
         if (this.hillsideWoodsMesh) {
           this.disposeSceneryMesh(this.hillsideWoodsMesh);
           this.buildHillsideWoods();
@@ -1012,6 +988,9 @@ export class CityRenderer {
       if (this.field) this.disposeSceneryMesh(this.field.mesh);
       this.field = meadow(landscape, mulberry32(21936));
       this.scene.add(this.field.mesh);
+      for (const mesh of this.sites?.meshes ?? []) this.disposeSceneryMesh(mesh);
+      this.sites = landmarks(landscape, mulberry32(24937));
+      for (const mesh of this.sites.meshes) this.scene.add(mesh);
     }
     const occupied = new Set(this.roadSet);
     for (const b of this.geometry.buildings) {
@@ -1020,14 +999,19 @@ export class CityRenderer {
       for (let x = 0; x < w; x++) for (let z = 0; z < d; z++) occupied.add(cellKey(b.gx + x, b.gz + z));
     }
     this.field.update(occupied);
+    this.sites?.update(occupied);
+    this.footbridge.visible = landscape !== 'sky';
+    this.banks.visible = !barren(landscape) && landscape !== 'sky' && landscape !== 'coast';
+    if (this.hillsideWoodsMesh) this.hillsideWoodsMesh.visible = !barren(landscape) && landscape !== 'sky' && landscape !== 'coast';
     const matrix = new THREE.Matrix4();
     for (const mesh of this.groves) {
+      mesh.visible = !barren(landscape);
       for (let i = 0; i < mesh.count; i++) {
         mesh.getMatrixAt(i, matrix);
         const x = matrix.elements[12], z = matrix.elements[14];
         const cell = worldToGrid(x, z);
         const y = getTerrainHeight(x, z, landscape);
-        matrix.elements[13] = occupied.has(cellKey(cell.x, cell.z)) || y < -0.05 ? -30 : y - 0.1;
+        matrix.elements[13] = occupied.has(cellKey(cell.x, cell.z)) || y < -0.05 ? -180 : y - 0.1;
         mesh.setMatrixAt(i, matrix);
       }
       mesh.instanceMatrix.needsUpdate = true;
@@ -1806,6 +1790,7 @@ export class CityRenderer {
     const disposedMats = new Set<THREE.Material>();
     while (this.roadGroup.children.length > 0) {
       const c = this.roadGroup.children.pop()! as THREE.Mesh;
+      if (c instanceof THREE.InstancedMesh) c.dispose();
       if (c.geometry && !disposedGeos.has(c.geometry)) {
         disposedGeos.add(c.geometry);
         c.geometry.dispose();
@@ -1884,13 +1869,13 @@ export class CityRenderer {
       // Crisp warm granite threshold strip where two distinct road styles meet
       if (isInsideGrid(gx + 1, gz)) {
         const eastStyle = styleByKey.get(cellKey(gx + 1, gz));
-        if (eastStyle && eastStyle !== style) {
+        if (needsThreshold(style, eastStyle)) {
           transitions.push({ wx: wx + MAP_CONFIG.cellSize * 0.5, wz, rotY: Math.PI * 0.5 });
         }
       }
       if (isInsideGrid(gx, gz + 1)) {
         const southStyle = styleByKey.get(cellKey(gx, gz + 1));
-        if (southStyle && southStyle !== style) {
+        if (needsThreshold(style, southStyle)) {
           transitions.push({ wx, wz: wz + MAP_CONFIG.cellSize * 0.5, rotY: 0 });
         }
       }
@@ -2338,7 +2323,7 @@ export class CityRenderer {
     }
     return raw.map((c) => {
       const k = cellKey(c.x, c.z);
-      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z, this.geometry.landscape) || occupied.has(k)) return { ...c, status: 'blocked' as const };
+      if (!isInsideGrid(c.x, c.z) || isTerrainBlocked(c.x, c.z, this.geometry.landscape) || occupied.has(k)) return { ...c, status: 'blocked' as const };
       if (this.roadSet.has(k)) return { ...c, status: 'exists' as const };
       return { ...c, status: 'new' as const };
     });
@@ -2480,7 +2465,7 @@ export class CityRenderer {
       let blocked = gx === b.gx && gz === b.gz && rot === b.rotation;
       for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
         const k = cellKey(gx + ix, gz + iz);
-        if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
+        if (!isInsideGrid(gx + ix, gz + iz) || isTerrainBlocked(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
       }
 
       const plan =
@@ -2704,7 +2689,7 @@ export class CityRenderer {
     let blocked = !isCreative && ((def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < cost);
     for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
       const k = cellKey(gx + ix, gz + iz);
-      if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
+      if (!isInsideGrid(gx + ix, gz + iz) || isTerrainBlocked(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
     }
 
     let autoPlan: ReturnType<typeof planAutoRoad> | undefined;
@@ -3348,6 +3333,19 @@ export class CityRenderer {
           this.camTargetDesired.set(lake ? -55 : peaks ? -123 : -72, 0, lake ? -52 : peaks ? 51 : -4);
           this.camDistanceDesired = peaks ? 156 : 122;
           this.camPitchDesired = peaks ? 0.36 : 0.50;
+          if (!lake && !peaks && this.landscape !== 'valley') {
+            this.camTargetDesired.set(-81, 0, -65);
+            this.camDistanceDesired = this.landscape === 'forest' ? 96 : 136;
+            this.camPitchDesired = this.landscape === 'coast' ? 0.57 : 0.42;
+            if (this.landscape === 'sky') {
+              this.camTargetDesired.set(-73, 2, -113);
+              this.camPitchDesired = 0.34;
+            } else if (this.landscape === 'volcano' || this.landscape === 'glacier') {
+              this.camTargetDesired.set(-86, 18, -75);
+              this.camDistanceDesired = 169;
+              this.camPitchDesired = 0.33;
+            }
+          }
         } else {
           const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
           let fx = this.edgeX;
@@ -3692,12 +3690,15 @@ export class CityRenderer {
       this.festivalDecorHandle = null;
     }
     this.seasonalAtmosphere.dispose();
-    for (const mesh of [this.ground, this.lake, this.field?.mesh, this.showers.mesh]) {
+    for (const mesh of [this.ground, this.water, this.field?.mesh, this.showers.mesh, ...(this.sites?.meshes ?? [])]) {
       if (mesh) this.disposeSceneryMesh(mesh);
     }
     this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.residentGroup?.dispose();
+    for (const set of Object.values(this.roadTextures ?? {})) {
+      for (const texture of Object.values(set)) texture.dispose();
+    }
     this.contactShadowTex?.dispose();
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentElement === this.container) {

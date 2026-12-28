@@ -6,7 +6,7 @@ import {
   getRiverHalfWidth,
   gridToWorldCenter,
   isInsideGrid,
-  isWaterCell,
+  isTerrainBlocked,
   MAP_CONFIG,
 } from './mapConfig';
 import { cellKey, keyToCell } from './roadNetwork';
@@ -354,7 +354,10 @@ export function resolveAllRoadStyles(
     const src = getRoadSourceForStyle(roadSources, key);
     let resolved: RoadStyleId;
 
-    if (src === 'auto' && degree <= 1 && f.villaCount > 0 && f.commercialIds.size === 0 && f.modernCount === 0 && f.historicLandmarkCount === 0) {
+    const sharedFrontage = ORTHO_DIRS.some(([dx, dz]) =>
+      isInsideGrid(gx + dx, gz + dz) && (frontages.get(cellKey(gx + dx, gz + dz))?.villaCount ?? 0) > 0);
+    if (src === 'auto' && degree <= 1 && !sharedFrontage && f.villaCount > 0 &&
+        f.commercialIds.size === 0 && f.modernCount === 0 && f.historicLandmarkCount === 0) {
       resolved = 'driveway';
     } else if (f.commercialIds.size > 0 && f.modernCount === 0 && commercialClusterEligible.has(key)) {
       resolved = 'pedestrian';
@@ -613,7 +616,7 @@ export function classifyRoadCells(
   return cells.map((c) => {
     if (!isInsideGrid(c.x, c.z)) return { ...c, status: 'blocked' as const };
     const k = cellKey(c.x, c.z);
-    if (isWaterCell(c.x, c.z, landscape) || occupiedCells.has(k)) return { ...c, status: 'blocked' as const };
+    if (isTerrainBlocked(c.x, c.z, landscape) || occupiedCells.has(k)) return { ...c, status: 'blocked' as const };
     if (roadSet.has(k)) return { ...c, status: 'exists' as const };
     return { ...c, status: 'new' as const };
   });

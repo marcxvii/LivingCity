@@ -14,12 +14,30 @@ export function keyToCell(key: number): { x: number; z: number } {
   return { x: key % g, z: Math.floor(key / g) };
 }
 
+const directions = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+] as const;
+
+// Adjacent parallel streets join at the ends and at actual cross streets.
+// Omit an internal rung only if both streets continue on both sides and
+// neither end of the rung has a through connection. Symmetric under reversal.
+function canTravel(roads: ReadonlySet<number>, x: number, z: number, dx: number, dz: number) {
+  const has = (u: number, v: number) => isInsideGrid(u, v) && roads.has(cellKey(u, v));
+  const nx = x + dx,
+    nz = z + dz;
+  if (!has(nx, nz)) return false;
+  if (has(x - dx, z - dz) || has(nx + dx, nz + dz)) return true;
+  return !(has(x + dz, z + dx) && has(x - dz, z - dx) && has(nx + dz, nz + dx) && has(nx - dz, nz - dx));
+}
+
 export function getRoadBitmask(roads: ReadonlySet<number>, gx: number, gz: number): number {
   let mask = 0;
-  if (roads.has(cellKey(gx, gz - 1)) && isInsideGrid(gx, gz - 1)) mask |= DIR_N;
-  if (roads.has(cellKey(gx + 1, gz)) && isInsideGrid(gx + 1, gz)) mask |= DIR_E;
-  if (roads.has(cellKey(gx, gz + 1)) && isInsideGrid(gx, gz + 1)) mask |= DIR_S;
-  if (roads.has(cellKey(gx - 1, gz)) && isInsideGrid(gx - 1, gz)) mask |= DIR_W;
+  directions.forEach(([dx, dz], i) => {
+    if (canTravel(roads, gx, gz, dx, dz)) mask |= 1 << i;
+  });
   return mask;
 }
 
@@ -32,23 +50,17 @@ export function computeConnectedRoads(roads: ReadonlySet<number>): Set<number> {
   const queue: number[] = [startKey];
   connected.add(startKey);
   let head = 0;
-  const dirs = [
-    [0, -1],
-    [1, 0],
-    [0, 1],
-    [-1, 0],
-  ] as const;
 
   while (head < queue.length) {
     const cur = queue[head++];
     if (cur === undefined) break;
     const { x, z } = keyToCell(cur);
-    for (const [dx, dz] of dirs) {
+    for (const [dx, dz] of directions) {
       const nx = x + dx;
       const nz = z + dz;
       if (!isInsideGrid(nx, nz)) continue;
       const nk = cellKey(nx, nz);
-      if (roads.has(nk) && !connected.has(nk)) {
+      if (!connected.has(nk) && canTravel(roads, x, z, dx, dz)) {
         connected.add(nk);
         queue.push(nk);
       }
@@ -110,19 +122,11 @@ export class RoadPathCache {
     if (hit !== undefined) return hit;
 
     const gScore = new Map<number, number>([[sk, 0]]);
-    const fScore = new Map<number, number>([
-      [sk, Math.abs(goal.x - start.x) + Math.abs(goal.z - start.z)],
-    ]);
+    const fScore = new Map<number, number>([[sk, Math.abs(goal.x - start.x) + Math.abs(goal.z - start.z)]]);
     const cameFrom = new Map<number, number>();
     const open: number[] = [sk];
     const openSet = new Set<number>([sk]);
     const closed = new Set<number>();
-    const dirs = [
-      [0, -1],
-      [1, 0],
-      [0, 1],
-      [-1, 0],
-    ] as const;
 
     let result: Array<{ x: number; z: number }> | null = null;
     while (open.length > 0) {
@@ -153,12 +157,12 @@ export class RoadPathCache {
       closed.add(cur);
       const { x, z } = keyToCell(cur);
       const curG = gScore.get(cur) ?? Infinity;
-      for (const [dx, dz] of dirs) {
+      for (const [dx, dz] of directions) {
         const nx = x + dx;
         const nz = z + dz;
         if (!isInsideGrid(nx, nz)) continue;
         const nk = cellKey(nx, nz);
-        if (!roads.has(nk) || closed.has(nk)) continue;
+        if (closed.has(nk) || !canTravel(roads, x, z, dx, dz)) continue;
         const tentG = curG + 1;
         if (tentG < (gScore.get(nk) ?? Infinity)) {
           cameFrom.set(nk, cur);
