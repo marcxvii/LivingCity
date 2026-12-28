@@ -1087,6 +1087,12 @@ class GameController {
     this.post({ type: 'ACQUIRE_PROPERTY', requestId: reqId, buildingId });
   }
 
+  setBookingsPaused(buildingId: number, paused: boolean): void {
+    const requestId = this.reqSeq++;
+    this.pendingCommands.set(requestId, { kind: 'property' });
+    this.post({ type: 'SET_BOOKINGS_PAUSED', requestId, buildingId, paused });
+  }
+
   setPropertyMode(
     buildingId: number,
     mode: PropertyMode,

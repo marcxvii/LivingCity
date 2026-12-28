@@ -114,7 +114,9 @@ import {
   pickFestivalVenue,
   recordResidentFestivalVisit,
 } from './seasonsAndCivic';
+import { lodging, planTrip } from './travelers';
 import type {
+  Traveler,
   BuildingInstance,
   BusinessSummary,
   CityDiagnostic,
@@ -178,6 +180,11 @@ export function isEditableResidentialDef(defId: BuildingDefId): defId is 'house_
 }
 
 export function getEffectiveHousingCap(b: BuildingInstance): number {
+  if (b.property?.mode === 'short_stay') return 0;
+  return physicalCapacity(b);
+}
+
+function physicalCapacity(b: BuildingInstance): number {
   if (b.customDesign) {
     return validateHouseDesign(b.customDesign).bedCapacity;
   }
@@ -1374,6 +1381,8 @@ export class CitySimulation {
       return { ok: false, code: 'invalid_design', message: firstErr };
     }
 
+    if (b.property?.mode === 'short_stay' && !ev.bedCapacity)
+      return { ok: false, code: 'no_bed', message: '民宿至少要留一张床' };
     const prevDesign = b.customDesign ? structuredClone(b.customDesign) : undefined;
     const baselineDesign = prevDesign ?? (b.defId === 'house_custom' ? createDefaultCustomHouseDesign() : createCompactHouseDesign());
     const prevEval = validateHouseDesign(baselineDesign);
@@ -1468,6 +1477,20 @@ export class CitySimulation {
   ): void {
     const dx = newCx - oldCx;
     const dz = newCz - oldCz;
+
+    for (const t of this.state.travelers ?? []) {
+      if (t.targetBuildingId === null) continue;
+      const target = this.getBuildingById(t.targetBuildingId);
+      if (!target) continue;
+      if (t.stage === 'resting' || t.stage === 'visiting') {
+        if (target.id !== moved.id) continue;
+        t.x += dx;
+        t.z += dz;
+        for (const pt of t.path) { pt.x += dx; pt.z += dz; }
+      } else if (target.id === moved.id || removedRoadKeys.size) {
+        this.assignPathToBuilding(t, target);
+      }
+    }
 
     for (const r of this.state.residents) {
       const insideMoved =
@@ -1791,6 +1814,8 @@ export class CitySimulation {
     const idx = this.state.buildings.findIndex((b) => b.id === buildingId);
     if (idx < 0) return { ok: false, code: 'not_found', message: '建筑不存在' };
     const b = this.state.buildings[idx]!;
+    if (this.state.travelers?.some(t => t.lodgingId === b.id && t.stage !== 'leaving'))
+      return { ok: false, code: 'occupied', message: '已有旅人预订，请等退房后再拆除' };
     if (recordUndo && b.isPreserved) {
       return {
         ok: false,
@@ -1864,7 +1889,7 @@ export class CitySimulation {
       const def = BUILDING_DEFS[b.defId];
       const wasFree = Boolean(b.builtFree);
       const res = this.demolishBuilding(b.id, false);
-      if (!res.ok) return res;
+      if (!res.ok) { this.undoStack.push(action); return res; }
       if (action.addedAutoRoads && action.addedAutoRoads.length > 0) {
         for (const rk of action.addedAutoRoads) {
           if (this.getRoadSource(rk) === 'auto' && !this.lockedRoadSet.has(rk)) {
@@ -2352,7 +2377,7 @@ export class CitySimulation {
     this.pushCityEvent(`居民「${r.name}」${reason}`, inherited ? 'info' : 'warn');
   }
 
-  private assignPathToBuilding(r: Resident, target: BuildingInstance): void {
+  private assignPathToBuilding(r: Resident | Traveler, target: BuildingInstance): boolean {
     const curCell = worldToGrid(r.x, r.z);
     const key = cellKey(curCell.x, curCell.z);
     const originId = this.cellToBuildingId.get(key) ?? r.targetBuildingId;
@@ -2365,6 +2390,7 @@ export class CitySimulation {
     const pts: Array<{ x: number; z: number }> = [];
     if ((origin !== target || this.roadSet.has(key)) && goalRoad && this.roadSet.has(cellKey(startRoad.x, startRoad.z))) {
       const cellPath = this.pathCache.findPath(this.roadSet, startRoad, goalRoad);
+      if (!cellPath && 'stage' in r) return false;
       if (cellPath && cellPath.length > 0) {
         // Keep to the departure side of the street. Intersect the two
         // offset sidewalks at bends instead of cutting through the road.
@@ -2405,9 +2431,10 @@ export class CitySimulation {
     } else pts.push({ x: tx + ((r.id % 3) - 1) * 1.4, z: tz + (((r.id >> 1) % 3) - 1) * 1.2 });
     r.path = pts;
     r.pathIndex = 0;
+    return true;
   }
 
-  private advanceResidentMovement(r: Resident, dtHours: number): void {
+  private advanceResidentMovement(r: Resident | Traveler, dtHours: number): void {
     if (r.pathIndex >= r.path.length) return;
     const speedMult = this.computeTransitMultiplier(r.x, r.z);
     let remaining = r.moveSpeed * speedMult * dtHours;
@@ -2443,6 +2470,7 @@ export class CitySimulation {
       for (const r of this.state.residents) {
         if (r.activity.startsWith('commuting_') || r.activity === 'shopping') this.advanceResidentMovement(r, dt);
       }
+      for (const t of this.state.travelers ?? []) this.advanceResidentMovement(t, dt);
       left -= dt;
       this.state.pendingHours = pending + dt;
       if (this.state.pendingHours >= step - 1e-12) {
@@ -2450,6 +2478,120 @@ export class CitySimulation {
         this.tickEconomy(step);
       }
     }
+  }
+
+  private canVisit(b: BuildingInstance, budget: number) {
+    const price = BUILDING_DEFS[b.defId].itemPrice;
+    return b.roadConnected && b.accessCell && (!price || (budget >= price && b.workerIds.length &&
+      b.businessStatus !== 'suspended' && b.todayCustomers < this.shopLimit(b) && this.freeSeat(b) >= 0));
+  }
+
+  private tickTravelers() {
+    const s = this.state;
+    const now = s.totalHours;
+    const entry = MAP_CONFIG.externalEntryCell;
+    const guests = s.travelers ?? [];
+    s.travelers = guests.filter(t => {
+      if (t.stage === 'leaving') return t.pathIndex < t.path.length;
+      const home = this.getBuildingById(t.lodgingId);
+      const room = home && lodging(home);
+      if (!room || !home) return false;
+      if (!home.roadConnected || !home.accessCell) {
+        if (t.checkoutAt) this.pushCityEvent(`${t.name} 因住处断路提前结束了行程`, 'warn');
+        return false;
+      }
+      const target = t.targetBuildingId === null ? null : this.getBuildingById(t.targetBuildingId);
+      const returnHome = () => {
+        t.stage = 'returning';
+        t.activity = 'commuting_home';
+        return this.assignPathToBuilding(t, home);
+      };
+      if (!target?.roadConnected || !target.accessCell) return returnHome();
+      if (t.checkoutAt) t.stayDaysLeft = Math.max(0, Math.ceil((t.checkoutAt - now) / 24));
+      if (t.pathIndex < t.path.length || now < t.nextActionAt) return true;
+      if (t.stage === 'visiting') return returnHome();
+      if (t.stage === 'outbound') {
+        if (!this.canVisit(target, t.budget) || !t.stayDaysLeft) return returnHome();
+        const price = BUILDING_DEFS[target.defId].itemPrice;
+        if (price) {
+          this.chargeTraveler(t, price);
+          s.today.visitorRetail = round2((s.today.visitorRetail ?? 0) + price);
+          this.recordSale(target, t.name);
+          this.takeShopSeat(t, target);
+        }
+        t.activity = price ? 'shopping' : 'leisure';
+        t.stage = 'visiting';
+        t.visited.push(target.defId);
+        t.satisfaction = Math.min(100, t.satisfaction + 30);
+        t.nextActionAt = now + 2;
+        return true;
+      }
+      if (t.stage === 'arriving') {
+        const fee = room.rate * t.stayDaysLeft;
+        if (fee > t.budget) return false;
+        this.chargeTraveler(t, fee);
+        s.treasury = round2(s.treasury + fee);
+        home.todayRevenue += fee;
+        t.checkoutAt = now + 24 * t.stayDaysLeft;
+      }
+      if (t.stage !== 'resting') {
+        t.stage = 'resting';
+        t.activity = 'home_rest';
+        t.nextActionAt = now + 1;
+        return true;
+      }
+      if (!t.stayDaysLeft) {
+        const route = this.pathCache.findPath(this.roadSet, home.accessCell, entry);
+        if (!route) return false;
+        t.stage = 'leaving';
+        t.activity = 'commuting_leisure';
+        t.targetBuildingId = null;
+        t.pathIndex = 0;
+        t.path = route.map(cell => {
+          const [x, z] = gridToWorldCenter(cell.x, cell.z);
+          return { x, z };
+        });
+        return true;
+      }
+      if (s.hour >= 8 && s.hour < 19) {
+        for (const goal of t.expectations) {
+          if (t.visited.includes(goal)) continue;
+          const place = s.buildings.find(b => b.defId === goal && this.canVisit(b, t.budget));
+          if (!place) continue;
+          t.stage = 'outbound';
+          t.activity = 'commuting_leisure';
+          return this.assignPathToBuilding(t, place);
+        }
+      }
+      return true;
+    });
+
+    if (now < (s.nextArrivalAt ?? 0) || s.hour < 8 || s.hour >= 17) return;
+    const activeGuests = s.travelers;
+    const vacancies = s.buildings.filter(b => {
+      const room = lodging(b);
+      return room && !b.bookingsPaused && b.roadConnected && b.accessCell &&
+        activeGuests.filter(t => t.lodgingId === b.id && t.stage !== 'leaving').length < room.beds;
+    });
+    if (!vacancies.length) return;
+    const available = new Set(s.buildings.filter(b => this.canVisit(b, Infinity)).map(b => b.defId));
+    const id = s.nextTravelerId ?? 1000000;
+    for (let i = 0; i < vacancies.length; i++) {
+      const home = vacancies[(id + i) % vacancies.length]!;
+      const t = planTrip(home, available, id, s.rng.seed ^ Math.imul(id, 2654435761), gridToWorldCenter(entry.x, entry.z));
+      if (!t || !this.assignPathToBuilding(t, home)) continue;
+      s.travelers.push(t);
+      s.nextTravelerId = id + 1;
+      s.nextArrivalAt = now + 3;
+      break;
+    }
+  }
+
+  private chargeTraveler(t: Traveler, amount: number) {
+    t.budget = round2(t.budget - amount);
+    const s = this.state;
+    s.totals.tourism = round2(s.totals.tourism + amount);
+    s.today.tourism = round2(s.today.tourism + amount);
   }
 
   private tickEconomy(dtHours: number): void {
@@ -2460,6 +2602,7 @@ export class CitySimulation {
     this.tickArrivals(dtHours);
     this.tickJobMatching();
     this.tickResidents(dtHours);
+    this.tickTravelers();
 
     if (prevHour < ECONOMY_CONFIG.payrollHour && this.state.hour >= ECONOMY_CONFIG.payrollHour) {
       this.runDailyPayroll();
@@ -2934,6 +3077,8 @@ export class CitySimulation {
   private freeSeat(shop: BuildingInstance) {
     const busy = new Set(this.state.residents.filter(r =>
       r.activity === 'shopping' && r.targetBuildingId === shop.id).map(r => r.shopSeat));
+    for (const t of this.state.travelers ?? [])
+      if (t.activity === 'shopping' && t.targetBuildingId === shop.id) busy.add(t.shopSeat);
     if (this.cafeSeat?.id === shop.id) busy.add(this.cafeSeat.index);
     return shopSeats(shop).findIndex((_,i) => !busy.has(i));
   }
@@ -2987,6 +3132,16 @@ export class CitySimulation {
     }];
   }
 
+  private takeShopSeat(r: Traveler | Resident, shop: BuildingInstance) {
+    r.shopSeat = this.freeSeat(shop);
+    if (shop.defId === 'shop_cafe' && r.shopSeat >= 0) {
+      const seat = shopSeats(shop)[r.shopSeat]!;
+      const aisle = seat.z > 0 ? 4 : 0.6;
+      r.path = [cafePoint(shop,0,aisle), cafePoint(shop,seat.x,aisle), cafePoint(shop,seat.x,seat.z)];
+      r.pathIndex = 0;
+    }
+  }
+
   private completeShopVisit(r: Resident): void {
     const shop = r.targetBuildingId !== null ? this.getBuildingById(r.targetBuildingId) : null;
     if (!shop || !shop.roadConnected || shop.businessStatus === 'suspended' || shop.workerIds.length === 0) {
@@ -3005,14 +3160,7 @@ export class CitySimulation {
     }
     r.wealth = round2(r.wealth - sd.itemPrice);
     this.recordSale(shop, r.name);
-    r.shopSeat = this.freeSeat(shop);
-    if (shop.defId === 'shop_cafe' && r.shopSeat >= 0) {
-      const seat = shopSeats(shop)[r.shopSeat]!;
-      const aisle = seat.z > 0 ? 4 : 0.6;
-      r.path = [cafePoint(shop,0,aisle), cafePoint(shop,seat.x,aisle), cafePoint(shop,seat.x,seat.z)];
-      r.pathIndex = 0;
-    }
-
+    this.takeShopSeat(r, shop);
     r.needs.hunger = clamp(r.needs.hunger + sd.hungerRestore, 0, 100);
     r.needs.fun = clamp(r.needs.fun + sd.funRestore, 0, 100);
     r.needs.social = clamp(r.needs.social + sd.socialBonus * 0.5, 0, 100);
@@ -3541,7 +3689,7 @@ export class CitySimulation {
       this.state.today.incomeTax +
       this.state.today.salesTax +
       this.state.today.propertyTax +
-      this.state.today.tourism;
+      this.state.today.tourism - (this.state.today.visitorRetail ?? 0);
     const netTreasury = round2(taxIn - this.state.today.upkeep);
     const pop = this.state.residents.length;
     const avgHappiness = pop > 0 ? this.state.residents.reduce((s, r) => s + r.happiness, 0) / pop : 0;
@@ -3992,7 +4140,13 @@ export class CitySimulation {
     return { ok: true, code: 'acquired', message: `已购入「${BUILDING_DEFS[b.defId].name}」产权（个人 -$${price} → 公共财政）`, cost: price };
   }
 
-  /** Set residential mode: public, self_use, rent, or sale. */
+  setBookingsPaused(id: number, paused: boolean): CommandResult {
+    const b = this.getBuildingById(id);
+    if (!b || !lodging(b)) return { ok: false, code: 'no_rooms', message: '这里没有短住房间' };
+    b.bookingsPaused = paused;
+    return { ok: true, code: 'bookings', message: paused ? '暂停接单，已预订的旅人仍可入住' : '已恢复接待旅人' };
+  }
+
   setPropertyMode(
     buildingId: number,
     mode: PropertyMode,
@@ -4005,6 +4159,10 @@ export class CitySimulation {
     }
     const val = evaluatePropertyValuation(b, this.getValuationContext());
     const prop = this.ensurePropertyState(b);
+    if (mode === 'short_stay' && (!isEditableResidentialDef(b.defId) || b.residentIds.length || !physicalCapacity(b)))
+      return { ok: false, code: 'unavailable', message: '只能把有床位的空置独栋或自建住宅改成民宿' };
+    if (mode !== 'short_stay' && this.state.travelers?.some(t => t.lodgingId === b.id && t.stage !== 'leaving'))
+      return { ok: false, code: 'occupied', message: '已有旅人预订，请等退房后再更改用途' };
     if (prop.ownerKind === 'resident' && mode !== prop.mode) {
       return { ok: false, code: 'private_owned', message: '该房产已出售给居民业主，受私人产权保护' };
     }
@@ -4044,6 +4202,7 @@ export class CitySimulation {
       this.state.playerHomeBuildingId = null;
     }
 
+    if (mode !== prop.mode) delete b.bookingsPaused;
     prop.mode = mode;
     prop.listedDay = this.state.day;
     if (mode === 'rent') {
@@ -4074,6 +4233,11 @@ export class CitySimulation {
     delete prop.leaseRentDaily;
     delete prop.tenantResidentId;
     delete prop.tenantFamilyId;
+    if (mode === 'short_stay') {
+      prop.lastDecisionNote = '短租民宿每晚 $16，旅人入住时预付房费';
+      this.geometryVersion++;
+      return { ok: true, code: 'short_stay', message: prop.lastDecisionNote };
+    }
     prop.lastDecisionNote = '已恢复公有开放入住';
     this.geometryVersion++;
     return { ok: true, code: 'mode_public', message: `已将「${BUILDING_DEFS[b.defId].name}」恢复开放入住` };
@@ -4783,6 +4947,7 @@ export class CitySimulation {
       residentialSummaries,
       estimatedDailyNet,
       lastFullDayNet: lastHist?.netTreasury ?? 0,
+      travelers: (this.state.travelers ?? []).map(({ path, ...guest }) => guest),
       population: stats.population,
       housingCapacity,
       employedCount: stats.employedCount,
@@ -4863,9 +5028,10 @@ export class CitySimulation {
   }
 
   buildResidentSyncBuffer(): Float32Array {
-    const arr = new Float32Array(this.state.residents.length * RESIDENT_SYNC_STRIDE);
-    for (let i = 0; i < this.state.residents.length; i++) {
-      const r = this.state.residents[i]!;
+    const people = [...this.state.residents, ...(this.state.travelers ?? [])];
+    const arr = new Float32Array(people.length * RESIDENT_SYNC_STRIDE);
+    for (let i = 0; i < people.length; i++) {
+      const r = people[i]!;
       const o = i * RESIDENT_SYNC_STRIDE;
       let heading = 0;
       if (r.pathIndex < r.path.length) {
@@ -4876,12 +5042,12 @@ export class CitySimulation {
       arr[o] = r.id;
       arr[o + 1] = r.x;
       arr[o + 2] = r.z;
-      arr[o + 3] = r.outfitColor;
+      arr[o + 3] = 'stage' in r ? 0xd98542 : r.outfitColor;
       arr[o + 4] = ACTIVITY_CODES[r.activity];
       arr[o + 5] = heading;
-      arr[o + 6] = r.happiness;
-      arr[o + 7] = r.hairColor;
-      arr[o + 8] = r.lifeStage === 'child' ? 0.68 : 1.0;
+      arr[o + 6] = 'stage' in r ? r.satisfaction : r.happiness;
+      arr[o + 7] = 'stage' in r ? 0x57362d : r.hairColor;
+      arr[o + 8] = !('stage' in r) && r.lifeStage === 'child' ? 0.68 : 1.0;
       arr[o + 9] = target?.defId === 'landmark_cathedral' ? 1 : 0;
       arr[o + 10] = target?.id ?? -1;
       arr[o + 11] = r.activity === 'working' && target?.defId === 'shop_cafe' ? -2

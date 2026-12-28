@@ -30,6 +30,7 @@ function round2(n: number): number {
 }
 
 export const PROPERTY_MODE_LABELS: Record<PropertyState['mode'], string> = {
+  short_stay: '短租民宿',
   public: '公有开放',
   self_use: '玩家自住',
   rent: '挂牌出租',

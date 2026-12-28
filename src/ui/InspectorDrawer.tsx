@@ -7,6 +7,7 @@ import { gameController } from '../game/GameController';
 import { useGameStore } from '../game/useGameStore';
 import { getEffectiveHousingCap, isEditableResidentialDef } from '../simulation/cityEngine';
 import { getEffectiveCustomerCap, isCommercialLot, isMixedUseBuilding } from '../simulation/commerce';
+import { lodging, stages } from '../simulation/travelers';
 import { PROPERTY_MODE_LABELS } from '../simulation/realEstate';
 import type { BusinessStatus, ResidentActivity } from '../simulation/types';
 
@@ -74,13 +75,15 @@ export function InspectorDrawer() {
   return (
     <aside
       className={`lc-panel lc-scroll fixed right-3 top-[102px] z-20 w-[316px] overflow-y-auto rounded-2xl p-4 transition-[bottom] duration-150 ${
-        activeCategory ? 'bottom-[292px]' : 'bottom-[104px]'
+        activeCategory ? 'bottom-[356px]' : 'bottom-[104px]'
       }`}
     >
       {b && (() => {
         const def = BUILDING_DEFS[b.defId];
         const status = BIZ_STATUS[b.businessStatus];
         const effCap = getEffectiveHousingCap(b);
+        const room = lodging(b);
+        const guests = hud.travelers.filter(t => t.lodgingId === b.id && t.stage !== 'leaving');
         return (
           <div>
             <div className="flex items-start justify-between gap-2">
@@ -255,7 +258,33 @@ export function InspectorDrawer() {
             )}
 
             <div className="mt-3 space-y-1.5 border-t border-[var(--lc-border)] pt-3 text-[14px]">
-              {def.housingCapacity > 0 && (
+              {room && (
+                <section className="space-y-2" aria-label="短住旅人">
+                  <div className="flex justify-between font-bold">
+                    <span>短住旅人 {guests.length} / {room.beds}</span>
+                    <span>每晚 ${room.rate}</span>
+                  </div>
+                  <p className="text-[13px]">市政今日收到房费 ${b.todayRevenue}，昨日 ${b.lastDayRevenue}</p>
+                  <button type="button" className="lc-btn rounded-lg border px-2 py-1 text-[13px]"
+                    onClick={() => gameController.setBookingsPaused(b.id, !b.bookingsPaused)}>
+                    {b.bookingsPaused ? '恢复接单' : '暂停接单'}
+                  </button>
+                  {b.bookingsPaused ? <p>已暂停接受新预订</p> : !guests.length && <p>{!b.roadConnected ? '先接通进城的路。' :
+                    b.defId === 'lodging_hotel' ? '城里有公园、教堂或音乐厅才会有旅人预订。' :
+                    '旅人会为公园、地标和开门营业的咖啡馆或书店而来。'}</p>}
+                  {guests.map(t => (
+                    <div key={t.id} className="border-t border-[var(--lc-border)] pt-2 text-[13px] leading-5">
+                      <strong className="text-[15px]">{t.name}</strong>　{NATIONALITY_LABELS[t.nationality]} · {t.vocation}
+                      <p>{PERSONALITIES[t.personality].label}，喜欢{t.hobbies.join('、')}</p>
+                      <p>{stages[t.stage]}，{t.stage === 'arriving' ? '预订' : '还住'} {t.stayDaysLeft} 晚</p>
+                      <p className="text-[var(--lc-accent)]">{t.expectations.map(id =>
+                        (t.visited.includes(id) ? '已去过' : '想去') + BUILDING_DEFS[id].name).join('，')}</p>
+                      <p>剩余预算 ${t.budget}　满意度 {t.satisfaction}</p>
+                    </div>
+                  ))}
+                </section>
+              )}
+              {!room && def.housingCapacity > 0 && (
                 <div className="flex justify-between"><span className="text-[var(--lc-ink-muted)]">入住人口</span><span className="tabular-nums font-bold">{b.residentIds.length} / {effCap}</span></div>
               )}
               {def.jobCapacity > 0 && (
@@ -485,7 +514,8 @@ export function InspectorDrawer() {
                           ['self_use', '自住'],
                           ['rent', '出租'],
                           ['sale', '出售'],
-                        ] as const).map(([m, label]) => (
+                          ['short_stay', '短租民宿'],
+                        ] as const).filter(([m]) => m !== 'short_stay' || isEditableResidentialDef(b.defId)).map(([m, label]) => (
                           <button
                             key={m}
                             type="button"

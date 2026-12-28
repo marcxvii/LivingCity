@@ -67,6 +67,7 @@ import {
 import { createAllRoadTextures, createContactShadowTexture, type AllRoadTextures, type RoadShapeKey } from './textures';
 import { buildLandscapeMesh, isProceduralLandscapeDef } from './LandscapeMeshBuilder';
 import {
+  buildLodgingSign,
   buildCommercialPatioAddon,
   buildMixedShophouseMesh,
   computePatioSeatsWorld,
@@ -2138,7 +2139,10 @@ export class CityRenderer {
             fb.position.y = 2.5;
             root.add(fb);
           }
-          if (isCommercialCustom) {
+          if (b.defId === 'lodging_hostel' || b.defId === 'lodging_hotel') {
+            patioAddon = buildLodgingSign(b);
+            root.add(patioAddon);
+          } else if (isCommercialCustom) {
             patioAddon = buildCommercialPatioAddon(b, isNightNow);
             root.add(patioAddon);
           }

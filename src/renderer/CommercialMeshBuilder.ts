@@ -42,6 +42,28 @@ function makeCanvasSignTexture(text: string, bgHex: string, fgHex: string): THRE
   return tex;
 }
 
+export function buildLodgingSign(b: BuildingInstance) {
+  const group = new THREE.Group();
+  const def = BUILDING_DEFS[b.defId];
+  const hostel = b.defId === 'lodging_hostel';
+  const color = hostel ? '#206055' : '#733d46';
+  const z = def.depth * MAP_CONFIG.cellSize / 2 - 0.2;
+  const brass = new THREE.MeshStandardNodeMaterial({color: '#b48d54', roughness: 0.4});
+  for (const x of [-2.7, 2.7]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.11, 3.5, 10), brass);
+    post.position.set(x, 1.75, z);
+    group.add(post);
+  }
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(6, 1.46, 0.18), brass);
+  panel.position.set(0, 3.1, z);
+  group.add(panel);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(5.9, 1.39),
+    new THREE.MeshBasicNodeMaterial({ map: makeCanvasSignTexture(def.name, color, '#fff0cf') }));
+  sign.position.set(0, 3.1, z + 0.1);
+  group.add(sign);
+  return group;
+}
+
 /**
  * Computes local-space chair seat poses along the front (+Z) sidewalk terrace of a building.
  * Each table serves 2 facing chairs; 2/4/6/8 seats -> 1/2/3/4 bistro tables.

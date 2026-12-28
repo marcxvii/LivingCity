@@ -272,6 +272,12 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
       break;
     }
+    case 'SET_BOOKINGS_PAUSED': {
+      const result = sim.setBookingsPaused(msg.buildingId, msg.paused);
+      sendHud();
+      post({ type: 'COMMAND_RESULT', requestId: msg.requestId, result });
+      break;
+    }
     case 'SET_PROPERTY_MODE': {
       const result = sim.setPropertyMode(msg.buildingId, msg.mode, {
         askingRentDaily: msg.askingRentDaily,

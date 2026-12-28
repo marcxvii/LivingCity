@@ -9,6 +9,8 @@ export type BuildingCategory =
 export type BuildingDefId =
   | 'road'
   | 'transit_stop'
+  | 'lodging_hostel'
+  | 'lodging_hotel'
   | 'house_detached'
   | 'house_custom'
   | 'house_townhouse'
@@ -152,6 +154,18 @@ export const BUILDING_DEFS: Record<BuildingDefId, BuildingDef> = {
     id: 'apartment_highrise', name: '高层住宅', shortDesc: '现代古典退台住宅塔楼（正面 16 窗），容 16 人，塑造社区天际线',
     category: 'residential', width: 2, depth: 2, cost: 2100, dailyUpkeep: 18, requiresRoad: true, unlockMilestone: 4,
     housingCapacity: 16, comfort: 78, modelKey: 'apartment_highrise', swatchColor: '#e8dfd0', accentColor: '#4c9684',
+  },
+  lodging_hostel: {
+    ...baseDef,
+    id: 'lodging_hostel', name: '青年旅社', shortDesc: '4 个床位，每晚 $8。学生和背包客喜欢书店和咖啡馆。',
+    category: 'residential', width: 2, depth: 1, cost: 480, dailyUpkeep: 4, requiresRoad: true, unlockMilestone: 0,
+    modelKey: 'house_townhouse', swatchColor: '#ead7ae', accentColor: '#528876',
+  },
+  lodging_hotel: {
+    ...baseDef,
+    id: 'lodging_hotel', name: '精品旅馆', shortDesc: '3 间客房，每晚 $32。公园、教堂和音乐厅能吸引客人。',
+    category: 'residential', width: 2, depth: 2, cost: 1480, dailyUpkeep: 12, requiresRoad: true, unlockMilestone: 2,
+    modelKey: 'house_luxury', swatchColor: '#f5efe2', accentColor: '#4d9988',
   },
   // === Commercial (5) ===
   shop_convenience: {

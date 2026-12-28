@@ -23,7 +23,7 @@ export type GameMode = 'life_economy' | 'creative';
 
 export type BusinessStatus = 'active' | 'no_road' | 'no_staff' | 'struggling' | 'suspended' | 'n_a';
 
-export type PropertyMode = 'public' | 'self_use' | 'rent' | 'sale';
+export type PropertyMode = 'short_stay' | 'public' | 'self_use' | 'rent' | 'sale';
 export type PropertyOwnerKind = 'city' | 'player' | 'resident';
 export type HouseholdArchetypeId = 'graduate' | 'family_with_kids' | 'senior' | 'artist' | 'worker';
 
@@ -132,6 +132,7 @@ export type ResidentActivity =
   | 'commuting_home';
 
 export interface BuildingInstance {
+  bookingsPaused?: boolean;
   id: number;
   defId: BuildingDefId;
   gx: number;
@@ -458,6 +459,7 @@ export interface DailyLedgerSnapshot {
 }
 
 export interface TodayLedger {
+  visitorRetail?: number;
   incomeTax: number;
   salesTax: number;
   propertyTax: number;
@@ -484,7 +486,28 @@ export interface OnboardingStep {
   done: boolean;
 }
 
+export type Traveler = Pick<Resident, 'id' | 'name' | 'personality' | 'x' | 'z' | 'targetBuildingId' |
+  'path' | 'pathIndex' | 'moveSpeed' | 'shopSeat' | 'activity'> & {
+  familyName: string;
+  nationality: ResidentNationality;
+  hobbies: string[];
+  vocation: string;
+  expectations: BuildingDefId[];
+  visited: BuildingDefId[];
+  lodgingId: number;
+  stage: 'arriving' | 'resting' | 'outbound' | 'visiting' | 'returning' | 'leaving';
+  budget: number;
+  initialBudget: number;
+  stayDaysLeft: number;
+  satisfaction: number;
+  checkoutAt: number;
+  nextActionAt: number;
+};
+
 export interface CitySimState {
+  travelers?: Traveler[];
+  nextTravelerId?: number;
+  nextArrivalAt?: number;
   landscape?: Landscape;
   schemaVersion: number;
   cityName: string;
@@ -614,6 +637,7 @@ export interface BusinessSummary {
 }
 
 export interface HudSnapshot {
+  travelers: Omit<Traveler, 'path'>[];
   cityName: string;
   gameMode: GameMode;
   entrepreneurshipEnabled: boolean;
