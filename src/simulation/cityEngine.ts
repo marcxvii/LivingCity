@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import { atCounter, cafeApproach, cafePoint, shopSeats, type CafeCommand, type CafeSeat } from './cafe';
 import {
   BUILDING_DEFS,
@@ -231,6 +232,7 @@ export class CitySimulation {
     cityName = '晴岚湾',
     seed = 20261227,
     gameMode: GameMode = 'life_economy',
+    landscape: Landscape = 'valley',
   ): CitySimulation {
     const starterRoads: number[] = [];
     const starterSources: Record<number, RoadSource> = {};
@@ -242,6 +244,7 @@ export class CitySimulation {
 
     const state: CitySimState = {
       schemaVersion: 2,
+      landscape,
       cityName,
       gameMode,
       creativeFreeRoads: [],
@@ -320,6 +323,7 @@ export class CitySimulation {
   static fromState(raw: CitySimState): CitySimulation {
     const cloned = structuredClone(raw) as CitySimState;
     cloned.schemaVersion = 2;
+    if (cloned.landscape !== 'lake' && cloned.landscape !== 'peaks') cloned.landscape = 'valley';
     cloned.activePolicies = cloned.activePolicies ?? [];
     cloned.arrivalCooldownHours = cloned.arrivalCooldownHours ?? 0;
     cloned.nextFamilyId = cloned.nextFamilyId ?? (cloned.residents.length + 1);
@@ -962,8 +966,8 @@ export class CitySimulation {
       if (!isInsideGrid(c.x, c.z)) {
         return { valid: false, reason: '超出可建设地图范围', cost, roadConnected: false };
       }
-      if (isWaterCell(c.x, c.z)) {
-        return { valid: false, reason: '无法建在晴岚河水面或河岸斜坡上', cost, roadConnected: false };
+      if (isWaterCell(c.x, c.z, this.state.landscape)) {
+        return { valid: false, reason: '无法建在河湖水面或岸边斜坡上', cost, roadConnected: false };
       }
       const k = cellKey(c.x, c.z);
       if (this.roadSet.has(k)) {
@@ -985,6 +989,7 @@ export class CitySimulation {
 
     if (options?.autoRoad && def.requiresRoad) {
       const autoRoad = planAutoRoad({
+        landscape: this.state.landscape,
         roads: this.roadSet,
         connectedRoads: this.connectedRoadSet,
         roadSources: this.roadSourceMap,
@@ -1031,13 +1036,14 @@ export class CitySimulation {
     const cells = getFootprintCells(gx, gz, def.width, def.depth, nextRot);
     for (const c of cells) {
       if (!isInsideGrid(c.x, c.z)) return { valid: false, reason: '超出可建设地图范围' };
-      if (isWaterCell(c.x, c.z)) return { valid: false, reason: '无法移动到晴岚河水面或河岸斜坡上' };
+      if (isWaterCell(c.x, c.z, this.state.landscape)) return { valid: false, reason: '无法移动到河湖水面或岸边斜坡上' };
       const k = cellKey(c.x, c.z);
       if (this.roadSet.has(k)) return { valid: false, reason: '目标位置已有街道，不能重叠放置' };
       const occId = this.cellToBuildingId.get(k);
       if (occId !== undefined && occId !== b.id) return { valid: false, reason: '目标位置已有其他建筑' };
     }
     const autoRoad = planAutoRoad({
+      landscape: this.state.landscape,
       roads: this.roadSet,
       connectedRoads: this.connectedRoadSet,
       roadSources: this.roadSourceMap,
@@ -1242,8 +1248,8 @@ export class CitySimulation {
       if (!isInsideGrid(c.x, c.z)) {
         return { ok: false, code: 'invalid_move', message: '超出可建设地图范围' };
       }
-      if (isWaterCell(c.x, c.z)) {
-        return { ok: false, code: 'invalid_move', message: '无法移动到晴岚河水面或河岸斜坡上' };
+      if (isWaterCell(c.x, c.z, this.state.landscape)) {
+        return { ok: false, code: 'invalid_move', message: '无法移动到河湖水面或岸边斜坡上' };
       }
       const k = cellKey(c.x, c.z);
       if (this.roadSet.has(k)) {
@@ -1258,6 +1264,7 @@ export class CitySimulation {
     let plan: AutoRoadPlan | undefined;
     if (autoRoadEnabled) {
       plan = planAutoRoad({
+        landscape: this.state.landscape,
         roads: this.roadSet,
         connectedRoads: this.connectedRoadSet,
         roadSources: this.roadSourceMap,
@@ -1530,7 +1537,7 @@ export class CitySimulation {
 
     let newCount = 0;
     const cells = raw.map((c) => {
-      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z)) return { ...c, status: 'blocked' as const };
+      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z, this.state.landscape)) return { ...c, status: 'blocked' as const };
       const k = cellKey(c.x, c.z);
       if (this.cellToBuildingId.has(k)) return { ...c, status: 'blocked' as const };
       if (this.roadSet.has(k)) return { ...c, status: 'exists' as const };
@@ -1546,7 +1553,7 @@ export class CitySimulation {
   }
 
   placeRoadCells(rawCells: readonly GridCell[], styleSelection?: RoadStyleSelection): CommandResult {
-    const classified = classifyRoadCells(rawCells, this.roadSet, new Set(this.cellToBuildingId.keys()));
+    const classified = classifyRoadCells(rawCells, this.roadSet, new Set(this.cellToBuildingId.keys()), this.state.landscape);
     const toPlace = classified.filter((c) => c.status === 'new');
     const overrideStyle = styleSelection && styleSelection !== 'auto' ? styleSelection : undefined;
     if (toPlace.length === 0) {
@@ -3879,6 +3886,7 @@ export class CitySimulation {
       0,
     );
     return {
+      landscape: this.state.landscape,
       buildings: this.state.buildings,
       day: this.state.day,
       totalPopulation: this.state.residents.length,

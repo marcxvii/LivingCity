@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 /**
  * Pure real estate valuation, household archetype profiling, explainable viewing,
  * and property comparison module (`02-04`).
@@ -84,14 +85,14 @@ export function getDefaultPropertyState(_b: BuildingInstance, valuation: Propert
 }
 
 /** Distance in grid cells to the nearest Qinglan River water cell (capped at searchRadius + 1). */
-export function distanceToRiverCells(gx: number, gz: number, searchRadius = 8): number {
+export function distanceToRiverCells(gx: number, gz: number, searchRadius = 8, landscape?: Landscape): number {
   let best = searchRadius + 1;
   for (let dz = -searchRadius; dz <= searchRadius; dz++) {
     for (let dx = -searchRadius; dx <= searchRadius; dx++) {
       const cx = gx + dx;
       const cz = gz + dz;
       if (!isInsideGrid(cx, cz)) continue;
-      if (!isWaterCell(cx, cz)) continue;
+      if (!isWaterCell(cx, cz, landscape)) continue;
       const d = Math.hypot(dx, dz);
       if (d < best) best = d;
     }
@@ -100,6 +101,7 @@ export function distanceToRiverCells(gx: number, gz: number, searchRadius = 8): 
 }
 
 export interface ValuationContext {
+  landscape?: Landscape;
   buildings: readonly BuildingInstance[];
   day: number;
   totalPopulation: number;
@@ -128,7 +130,7 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
   const comfortScore = getBuildingEffectiveComfort(b);
 
   // 1. Land value (base lot + proximity to center/river)
-  const riverDist = distanceToRiverCells(b.gx, b.gz, 8);
+  const riverDist = distanceToRiverCells(b.gx, b.gz, 8, ctx.landscape);
   const riverViewBonus = riverDist <= 7 ? Math.round((8 - riverDist) * 14) : 0;
   const landValue = Math.round(def.width * def.depth * 28 + 30);
 
@@ -213,7 +215,7 @@ export function evaluatePropertyValuation(b: BuildingInstance, ctx: ValuationCon
 
   const breakdown: PropertyValuation['breakdown'] = [
     { key: 'land', label: '地块基准地价', value: landValue },
-    { key: 'river', label: riverDist <= 7 ? `晴岚河景 (${riverDist.toFixed(1)}格)` : '晴岚河景（距离较远）', value: riverViewBonus },
+    { key: 'river', label: riverDist <= 7 ? `水景 (${riverDist.toFixed(1)}格)` : '水景（距离较远）', value: riverViewBonus },
     { key: 'structure', label: `建筑与户型 (${areaM2}㎡ / ${bedroomCount}室 / ${bedCapacity}床)`, value: structureValue },
     { key: 'decor', label: `装修与采光 (${windowCount}窗 / 舒适${comfortScore})`, value: decorValue },
     { key: 'school', label: '学校与书香区位', value: schoolBonus },
@@ -435,7 +437,7 @@ export function evaluateHouseForProfile(
     else if (val.quietBonus < 0) blockers.push('紧邻商业/办公区，略显喧闹');
   } else if (profile.archetype === 'artist') {
     score += Math.round(val.riverViewBonus * 0.55 + val.windowCount * 2.5 + val.decorValue * 0.15);
-    if (val.riverViewBonus >= 24) reasons.push('晴岚河景开阔，灵感充沛');
+    if (val.riverViewBonus >= 24) reasons.push('水景开阔，灵感充沛');
     if (val.windowCount >= 5) reasons.push(`采光优良（${val.windowCount} 扇窗）`);
     else if (val.windowCount <= 2) blockers.push('窗户偏少，采光一般');
   } else if (profile.archetype === 'graduate') {

@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
+  mx_noise_float,
   uv,
   vec2,
   vec3,
@@ -94,11 +95,11 @@ export function createRiverWaterMaterial() {
   const w3 = sin(wp.y.mul(0.12).add(time.mul(0.68)));
   const shimmer = w1.mul(0.4).add(w2.mul(0.35)).add(w3.mul(0.25)).mul(0.5).add(0.5);
 
-  const deep = vec3(0.11, 0.44, 0.62);
+  const deep = vec3(0.025, 0.29, 0.47);
   const bank = smoothstep(0.51, 0.84, uv().x.mul(2).sub(1).abs());
   const ripple = sin(wp.y.mul(3.8).add(drift.mul(3)).add(time.mul(1.7)));
   const tint = bank.mul(0.68).add(shimmer.mul(0.26)).add(ripple.mul(0.04));
-  mat.colorNode = mix(deep, vec3(0.36, 0.78, 0.68), tint);
+  mat.colorNode = mix(deep, vec3(0.19, 0.71, 0.56), tint);
   mat.roughnessNode = mix(float(0.08), float(0.22), shimmer);
   mat.emissiveNode = vec3(0.06, 0.16, 0.22).mul(pow(shimmer, float(3.0)).mul(0.34));
   return mat;
@@ -128,11 +129,14 @@ export function createTerrainMaterial(): { mat: THREE.MeshStandardNodeMaterial; 
   const n1 = sin(wp.x.mul(0.026)).mul(cos(wp.y.mul(0.024))).mul(0.5).add(0.5);
   const n2 = sin(wp.x.mul(0.075).add(1.4)).mul(sin(wp.y.mul(0.072).sub(0.8))).mul(0.5).add(0.5);
   const n3 = cos(wp.x.mul(0.16).sub(wp.y.mul(0.14))).mul(0.5).add(0.5);
-  const meadowMix = n1.mul(0.54).add(n2.mul(0.30)).add(n3.mul(0.16));
+  const patches = mx_noise_float(wp.mul(0.049)).mul(0.47);
+  const turf = mx_noise_float(wp.mul(0.46)).mul(0.18);
+  const grain = mx_noise_float(wp.mul(4.8)).mul(0.12);
+  const meadowMix = n1.mul(0.4).add(n2.mul(0.34)).add(n3.mul(0.26)).add(patches).add(turf).add(grain);
 
-  const meadowCool = vec3(0.19, 0.36, 0.13);
-  const meadowBase = vec3(0.26, 0.45, 0.16);
-  const meadowSun = vec3(0.39, 0.56, 0.20);
+  const meadowCool = vec3(0.105, 0.29, 0.09);
+  const meadowBase = vec3(0.235, 0.465, 0.092);
+  const meadowSun = vec3(0.5, 0.64, 0.16);
   let grass = mix(meadowCool, meadowBase, smoothstep(0.18, 0.58, meadowMix));
   grass = mix(grass, meadowSun, smoothstep(0.60, 0.90, meadowMix)).mul(seasonTint);
 
@@ -143,7 +147,7 @@ export function createTerrainMaterial(): { mat: THREE.MeshStandardNodeMaterial; 
   const sand = vec3(0.76, 0.65, 0.45);
   const riverBed = vec3(0.26, 0.42, 0.40);
   let col = mix(riverBed, sand, smoothstep(-2.4, -0.35, wy));
-  col = mix(col, grass, smoothstep(-0.30, 0.18, wy));
+  col = mix(col, grass, smoothstep(-0.46, -0.01, wy));
 
   const stone = vec3(0.50, 0.48, 0.43);
   col = mix(col, stone, smoothstep(0.14, 0.42, slope).mul(smoothstep(1.2, 6.0, wy)));

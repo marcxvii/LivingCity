@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import type { PolicyId } from '../content/policies';
 import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
@@ -294,6 +295,7 @@ class GameController {
       if (state.autoRoadEnabled !== prev.autoRoadEnabled) this.renderer?.setAutoRoadEnabled(state.autoRoadEnabled);
       if (state.roadDrawMode !== prev.roadDrawMode) this.renderer?.setRoadDrawMode(state.roadDrawMode);
       if (state.roadStyleSelection !== prev.roadStyleSelection) this.renderer?.setRoadStyleSelection(state.roadStyleSelection);
+      if (state.weather !== prev.weather && this.renderer) this.renderer.weather = state.weather;
       if (state.lightingMode !== prev.lightingMode) this.renderer?.setLightingMode(state.lightingMode);
       if (state.followResidentId !== prev.followResidentId) {
         this.renderer?.setSelection(this.selectedBuildingId, state.followResidentId);
@@ -342,7 +344,9 @@ class GameController {
       if (e.code === 'Escape') this.closeHouseEditor();
       return;
     }
-    if (store.viewMode !== 'city') {
+    if (store.viewMode !== 'city' || this.renderer?.getViewMode() !== 'city' || store.loading) {
+      if (e.code === 'Space') e.preventDefault();
+      if (store.loading) return;
       if (e.code === 'Escape') this.returnToCityMode();
       return;
     }
@@ -363,8 +367,9 @@ class GameController {
       return;
     }
     if (e.code === 'Space') {
+      if (e.defaultPrevented) return;
       e.preventDefault();
-      this.setSpeed((store.hud?.speed ?? 1) === 0 ? 1 : 0);
+      if (!e.repeat) this.setSpeed((store.hud?.speed ?? 1) === 0 ? 1 : 0);
       return;
     }
     if (e.code === 'KeyR' && (store.tool.kind === 'build' || store.tool.kind === 'move')) {
@@ -469,6 +474,7 @@ class GameController {
         this.renderer?.syncResidents(msg.residents, msg.hour, msg.reset, msg.visualSeason);
         break;
       case 'HUD_SNAPSHOT': {
+        if (this.renderer) this.renderer.day = msg.hud.day;
         const unlockedLen = msg.hud.milestone.unlockedIds.length;
         if (store.started && unlockedLen > this.unlockedCountPrev) {
           this.audio.playMilestone();
@@ -529,7 +535,11 @@ class GameController {
     }
   }
 
-  startNewGame(cityName = '晴岚湾', gameMode?: GameMode, seed = 20261227): void {
+  previewLandscape(landscape: Landscape) {
+    this.renderer?.previewLandscape(landscape);
+  }
+
+  startNewGame(cityName = '晴岚湾', gameMode?: GameMode, seed = 20261227, landscape: Landscape = 'valley'): void {
     const store = useGameStore.getState();
     const mode: GameMode = gameMode ?? store.selectedStartMode;
     this.unlockedCountPrev = 0;
@@ -544,7 +554,7 @@ class GameController {
     this.renderer?.setCameraPose({ targetX: -72, targetZ: -4, distance: 120, yaw: -0.46, pitch: 0.52 });
     store.setActiveCategory('residential');
     store.setTool({ kind: 'build', defId: 'house_detached', rotation: 0 });
-    this.post({ type: 'INIT', cityName, seed, gameMode: mode });
+    this.post({ type: 'INIT', cityName, seed, gameMode: mode, landscape });
     this.post({ type: 'SET_SPEED', speed: 1 });
     this.audio.playMilestone();
   }
@@ -576,8 +586,16 @@ class GameController {
     store.setShowPropertyModal(false);
     this.selectBuilding(null);
     this.selectResident(null);
-    await this.renderer.enterFirstPersonCity(options);
+    store.setFollowResidentId(null);
     store.setViewMode('first_person_city');
+    const renderer = this.renderer;
+    try {
+      await renderer.enterFirstPersonCity(options);
+    } catch (error) {
+      if (renderer === this.renderer) this.returnToCityMode();
+      store.pushToast('无法进入街景，' + String(error), 'error');
+      return;
+    }
     this.audio.playClick();
   }
 

@@ -4,6 +4,7 @@ dist-ssr
 *.local
 .DS_Store
 tests/screenshots/*.png
+tests/screenshots/landscape_*.jpg
 !tests/screenshots/README.md
 playwright-report
 test-results

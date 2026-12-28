@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import type { BuildingDefId } from '../content/buildings';
 import type { PolicyId } from '../content/policies';
 import type {
@@ -16,6 +17,7 @@ import type { CommercialDesign } from '../content/commercial';
 import type { CitySpecialtyId, FestivalKind, SeasonId } from '../content/seasonsAndCivic';
 
 export interface WorldGeometrySnapshot {
+  landscape?: Landscape;
   version: number;
   roads: number[];
   connectedRoads: number[];
@@ -28,7 +30,7 @@ export interface WorldGeometrySnapshot {
 export type WorkerInboundMessage =
   | { type: 'CAFE'; command: import('../simulation/cafe').CafeCommand }
   | { type: 'HOME_ACTION'; command: import('../simulation/homeVisit').HomeCommand }
-  | { type: 'INIT'; cityName: string; seed?: number; gameMode?: GameMode }
+  | { type: 'INIT'; landscape?: Landscape; cityName: string; seed?: number; gameMode?: GameMode }
   | { type: 'LOAD_STATE'; state: CitySimState }
   | { type: 'SET_SPEED'; speed: SimSpeed }
   | { type: 'SET_GAME_MODE'; requestId: number; gameMode: GameMode }

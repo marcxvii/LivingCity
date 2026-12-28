@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { MAP_CONFIG } from '../world/mapConfig';
 import { RESIDENT_SYNC_STRIDE } from '../simulation/cityEngine';
 
 interface Walker {
@@ -17,8 +18,8 @@ interface Walker {
   stride: number;
 }
 
-// At most 3 core shapes, 2 hairstyle/hat parts, 5 details and 7 per side.
-const PARTS_PER_PERSON = 24;
+// Upper bound includes close-up features, both articulated limbs and accessories.
+const PARTS_PER_PERSON = 52;
 const sides = [-1, 1];
 const skin = [0xf5c298, 0xd99a72, 0xffd4ab, 0x995e44];
 const trousers = [0x324660, 0x665147, 0x394c49];
@@ -204,6 +205,10 @@ export class StreetResidents extends THREE.Group {
       w.phase += Math.min(travel * 4.5, dt * 11);
       w.stride += (Math.min(1, travel / Math.max(dt, 0.001)) - w.stride) * blend;
       this.rootPose.position.set(w.curX, 0.17, w.curZ);
+      if (walking) {
+        this.rootPose.position.x += this.sidewalkOffset(w.curX, w.id) * Math.abs(Math.cos(w.heading));
+        this.rootPose.position.z += this.sidewalkOffset(w.curZ, w.id) * Math.abs(Math.sin(w.heading));
+      }
       this.rootPose.rotation.y = w.heading;
       this.rootPose.scale.setScalar(w.scale);
       this.rootPose.updateMatrix();
@@ -218,17 +223,26 @@ export class StreetResidents extends THREE.Group {
   }
 
   private part(id: number, color: number, x: number, y: number, z: number,
-               width: number, height: number, depth: number, tilt = 0) {
+               width: number, height: number, depth: number, tilt = 0, roll = 0) {
     const p = this.joint;
     p.position.set(x, y, z);
     p.scale.set(width, height, depth);
-    p.rotation.x = tilt;
+    p.rotation.set(tilt, 0, roll);
     p.updateMatrix();
     p.matrix.premultiply(this.rootPose.matrix);
     const index = this.parts.count++;
     this.parts.setMatrixAt(index, p.matrix);
     this.parts.setColorAt(index, this.color.setHex(color));
     this.owners[index] = id;
+  }
+
+  // Split the visible sidewalk into two files. Fade the small lateral offset
+  // toward entrances without changing authoritative route lengths or arrival times.
+  private sidewalkOffset(position: number, id: number) {
+    const size = MAP_CONFIG.cellSize;
+    const local = position - (Math.floor(position / size) + 0.5) * size;
+    const weight = 1 - THREE.MathUtils.smoothstep(Math.abs(Math.abs(local) - 3.06), 0.09, 0.63);
+    return Math.sign(local) * weight * (id % 2 ? 0.39 : -0.32);
   }
 
   private draw(w: Walker, near: boolean, seated = false) {
@@ -242,20 +256,40 @@ export class StreetResidents extends THREE.Group {
     const swing = seated ? 0 : Math.sin(phase) * stride;
     const head = 1.42 + rise;
     const width = style === 0 ? 0.27 : 0.235;
-    this.part(id, outfit, 0, 0.93 + rise, 0, width, 0.38, 0.19);
-    this.part(id, face, 0, head, 0, 0.238, 0.254, 0.23);
-    this.part(id, hair, 0, head + 0.116, -0.038, 0.256, 0.188, 0.246);
+    this.part(id, outfit, 0, 0.974 + rise, 0, width, 0.315, 0.19);
+    this.part(id, face, 0, head, 0, 0.216, 0.25, 0.217);
+    this.part(id, hair, 0, head + 0.116, -0.038, 0.232, 0.175, 0.226);
     if (style === 1) this.part(id, hair, 0, head + 0.22, -0.18, 0.13, 0.14, 0.13);
     if (style === 2) {
       this.part(id, cream, 0, head + 0.19, 0, 0.34, 0.036, 0.34);
       this.part(id, cream, 0, head + 0.26, 0, 0.232, 0.124, 0.228);
     }
-    if (style === 3) this.part(id, hair, 0, head - 0.018, -0.145, 0.262, 0.26, 0.15);
+    if (style === 3) this.part(id, hair, 0, head - 0.018, -0.145, 0.235, 0.31, 0.15);
     if (style === 4) this.part(id, outfit, 0, 0.72 + rise, 0, 0.29, 0.22, 0.235);
     if (near) {
-      this.part(id, cream, 0, head - 0.222, 0, 0.194, 0.075, 0.19);
+      this.part(id, outfit, 0, 1.14 + rise, 0, width * 1.2, 0.101, 0.136);
+      this.part(id, style === 4 ? outfit : pants, 0, 0.703 + rise, 0, width * 0.95, 0.141, 0.17);
+      this.part(id, cream, 0, head - 0.222, 0, 0.154, 0.066, 0.154);
       this.part(id, cream, 0, 1.058 + rise, 0.18, 0.023, 0.023, 0.018);
-      this.part(id, hair, -0.088, head + 0.14, 0.165, 0.146, 0.082, 0.068);
+      this.part(id, hair, -0.088, head + 0.14, 0.165, 0.132, 0.071, 0.062, 0, 0.28);
+      const accent = [0xe48c47, 0x456785, 0x9d4839, 0x37746b, 0xe1a449][style]!;
+      this.part(id, face, 0, head - 0.054, 0.21, 0.027, 0.034, 0.025);
+      this.part(id, 0x953f36, 0, head - 0.105, 0.196, 0.041, 0.009, 0.009);
+      this.part(id, accent, 0, 0.798 + rise, 0, width * 0.985, 0.046, 0.187);
+      if (style === 2) this.part(id, accent, 0, head + 0.236, 0, 0.24, 0.039, 0.236);
+      if (style === 3) this.part(id, accent, 0, 1.184 + rise, 0, 0.198, 0.079, 0.18);
+      for (const side of sides) {
+        const x = side * 0.081;
+        this.part(id, face, side * 0.209, head - 0.022, 0, 0.036, 0.055, 0.041);
+        this.part(id, hair, side * 0.186, head + 0.067, 0.05, 0.042, 0.112, 0.091);
+        this.part(id, hair, x, head + 0.047, 0.199, 0.045, 0.011, 0.012, 0, -side * 0.16);
+        this.part(id, 0xfff9ed, x, head - 0.01, 0.195, 0.038, 0.033, 0.022);
+        this.part(id, 0x362525, x, head - 0.01, 0.213, 0.024, 0.027, 0.014);
+        this.part(id, 0xffffff, x - 0.007, head + 0.005, 0.225, 0.009, 0.009, 0.006);
+        this.part(id, 0x953f36, side * 0.035, head - 0.099, 0.193, 0.018, 0.007, 0.008, 0, side * 0.48);
+        this.part(id, style === 3 ? accent : cream, side * 0.067, 1.135 + rise, 0.147, 0.034, 0.087, 0.025, -0.42, -side * 0.58);
+        if (style === 4) this.part(id, hair, side * 0.198, head + 0.164, -0.08, 0.095, 0.098, 0.098);
+      }
       if (style === 0 || style === 2) {
         this.part(id, leather, 0, 0.96 + rise, -0.19, 0.185, 0.226, 0.105);
         this.part(id, 0xbe7942, 0, 1.02 + rise, -0.245, 0.176, 0.115, 0.068);
@@ -267,7 +301,6 @@ export class StreetResidents extends THREE.Group {
         // Relaxed arms reaching toward bistro table cup
         this.part(id, outfit, side * width, 0.96, 0.14, 0.094, 0.24, 0.103, -0.95);
         this.part(id, face, side * width * 0.9, 0.9, 0.28, 0.081, 0.09, 0.086);
-        this.part(id, 0x32242a, side * 0.089, head - 0.012, 0.214, 0.023, 0.033, 0.016);
         // Horizontal thighs forward over chair edge + vertical shins resting on terrace
         this.part(id, pants, x, 0.62, 0.17, 0.112, 0.22, 0.12, Math.PI * 0.5);
         this.part(id, pants, x, 0.36, 0.3, 0.095, 0.22, 0.098, 0);
@@ -284,7 +317,7 @@ export class StreetResidents extends THREE.Group {
         this.part(id, pants, x, 0.37, foot / 2, 0.107, 0.37, 0.115, -step * 0.32);
         continue;
       }
-      this.part(id, 0x32242a, side * 0.089, head - 0.012, 0.214, 0.023, 0.033, 0.016);
+      this.part(id, cream, side * width, 1.196 + rise - 0.378 * Math.cos(arm), -0.378 * Math.sin(arm), 0.085, 0.041, 0.09, arm);
       const knee = foot / 2 + lift * 0.95;
       this.part(id, pants, x, 0.56 + rise, knee / 2, 0.112, 0.238, 0.119, -Math.atan2(knee, 0.34));
       this.part(id, pants, x, 0.26 + lift, (knee + foot) / 2, 0.092, 0.208, 0.096, Math.atan2(knee - foot, 0.32));

@@ -2,6 +2,19 @@
  * Shared map geometry & river definition (512 × 512 m, 64 × 64 cells × 8 m).
  * Pure TypeScript — imported by both simulation worker and Three.js renderer for exact alignment!
  */
+export type Landscape = 'valley' | 'lake' | 'peaks';
+
+// Distance to an irregular shoreline, in metres. The old valley has no inland water.
+export function lakeDistance(x: number, z: number, landscape: Landscape = 'valley') {
+  if (landscape === 'valley') return Infinity;
+  const lake = landscape === 'lake';
+  const u = x + (lake ? 53 : 128);
+  const v = z + (lake ? 65 : -63);
+  const radius = lake ? 30 : 19;
+  return Math.hypot(u * (lake ? 0.58 : 1.18), v + 5 * Math.sin(u / 13))
+    - radius - 2.6 * Math.sin(z / 8 + x / 11) - 1.4 * Math.cos(x / 6);
+}
+
 export const MAP_CONFIG = {
   gridSize: 64,
   cellSize: 8,
@@ -40,20 +53,20 @@ export function getRiverHalfWidth(worldZ: number): number {
   return MAP_CONFIG.riverWidthHalf + Math.sin(worldZ * 0.021) * 4.5;
 }
 
-export function isWaterAtWorld(wx: number, wz: number): boolean {
+export function isWaterAtWorld(wx: number, wz: number, landscape?: Landscape): boolean {
   const dist = Math.abs(wx - getRiverCenterX(wz));
-  return dist < getRiverHalfWidth(wz);
+  return dist < getRiverHalfWidth(wz) || lakeDistance(wx, wz, landscape) < 0;
 }
 
-export function isWaterCell(gx: number, gz: number): boolean {
+export function isWaterCell(gx: number, gz: number, landscape?: Landscape): boolean {
   const [wx, wz] = gridToWorldCenter(gx, gz);
   const dist = Math.abs(wx - getRiverCenterX(wz));
   // Small safety bank margin so buildings never overhang steep bank slopes
-  return dist < getRiverHalfWidth(wz) + 5.2;
+  return dist < getRiverHalfWidth(wz) + 5.2 || lakeDistance(wx, wz, landscape) < 10;
 }
 
 /** Continuous terrain height function used identically by terrain mesh & scenery placement. */
-export function getTerrainHeight(wx: number, wz: number): number {
+export function getTerrainHeight(wx: number, wz: number, landscape?: Landscape): number {
   const rc = getRiverCenterX(wz);
   const rw = getRiverHalfWidth(wz);
   const rDist = Math.abs(wx - rc);
@@ -62,7 +75,10 @@ export function getTerrainHeight(wx: number, wz: number): number {
   const bed = -3.2 * (1 - smoothRamp(rw * 0.42, rw + 9, rDist));
   const edgeDist = Math.max(Math.abs(wx), Math.abs(wz));
   const bluff = smoothRamp(20, 56, wx - rc - rw) * (2.2 + Math.sin(wz * 0.025) * 0.8);
-  if (edgeDist <= 228) return bed + bluff;
+  if (edgeDist <= 228) {
+    const shore = lakeDistance(wx, wz, landscape);
+    return bed + bluff - 2.6 * (1 - smoothRamp(-8, 4, shore));
+  }
 
   // Fade the east bluff into the rim and gradually close the valley beyond the map.
   const s = smoothRamp(228, 488, edgeDist);
@@ -71,7 +87,9 @@ export function getTerrainHeight(wx: number, wz: number): number {
     Math.sin(wx * 0.005 - wz * 0.006) * 16 +
     24;
   const rise = Math.max(smoothRamp(9, 80, bank), smoothRamp(430, 630, Math.abs(wz)));
-  return bed + bluff * (1 - s) + s * rise * Math.max(5, hills);
+  return bed + bluff * (1 - s) + s * rise * Math.max(5, hills) * (landscape === 'peaks' ? 2.8 : 1)
+    + smoothRamp(257, 370, edgeDist) * rise *
+      (landscape === 'peaks' ? 82 : 26) * Math.abs(Math.sin(wx / 58) * Math.cos(wz / 67));
 }
 
 function smoothRamp(start: number, end: number, value: number): number {

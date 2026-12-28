@@ -1,29 +1,33 @@
+import type { Landscape } from '../world/mapConfig';
 import * as THREE from 'three/webgpu';
 import { getRiverCenterX, getRiverHalfWidth, getTerrainHeight, isWaterCell, MAP_CONFIG, worldToGrid } from '../world/mapConfig';
 
 export const BRIDGE_Z = -36;
 
 // Follow both banks with metre-wide strips. Keep the flat plateau and valley rim coarse.
-export function valleyGeometry(size: number) {
+export function valleyGeometry(size: number, landscape?: Landscape) {
   const half = size / 2;
-  const rows = 370;
+  const rows = 430;
   const columns: number[] = [];
   const vertices: number[] = [];
   for (let row = 0; row <= rows; row++) {
-    const z = size * row / rows - half;
+    const t = row - rows / 2;
+    const z = Math.sign(t) * (Math.abs(t) <= 60 ? Math.abs(t) * 2 : 120 + (Math.abs(t) - 60) * (half - 120) / (rows / 2 - 60));
     const center = getRiverCenterX(z);
     const width = getRiverHalfWidth(z);
     columns.length = 0;
     function strip(start: number, end: number, count: number) {
       for (let i = 0; i < count; i++) columns.push(start + (end - start) * i / count);
     }
-    strip(-half, center - width - 12, 80);
+    strip(-half, -180, 70);
+    strip(-180, 20, 100);
+    strip(20, center - width - 12, 28);
     strip(center - width - 12, center - width + 6, 18);
     strip(center - width + 6, center + width - 6, 8);
     strip(center + width - 6, center + width + 12, 18);
     strip(center + width + 12, half, 56);
     columns.push(half);
-    for (const x of columns) vertices.push(x, getTerrainHeight(x, z), z);
+    for (const x of columns) vertices.push(x, getTerrainHeight(x, z, landscape), z);
   }
   const geometry = new THREE.PlaneGeometry(size, size, columns.length - 1, rows);
   geometry.attributes.position!.array.set(vertices);

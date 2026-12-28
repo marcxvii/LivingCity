@@ -1,3 +1,5 @@
+import { meadow, Showers, type Weather } from './Meadow';
+import type { Landscape } from '../world/mapConfig';
 import { atCounter, type CafeCommand, type CafeSeat } from '../simulation/cafe';
 import { getBuildingCenterAndYaw } from '../features/firstPerson/houseWalkGeometry';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -243,6 +245,21 @@ export class CityRenderer {
   private rimLight!: THREE.DirectionalLight;
   private skyUniforms!: SkyUniforms;
   private terrainUniforms!: TerrainUniforms;
+  private ground!: THREE.Mesh;
+  private lake!: THREE.Mesh;
+  private landscape: Landscape = 'valley';
+  private field?: ReturnType<typeof meadow>;
+  private groves: THREE.InstancedMesh[] = [];
+  private showers = new Showers();
+  weather: Weather = 'auto';
+  day = 1;
+
+  private get skyWeather() {
+    if (this.weather !== 'auto') return this.weather;
+    if (this.day % 3 === 2 && this.simHour >= 12 && this.simHour < 16 && this.activeSeason !== 'winter') return 'rain';
+    return this.day % 2 === 0 && this.simHour < 8 ? 'mist' : 'clear';
+  }
+
   private seasonalAtmosphere = new SeasonalAtmosphere();
   private activeSeason: SeasonId = 'spring';
   private hillsideWoodsMesh: THREE.InstancedMesh | null = null;
@@ -315,6 +332,7 @@ export class CityRenderer {
   private viewMode: ViewMode = 'city';
   private cityWalkPhysics = new CityWalkPhysics();
   private cathedralScene: CathedralInteriorScene | null = null;
+  private ignoreFirstMove = true;
   private fpYaw = 0;
   private fpPitch = 0;
   private fpPos = new THREE.Vector3(-72, 1.9, -4);
@@ -466,7 +484,7 @@ export class CityRenderer {
   }
 
   private setupLighting(): void {
-    this.hemiLight = new THREE.HemisphereLight(0x98c8f2, 0x7c6744, 0.58);
+    this.hemiLight = new THREE.HemisphereLight(0xd6ecff, 0xffd6a6, 0.58);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffdca0, 2.25);
@@ -502,7 +520,9 @@ export class CityRenderer {
             : this.simHour;
 
     // 0 = midnight, 1 = bright noon
-    const daylight = Math.max(0, Math.min(1, Math.sin(((h - 5.5) / 13.5) * Math.PI)));
+    const daylight = Math.pow(Math.max(0, Math.sin(((h - 5.5) / 13.5) * Math.PI)), 0.48);
+    const wet = this.skyWeather === 'rain';
+    const mist = this.skyWeather === 'mist';
     const duskFactor = Math.max(0, 1 - Math.abs(h - 18.0) / 2.2) + Math.max(0, 1 - Math.abs(h - 6.2) / 1.8);
     const dusk = Math.min(1, duskFactor);
     const night = Math.max(0, Math.min(1, 1 - daylight * 1.4));
@@ -511,7 +531,7 @@ export class CityRenderer {
     const zDay = new THREE.Color(sp.zenith[0], sp.zenith[1], sp.zenith[2]);
     const zNight = new THREE.Color(0.03, 0.06, 0.16);
     const zDusk = new THREE.Color(0.18, 0.24, 0.46);
-    const mDay = new THREE.Color(sp.midSky[0], sp.midSky[1], sp.midSky[2]);
+    const mDay = new THREE.Color(sp.midSky[0] * 0.48, sp.midSky[1] * 0.87, sp.midSky[2]);
     const mNight = new THREE.Color(0.07, 0.13, 0.28);
     const hDay = new THREE.Color(sp.horizon[0], sp.horizon[1], sp.horizon[2]);
     const hDusk = new THREE.Color(0.96, 0.64, 0.46);
@@ -530,11 +550,17 @@ export class CityRenderer {
     (this.scene.fog as THREE.FogExp2).color.copy(this.skyUniforms.horizon.value);
     (this.scene.background as THREE.Color).copy(this.skyUniforms.midSky.value);
 
-    this.sunLight.intensity = 0.36 + daylight * (this.activeSeason === 'winter' ? 1.72 : 1.88) + dusk * 0.42;
+    (this.scene.fog as THREE.FogExp2).density = mist ? 0.0038 : wet ? 0.00225 : 0.00105;
+    if (wet || mist) {
+      this.skyUniforms.zenith.value.lerp(this.skyUniforms.horizon.value, wet ? 0.86 : 0.46);
+      this.skyUniforms.midSky.value.lerp(this.skyUniforms.horizon.value, 0.65);
+      this.skyUniforms.sunStrength.value *= 0.24;
+    }
+    this.sunLight.intensity = 0.36 + daylight * (wet ? 1.12 : mist ? 2.2 : 3.12) + dusk * 0.42;
     this.sunLight.color.setHex(0x6f91d8).lerp(new THREE.Color(sp.sunColor), Math.max(daylight, dusk * 0.8)).lerp(new THREE.Color(0xff9b54), dusk * 0.72);
-    this.hemiLight.intensity = 0.24 + daylight * (this.activeSeason === 'winter' ? 0.44 : 0.36);
-    this.rimLight.intensity = 0.26 + night * 0.22;
-    this.renderer.toneMappingExposure = this.viewMode === 'cathedral_interior' ? 1.0 : 0.88 + daylight * 0.08 + night * 0.10;
+    this.hemiLight.intensity = 0.24 + daylight * (wet ? 1.52 : 1.14);
+    this.rimLight.intensity = 0.26 + daylight * 0.36 + night * 0.22;
+    this.renderer.toneMappingExposure = this.viewMode === 'cathedral_interior' ? 1.0 : 0.88 + daylight * 0.21 + night * 0.10;
 
     if (this.terrainUniforms) {
       this.terrainUniforms.seasonTint.value.setRGB(sp.terrainTint[0], sp.terrainTint[1], sp.terrainTint[2]);
@@ -621,7 +647,10 @@ export class CityRenderer {
     this.terrainUniforms = terrainMat.uniforms;
     const terrain = new THREE.Mesh(geo, terrainMat.mat);
     terrain.receiveShadow = true;
-    this.scene.add(terrain);
+    this.ground = terrain;
+    this.lake = new THREE.Mesh(new THREE.PlaneGeometry(144, 94).rotateX(-Math.PI / 2), createRiverWaterMaterial());
+    this.lake.visible = false;
+    this.scene.add(terrain, this.lake, this.showers.mesh);
 
     const waterGeo = new THREE.PlaneGeometry(2, size, 2, 370);
     waterGeo.rotateX(-Math.PI * 0.5);
@@ -877,7 +906,7 @@ export class CityRenderer {
         const rim = Math.max(Math.abs(x), Math.abs(z));
         if (rim < 268 || rim > 715 || Math.abs(x - getRiverCenterX(z)) < getRiverHalfWidth(z) + 14) continue;
         const r = (2.6 + rand() * 3.4) * Math.min(1, 0.48 + (rim - 268) / 125);
-        tree.position.set(x, getTerrainHeight(x, z) - 0.4, z);
+        tree.position.set(x, getTerrainHeight(x, z, this.landscape) - 0.4, z);
         tree.scale.set(r, r * (2 + rand() * 1.6), r * 0.9);
         tree.rotation.set(0, rand() * Math.PI, rand() * 0.3 - 0.15);
         tree.updateMatrix();
@@ -955,10 +984,62 @@ export class CityRenderer {
           im.setMatrixAt(idx, dummy.matrix);
         });
         im.instanceMatrix.needsUpdate = true;
+        this.groves.push(im);
         this.scene.add(im);
       });
     }
+    this.refreshLandscape();
     this.sunLight.shadow.needsUpdate = true;
+  }
+
+  public previewLandscape(landscape: Landscape) {
+    if (this.titleOrbit) this.refreshLandscape(landscape);
+  }
+
+  private refreshLandscape(landscape: Landscape = this.geometry.landscape ?? 'valley') {
+    if (!this.field || this.landscape !== landscape) {
+      if (this.landscape !== landscape) {
+        this.ground.geometry.dispose();
+        this.ground.geometry = valleyGeometry(1480, landscape);
+        this.landscape = landscape;
+        this.lake.visible = landscape !== 'valley';
+        this.lake.position.set(landscape === 'lake' ? -53 : -128, MAP_CONFIG.waterLevelY, landscape === 'lake' ? -65 : 63);
+        if (this.hillsideWoodsMesh) {
+          this.disposeSceneryMesh(this.hillsideWoodsMesh);
+          this.buildHillsideWoods();
+        }
+      }
+      if (this.field) this.disposeSceneryMesh(this.field.mesh);
+      this.field = meadow(landscape, mulberry32(21936));
+      this.scene.add(this.field.mesh);
+    }
+    const occupied = new Set(this.roadSet);
+    for (const b of this.geometry.buildings) {
+      const def = BUILDING_DEFS[b.defId];
+      const { w, d } = getFootprintSize(def.width, def.depth, b.rotation);
+      for (let x = 0; x < w; x++) for (let z = 0; z < d; z++) occupied.add(cellKey(b.gx + x, b.gz + z));
+    }
+    this.field.update(occupied);
+    const matrix = new THREE.Matrix4();
+    for (const mesh of this.groves) {
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        const x = matrix.elements[12], z = matrix.elements[14];
+        const cell = worldToGrid(x, z);
+        const y = getTerrainHeight(x, z, landscape);
+        matrix.elements[13] = occupied.has(cellKey(cell.x, cell.z)) || y < -0.05 ? -30 : y - 0.1;
+        mesh.setMatrixAt(i, matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+  }
+
+  private disposeSceneryMesh(mesh: THREE.Mesh) {
+    this.scene.remove(mesh);
+    if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
+    mesh.geometry.dispose();
+    for (const material of [mesh.material].flat()) material.dispose();
   }
 
   private rebuildCommuterCars(): void {
@@ -1124,6 +1205,8 @@ export class CityRenderer {
     this.clearActiveWalkHouseState();
     this.edgeX = this.edgeZ = 0;
     this.overCanvas = false;
+    this.keys.clear();
+    this.ignoreFirstMove = true;
     this.viewMode = 'first_person_city';
     this.gridOverlay.visible = false;
     this.previewGroup.clear();
@@ -1212,6 +1295,10 @@ export class CityRenderer {
     }
 
     await this.cityWalkPhysics.init(this.geometry, sx, sz, spawnGroundY);
+    if (this.disposed || this.viewMode !== 'first_person_city') {
+      this.cityWalkPhysics.dispose();
+      return;
+    }
     this.fpPos.set(sx, spawnGroundY + 1.66, sz);
     this.fpYaw = yaw;
     this.fpPitch = pitch;
@@ -1535,6 +1622,7 @@ export class CityRenderer {
     const cath = new CathedralInteriorScene();
     await cath.load(cityVisitors, onProgress);
     this.cathedralScene = cath;
+    this.ignoreFirstMove = true;
     this.viewMode = 'cathedral_interior';
     this.cathSeated = false;
     this.cathTalking = false;
@@ -1609,11 +1697,19 @@ export class CityRenderer {
     this.callbacks.onDialogueChange?.(SISTER_SERENE_DIALOGUE[nextIdx]!);
   }
 
+  private releaseMouse() {
+    if (document.pointerLockElement === this.renderer?.domElement) document.exitPointerLock();
+  }
+
   public returnToCityMode(): void {
+    this.releaseMouse();
+    this.keys.clear();
+    this.isFPLooking = false;
+    this.viewMode = 'city';
     this.leaveCathedralIfMounted();
     this.clearActiveWalkHouseState();
     this.cityWalkPhysics.dispose();
-    this.viewMode = 'city';
+    this.applyCameraImmediate();
     this.camera.fov = 46;
     this.camera.updateProjectionMatrix();
     this.gridOverlay.visible = this.activeTool.kind !== 'select';
@@ -1647,6 +1743,7 @@ export class CityRenderer {
 
     this.geometry = geo;
     this.roadSet = new Set(geo.roads);
+    this.refreshLandscape();
     this.connectedRoadSet = new Set(geo.connectedRoads);
     this.roadSourceMap.clear();
     const entryKey = cellKey(MAP_CONFIG.externalEntryCell.x, MAP_CONFIG.externalEntryCell.z);
@@ -2241,7 +2338,7 @@ export class CityRenderer {
     }
     return raw.map((c) => {
       const k = cellKey(c.x, c.z);
-      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z) || occupied.has(k)) return { ...c, status: 'blocked' as const };
+      if (!isInsideGrid(c.x, c.z) || isWaterCell(c.x, c.z, this.geometry.landscape) || occupied.has(k)) return { ...c, status: 'blocked' as const };
       if (this.roadSet.has(k)) return { ...c, status: 'exists' as const };
       return { ...c, status: 'new' as const };
     });
@@ -2383,12 +2480,13 @@ export class CityRenderer {
       let blocked = gx === b.gx && gz === b.gz && rot === b.rotation;
       for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
         const k = cellKey(gx + ix, gz + iz);
-        if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
+        if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
       }
 
       const plan =
         !blocked && this.autoRoadEnabled
           ? planAutoRoad({
+              landscape: this.geometry.landscape,
               roads: this.roadSet,
               connectedRoads: this.connectedRoadSet,
               roadSources: this.roadSourceMap,
@@ -2516,15 +2614,15 @@ export class CityRenderer {
         let splinePts: Array<[number, number]> | null = null;
         let warning: string | undefined;
         if (!this.curveStart) {
-          cells = classifyRoadCells([{ x: gx, z: gz }], this.roadSet, occupied);
+          cells = classifyRoadCells([{ x: gx, z: gz }], this.roadSet, occupied, this.geometry.landscape);
           warning = '步骤 1/3：点击曲线起点';
         } else if (!this.curveControl) {
           const ctrl = suggestCurveControlPoint(this.curveStart, { x: gx, z: gz }, this.curveFlip);
-          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, ctrl, { x: gx, z: gz }), this.roadSet, occupied);
+          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, ctrl, { x: gx, z: gz }), this.roadSet, occupied, this.geometry.landscape);
           splinePts = sampleCurveWorldPoints(this.curveStart, ctrl, { x: gx, z: gz }, 24);
           warning = '步骤 2/3：点击确定弯曲控制点（F 翻转弯向）';
         } else {
-          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, this.curveControl, { x: gx, z: gz }), this.roadSet, occupied);
+          cells = classifyRoadCells(planCurveRoadCells(this.curveStart, this.curveControl, { x: gx, z: gz }), this.roadSet, occupied, this.geometry.landscape);
           splinePts = sampleCurveWorldPoints(this.curveStart, this.curveControl, { x: gx, z: gz }, 28);
           warning = '步骤 3/3：点击确认弧线终点';
         }
@@ -2560,7 +2658,7 @@ export class CityRenderer {
 
       if (this.roadDrawMode === 'freehand') {
         const raw = this.freehandTrail.length > 0 ? planFreehandRoadCells(this.freehandTrail) : [{ x: gx, z: gz }];
-        const cells = classifyRoadCells(raw, this.roadSet, occupied);
+        const cells = classifyRoadCells(raw, this.roadSet, occupied, this.geometry.landscape);
         const cost = cells.filter((c) => c.status === 'new').length * BUILDING_DEFS.road.cost;
         for (const c of cells) {
           const [wx, wz] = gridToWorldCenter(c.x, c.z);
@@ -2606,13 +2704,14 @@ export class CityRenderer {
     let blocked = !isCreative && ((def.unlockMilestone > 0 && !this.unlockedMilestones.has(def.unlockMilestone)) || this.treasurySnapshot < cost);
     for (let ix = 0; ix < w; ix++) for (let iz = 0; iz < d; iz++) {
       const k = cellKey(gx + ix, gz + iz);
-      if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
+      if (!isInsideGrid(gx + ix, gz + iz) || isWaterCell(gx + ix, gz + iz, this.geometry.landscape) || this.roadSet.has(k) || occupied.has(k)) blocked = true;
     }
 
     let autoPlan: ReturnType<typeof planAutoRoad> | undefined;
     let adjConnected = !def.requiresRoad;
     if (!blocked && def.requiresRoad && this.autoRoadEnabled) {
       autoPlan = planAutoRoad({
+        landscape: this.geometry.landscape,
         roads: this.roadSet,
         connectedRoads: this.connectedRoadSet,
         roadSources: this.roadSourceMap,
@@ -2815,7 +2914,12 @@ export class CityRenderer {
         this.rebuildPreview();
       }
     };
+    document.addEventListener('pointerlockchange', () => {
+      this.ignoreFirstMove = true;
+      if (this.viewMode === 'city') this.releaseMouse();
+    }, { signal: sig });
     dom.addEventListener('pointerleave', (e) => {
+      this.ignoreFirstMove = true;
       this.overCanvas = false;
       // In non-fullscreen windows, leaving the viewport at an edge (e.g. up into browser chrome or down to taskbar)
       // should keep edge scrolling active until the pointer re-enters or the window loses focus.
@@ -2850,6 +2954,9 @@ export class CityRenderer {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
 
       if (this.viewMode !== 'city') {
+        if (this.viewMode !== 'house_editor' && e.pointerType === 'mouse' && e.button === 0 && !document.pointerLockElement) {
+          dom.requestPointerLock?.()?.catch(() => {}); // Free look still works if Chrome declines.
+        }
         this.isFPLooking = true;
         return;
       }
@@ -2915,9 +3022,13 @@ export class CityRenderer {
       }
 
       if (this.viewMode !== 'city') {
-        if (this.isFPLooking || document.pointerLockElement === dom) {
-          const mx = document.pointerLockElement === dom ? e.movementX : dx;
-          const my = document.pointerLockElement === dom ? e.movementY : dy;
+        if (this.ignoreFirstMove || e.altKey) {
+          this.ignoreFirstMove = false;
+          return;
+        }
+        if (this.isFPLooking || e.pointerType === 'mouse' || document.pointerLockElement === dom) {
+          const mx = e.pointerType === 'mouse' ? e.movementX : dx;
+          const my = e.pointerType === 'mouse' ? e.movementY : dy;
           this.fpYaw -= mx * 0.004;
           this.fpPitch = Math.max(-1.15, Math.min(1.22, this.fpPitch - my * 0.004));
         }
@@ -3099,9 +3210,17 @@ export class CityRenderer {
         if (!e.repeat) this.confirmCafe(e.code === 'Enter');
         return;
       }
+      if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        if (document.pointerLockElement === dom) {
+          e.preventDefault();
+          this.releaseMouse();
+        }
+        return;
+      }
       this.keys.add(e.code);
       if (e.code === 'Space' && this.viewMode !== 'city') {
         e.preventDefault();
+        if (e.repeat) return;
         if (this.viewMode === 'first_person_city' && !this.homeView?.player && !this.cafePose) this.cityWalkPhysics.jump();
         else if (this.viewMode === 'cathedral_interior' && !this.cathSeated) this.cathedralScene?.physics.requestJump();
       }
@@ -3224,9 +3343,11 @@ export class CityRenderer {
       } else {
         if (this.titleOrbit) {
           this.camYawDesired = -0.52 + Math.sin(this.elapsedSec * 0.14) * 0.14;
-          this.camTargetDesired.set(-72, 0, -4);
-          this.camDistanceDesired = 122;
-          this.camPitchDesired = 0.50;
+          const lake = this.landscape === 'lake';
+          const peaks = this.landscape === 'peaks';
+          this.camTargetDesired.set(lake ? -55 : peaks ? -123 : -72, 0, lake ? -52 : peaks ? 51 : -4);
+          this.camDistanceDesired = peaks ? 156 : 122;
+          this.camPitchDesired = peaks ? 0.36 : 0.50;
         } else {
           const moveSpeed = (this.keys.has('ShiftLeft') ? 1.85 : 1.0) * this.camDistance * 0.92;
           let fx = this.edgeX;
@@ -3329,6 +3450,9 @@ export class CityRenderer {
               ? 0
               : Math.max(0, Math.min(1, 1 - Math.sin(((this.simHour - 5.5) / 13.5) * Math.PI) * 1.4));
       const anchor = this.viewMode === 'first_person_city' ? this.camera.position : this.camTarget;
+      this.showers.update(this.elapsedSec, anchor, this.viewMode === 'first_person_city',
+        this.skyWeather === 'rain' && !this.homeView && this.viewMode !== 'house_editor');
+      this.seasonalAtmosphere.group.visible = this.skyWeather !== 'rain';
       this.seasonalAtmosphere.update(dt, anchor.x, anchor.z, nightWeight);
       this.syncFestivalDecor();
 
@@ -3547,6 +3671,7 @@ export class CityRenderer {
 
   public dispose(): void {
     this.disposed = true;
+    this.releaseMouse();
     this.eventAbort.abort();
     this.leaveCathedralIfMounted();
     this.clearActiveWalkHouseState();
@@ -3567,6 +3692,9 @@ export class CityRenderer {
       this.festivalDecorHandle = null;
     }
     this.seasonalAtmosphere.dispose();
+    for (const mesh of [this.ground, this.lake, this.field?.mesh, this.showers.mesh]) {
+      if (mesh) this.disposeSceneryMesh(mesh);
+    }
     this.cityWalkPhysics.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.residentGroup?.dispose();

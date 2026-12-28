@@ -79,6 +79,7 @@ interface GameUiState {
   loadProgress: number;
   loadLabel: string;
   viewMode: ViewMode;
+  weather: import('../renderer/Meadow').Weather;
   lightingMode: LightingMode;
   activeCategory: BuildingCategory | 'demolish' | null;
   tool: ActiveTool;
@@ -186,6 +187,7 @@ export const useGameStore = create<GameUiState>((set) => ({
   loadProgress: 10,
   loadLabel: '正在准备晴岚湾地图…',
   viewMode: 'city',
+  weather: 'auto',
   lightingMode: 'auto',
   activeCategory: null,
   tool: { kind: 'select' },

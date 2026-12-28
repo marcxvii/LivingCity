@@ -16,7 +16,7 @@ export function FirstPersonHud() {
   return (
     <>
       {/* Top-left exit bar */}
-      <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-2">
+      <div className="fixed left-3.5 top-3.5 z-40 flex items-center gap-2">
         <button
           type="button"
           onClick={() => gameController.returnToCityMode()}
@@ -146,12 +146,12 @@ export function FirstPersonHud() {
 
         <div className="lc-panel-sm rounded-full px-4 py-1 text-[13px] text-[var(--lc-ink-muted)]">
           {viewMode === 'cathedral_interior'
-            ? '圣光大教堂 · WASD 行走 · 按住鼠标拖动环顾 · E 交互 · Space 跳跃 · Esc 退出'
+            ? '圣光大教堂 · WASD 行走 · 移动鼠标环顾，单击锁定，Alt 释放 · E 交互 · Space 跳跃 · Esc 退出'
             : walkPrompt?.action === '起身'
-              ? '按住鼠标拖动环顾，按 E 起身，Esc 返回建设'
+              ? '移动鼠标环顾，单击锁定，Alt 释放，按 E 起身，Esc 返回建设'
             : walkPrompt
-              ? '第一人称漫游 · WASD 行走 · 按住鼠标拖动环顾 · E 互动 · Space 跳跃 · Esc 返回建设'
-              : '第一人称街道漫游 · WASD 行走 · 按住鼠标拖动环顾 · Space 跳跃 · Esc 返回建设'}
+              ? '第一人称漫游 · WASD 行走 · 移动鼠标环顾，单击锁定，Alt 释放 · E 互动 · Space 跳跃 · Esc 返回建设'
+              : '第一人称街道漫游 · WASD 行走 · 移动鼠标环顾，单击锁定，Alt 释放 · Space 跳跃 · Esc 返回建设'}
         </div>
       </div>
     </>

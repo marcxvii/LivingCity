@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import { getFootprintCells, getFootprintSize, isInsideGrid, isWaterCell, MAP_CONFIG } from './mapConfig';
 import { cellKey, computeConnectedRoads, keyToCell } from './roadNetwork';
 
@@ -14,6 +15,7 @@ export interface BuildingFootprintInput {
 }
 
 export interface AutoRoadPlanInput {
+  landscape?: Landscape;
   roads: ReadonlySet<number>;
   connectedRoads: ReadonlySet<number>;
   roadSources: ReadonlyMap<number, RoadSource>;
@@ -339,7 +341,7 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
 
       for (const p of targetPerimeter) {
         const k = cellKey(p.x, p.z);
-        if (isWaterCell(p.x, p.z)) {
+        if (isWaterCell(p.x, p.z, input.landscape)) {
           considerBlocker(p.x, p.z, 'water');
           continue;
         }
@@ -401,7 +403,7 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
           }
           const nk = cellKey(nx, nz);
           if (closed.has(nk)) continue;
-          if (isWaterCell(nx, nz)) {
+          if (isWaterCell(nx, nz, input.landscape)) {
             considerBlocker(nx, nz, 'water');
             continue;
           }
@@ -448,6 +450,34 @@ export function planAutoRoad(input: AutoRoadPlanInput): AutoRoadPlan {
         blockerCell = blockerState.cell;
         blockerReason = describeBlocker(blockerState.cell, blockerState.kind);
       }
+    }
+  }
+
+  // Close a short gap along the entrance avenue when a rear lot would otherwise
+  // send all traffic around the block. Never extend past the street serving this lot.
+  const avenue = MAP_CONFIG.externalEntryCell.z;
+  if (connected && entryCell && entryCell.x > MAP_CONFIG.starterRoadEndX &&
+      stableConnected.has(cellKey(MAP_CONFIG.starterRoadEndX, avenue))) {
+    const work = new Set([...roads, ...added]);
+    let tip = Number(MAP_CONFIG.starterRoadEndX);
+    while (tip < MAP_CONFIG.gridSize - 1 && stableConnected.has(cellKey(tip + 1, avenue))) tip++;
+    const gap: number[] = [];
+    for (let x = tip + 1; x <= entryCell.x + 1 && x < MAP_CONFIG.gridSize; x++) {
+      const key = cellKey(x, avenue);
+      if (work.has(key)) {
+        const servesLot = added.includes(key) ||
+          (stableConnected.has(key) && Math.abs(x - entryCell.x) + Math.abs(entryCell.z - avenue) <= 5);
+        if (gap.length && servesLot) {
+          added.push(...gap);
+          keptSet.add(cellKey(tip, avenue));
+        }
+        break;
+      }
+      if (gap.length >= 10 || added.length + gap.length >= maxSearchCost ||
+          occupied.has(key) || isWaterCell(x, avenue, input.landscape) ||
+          (work.has(cellKey(x, avenue - 1)) && work.has(cellKey(x + 1, avenue - 1))) ||
+          (work.has(cellKey(x, avenue + 1)) && work.has(cellKey(x + 1, avenue + 1)))) break;
+      gap.push(key);
     }
   }
 

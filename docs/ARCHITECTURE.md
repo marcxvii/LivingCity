@@ -19,7 +19,7 @@
 | 目录 / 文件 | 职责 | 依赖约束 |
 | --- | --- | --- |
 | `src/content/` | 数据驱动配置：`buildings.ts`（24 种建筑与 `ECONOMY_CONFIG`）、`residents.ts`（姓名/6 性格/生命阶段/教育/关系标签）、`milestones.ts`（6 里程碑）、`policies.ts`（4 政策） | 纯 TypeScript，零渲染/DOM 依赖 |
-| `src/world/` | `mapConfig.ts`（512×512m 网格、地形高程、晴岚河边界、自然林带允许区）、`roadNetwork.ts`（道路掩码、外部连通 BFS、带缓存的 A* 寻路） | 纯 TypeScript |
+| `src/world/` | `mapConfig.ts`（512×512m 网格、地形高程、晴岚河及可选湖岸边界、自然林带允许区）、`roadNetwork.ts`（道路掩码、外部连通 BFS、带缓存的 A* 寻路） | 纯 TypeScript |
 | `src/simulation/` | `cityEngine.ts`（唯一权威 `CitySimulation`、`RESIDENT_SYNC_STRIDE = 12`）、`types.ts`（`CitySimState`、`schemaVersion: 2`）、`rng.ts`（确定性 PRNG） | 纯 TypeScript，可在 Node/Vitest 脱离 Three.js/React 独立运行 |
 | `src/workers/` | `simWorker.ts` 与 `protocol.ts`（命令桥接、`SET_POLICY`、`ADVANCE_HOURS_DEBUG`、低频 `HUD_SNAPSHOT`、定长 `Float32Array` `RENDER_SYNC` 附带 `hour`） | 仅桥接 `simulation` |
 | `src/renderer/` | `CityRenderer.ts`（Three.js `0.188.0` `WebGPURenderer`、阻尼俯视摄像机含鼠标贴边平移、左键拖动旋转（铺路时用右键）、道路与路灯 `InstancedMesh` 合批、24 建筑 GLB 渲染、通勤车辆、视图切换）、`StreetResidents.ts`（读取 Worker 居民缓冲，按位移驱动分件动画，55 米内及跟随目标使用近景细节，按实例索引映射居民 ID）、`shaders.ts`（TSL 动态昼夜天空穹顶、晴岚河、草地）、`textures.ts`（程序化道路/草地/接触阴影） | 不维护独立城市权威状态 |
@@ -44,6 +44,7 @@
 
 ## 3. 三重视角共享状态与教堂生命周期
 - **统一坐标**：米制 Y-up（道路表面 `Y = 0.08m`，建筑基座接地 `Y = 0.0m`）。
+- **开局地貌**：游戏开始后，Worker 将 `CitySimState.landscape` 随几何快照下发。旧城缺省为 `valley`。建造与移动、自动接路、估价、预览和地形共用地图函数。标题预览不写入模拟。天气是由日期、小时与季节计算的视觉效果，手动覆盖仅在本次会话有效。
 - **视图模式**：`city`（俯视建设）↔ `first_person_city`（街道 Rapier 漫游）↔ `cathedral_interior`（独立 `THREE.Scene` 加载 `cathedral_full.glb` 与真实城市访客）。
 - **严格资源释放**：离开 `cathedral_interior` 时调用 `CathedralInteriorScene.dispose()`，按顺序释放 `audio`（AudioContext/节点）、`npcs`（`mixer.stopAllAction()` / `uncacheRoot()`，含 `visitorNPCs`）、`physics`（`world.free()`）、场景几何与材质及追踪的贴图列表。
 

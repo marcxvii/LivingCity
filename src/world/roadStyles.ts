@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import { BUILDING_DEFS, type BuildingDefId } from '../content/buildings';
 import {
   getFootprintSize,
@@ -607,11 +608,12 @@ export function classifyRoadCells(
   cells: readonly GridCell[],
   roadSet: ReadonlySet<number>,
   occupiedCells: ReadonlySet<number>,
+  landscape?: Landscape,
 ): Array<GridCell & { status: 'new' | 'exists' | 'blocked' }> {
   return cells.map((c) => {
     if (!isInsideGrid(c.x, c.z)) return { ...c, status: 'blocked' as const };
     const k = cellKey(c.x, c.z);
-    if (isWaterCell(c.x, c.z) || occupiedCells.has(k)) return { ...c, status: 'blocked' as const };
+    if (isWaterCell(c.x, c.z, landscape) || occupiedCells.has(k)) return { ...c, status: 'blocked' as const };
     if (roadSet.has(k)) return { ...c, status: 'exists' as const };
     return { ...c, status: 'new' as const };
   });

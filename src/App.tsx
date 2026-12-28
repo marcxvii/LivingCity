@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import type { Landscape } from './world/mapConfig';
+import { useEffect, useRef, useState } from 'react';
 import { gameController } from './game/GameController';
 import { useGameStore } from './game/useGameStore';
 import { BlueprintLibraryModal } from './ui/BlueprintLibraryModal';
@@ -14,6 +15,7 @@ import { SeasonFestivalModal } from './ui/SeasonFestivalModal';
 import { TopHud } from './ui/TopHud';
 
 export default function App() {
+  const [landscape, chooseLandscape] = useState<Landscape>('valley');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const started = useGameStore((s) => s.started);
   const loading = useGameStore((s) => s.loading);
@@ -53,11 +55,22 @@ export default function App() {
             <h1 className="text-[clamp(3.2rem,6.5vw,5.2rem)] font-bold leading-none tracking-[-0.02em] text-[#26231e]">万象之城</h1>
             <div className="mt-2 text-[18px] font-semibold tracking-[0.14em] text-[#454138]">LIVING CITY</div>
             <p className="mt-4 max-w-[600px] rounded-full bg-[rgba(251,247,238,0.86)] px-6 py-2 text-[15px] leading-relaxed text-[#332f28] shadow-sm backdrop-blur-sm">
-              在晴岚河谷铺开第一座社区，见证每位拥有独立人生的居民安家、工作与相逢
+              选一片喜欢的风景，盖下第一栋房子。
             </p>
           </div>
 
           <div className="pointer-events-auto flex flex-col items-center gap-3">
+            <div className="lc-panel flex items-center gap-1 rounded-2xl p-1" role="group" aria-label="选择地貌">
+              {([['valley', '晴岚河谷'], ['lake', '花湖草甸'], ['peaks', '群峰山潭']] as const).map(([id, label]) => (
+                <button key={id} aria-pressed={id === landscape} onClick={() => {
+                  chooseLandscape(id);
+                  gameController.previewLandscape(id);
+                }}
+                  className="lc-btn rounded-xl px-4 py-1.5 text-sm font-bold aria-pressed:bg-[var(--lc-accent)] aria-pressed:text-white">
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="lc-panel flex items-center gap-1 rounded-2xl p-1" role="group" aria-label="选择游戏规则">
               <button
                 type="button"
@@ -90,7 +103,7 @@ export default function App() {
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => gameController.startNewGame('晴岚湾', selectedStartMode)}
+                onClick={() => gameController.startNewGame('晴岚湾', selectedStartMode, 20261227, landscape)}
                 className="lc-btn rounded-2xl bg-[var(--lc-accent)] px-8 py-3.5 text-[16px] font-bold text-white shadow-lg hover:bg-[var(--lc-accent-hover)]"
               >
                 开始建城

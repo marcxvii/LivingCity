@@ -37,6 +37,7 @@ function sendGeometryIfChanged(force = false) {
   post({
     type: 'WORLD_GEOMETRY',
     geometry: {
+      landscape: st.landscape,
       version: v,
       roads: [...st.roads],
       connectedRoads: [...st.connectedRoads],
@@ -89,7 +90,7 @@ self.onmessage = (ev: MessageEvent<WorkerInboundMessage>) => {
       syncHome(0, msg.command);
       break;
     case 'INIT':
-      sim = CitySimulation.createNew(msg.cityName, msg.seed, msg.gameMode ?? 'life_economy');
+      sim = CitySimulation.createNew(msg.cityName, msg.seed, msg.gameMode ?? 'life_economy', msg.landscape);
       syncCafe();
       selectedBuildingId = null;
       selectedResidentId = null;

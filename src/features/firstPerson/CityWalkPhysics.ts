@@ -13,7 +13,7 @@ import {
 import { HOUSE_LIMITS } from '../../house/houseTypes';
 import type { WorldGeometrySnapshot } from '../../workers/protocol';
 import { getLandscapeWalkSurface } from '../../renderer/waterfrontEnhancements';
-import { getFootprintSize, gridToWorldCenter, MAP_CONFIG } from '../../world/mapConfig';
+import { getFootprintSize, gridToWorldCenter, lakeDistance, MAP_CONFIG, type Landscape } from '../../world/mapConfig';
 import {
   buildBalconyRailingSegments,
   buildHouseWallSegments,
@@ -39,12 +39,14 @@ export class CityWalkPhysics {
   private ready = false;
   private vy = 0;
   private grounded = true;
+  private landscape?: Landscape;
   private readonly capsuleHalfHeight = 0.52;
   private readonly capsuleRadius = 0.25;
   private readonly eyeOffset = 0.85; // ~1.62m standing eye height over ground / 1.80m over raised slab
 
   async init(geo: WorldGeometrySnapshot, spawnX: number, spawnZ: number, spawnGroundY = 0): Promise<void> {
     this.dispose();
+    this.landscape = geo.landscape;
     await RAPIER.init();
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
 
@@ -447,6 +449,14 @@ export class CityWalkPhysics {
       this.vy = Math.max(-20, this.vy - 18.0 * stepDt);
     } else {
       this.vy = -1.5;
+    }
+    // The valley floor collider extends below the lake. Stop at the sand,
+    // sliding along the shore instead of letting a walker hover over water.
+    const pos = this.body.translation();
+    const shore = (x: number, z: number) => lakeDistance(x, z, this.landscape);
+    if (shore(pos.x + dx, pos.z + dz) < 1.5) {
+      if (shore(pos.x + dx, pos.z) < 1.5) dx = 0;
+      if (shore(pos.x + dx, pos.z + dz) < 1.5) dz = 0;
     }
     this.controller.computeColliderMovement(this.collider, { x: dx, y: this.vy * stepDt, z: dz });
     const corr = this.controller.computedMovement();

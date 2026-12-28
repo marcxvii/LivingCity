@@ -1,3 +1,4 @@
+import type { Landscape } from '../world/mapConfig';
 import type { BuildingDefId } from '../content/buildings';
 import type { PolicyId } from '../content/policies';
 import type {
@@ -481,6 +482,7 @@ export interface OnboardingStep {
 }
 
 export interface CitySimState {
+  landscape?: Landscape;
   schemaVersion: number;
   cityName: string;
   rng: RngState;
